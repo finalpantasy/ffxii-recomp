@@ -61,7 +61,16 @@ A/B at 120 fps (`win-cvtNew.log`, `win-cvtOld.log` against the LZ exe): the mach
 
 In lazy mode `Comi` (comiss, ucomiss, comisd, ucomisd) now runs `ucomiss` or `ucomisd` on the host and writes ZF, PF and CF straight from the host flags through asm flag outputs (`=@ccz`, `=@ccp`, `=@ccc`), instead of returning a 0-3 code that the emitted code turned back into three flags with a second compare and NaN tests. COMIS and UCOMIS differ only in raising invalid on a quiet NaN, which lazy mode masks and does not record, so one host instruction serves both. Out of lazy mode the exact `ComiOol` path still runs. In a scratch test the common `if (!(cf||zf))` consumer went from about 14 host instructions to 4. The relift rewrote all 63,319 sites (38,203 comiss, 21,280 ucomiss, 3,741 comisd, 95 ucomisd).
 
-SwARc ba794da. Checks (`build/run/comi-checks.log`): ctest 59 of 59; `lift_int64_test` 35,949 forms, 0 failed; `lift_sse64_test 300` 6,589 forms, 0 failed native, with `LIFT_TEST_LAZY=1` and with `RECOMP_SOFT_SSE=1`. The Windows exe with it is saved as `A:/AI/ffxii-win/ffxii_recomp-comi.exe` (symbols in `nm-comi.txt`) once the full rebuild ends; it has not been measured in game yet. Its A/B baseline is `ffxii_recomp-heap.exe`.
+SwARc ba794da. Checks (`build/run/comi-checks.log`): ctest 59 of 59; `lift_int64_test` 35,949 forms, 0 failed; `lift_sse64_test 300` 6,589 forms, 0 failed native, with `LIFT_TEST_LAZY=1` and with `RECOMP_SOFT_SSE=1`. The Windows exe with it is `A:/AI/ffxii-win/ffxii_recomp-comi.exe` (symbols in `nm-comi.txt`).
+
+A/B at 120 fps against `ffxii_recomp-heap.exe`, run back to back on 2026-11-28 (`win-comiA.log`, `win-heapA.log`, `fight7-x.txt`, sampler over 150-210 s):
+
+| Run | Machine load | fps (150-210 s) | Game thread busy, system DLL share | Game-code ms per frame | Render thread ms per frame |
+|---|---|---|---|---|---|
+| Comi | 53% | 119.7 | 55.0%, 48.6% | 2.36 | 1.76 |
+| Heap | 64% | 118.9 | 59.3%, 41.6% | 2.91 | 1.95 |
+
+Game-code time per frame is busy share times the non-system share, divided by fps. The game thread did about 19% less work per frame; the lower machine load in the Comi run accounts for part of the render-thread difference. No fatal in either run.
 
 ## Possible follow-ups
 

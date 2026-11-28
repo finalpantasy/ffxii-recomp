@@ -344,5 +344,22 @@ hook 00258DAE fps_divshare_ebx
 hook 003AF12F fps_divfloor_r9d
 hook 002BDADD fps_tbl_2bda90
 hook 003E2E49 fps_byte6_3e2e49
+# Parity with 60 fps at k*60 and fractional rates (src/frame_rate.cpp ParityHook;
+# analysis/frame-timing.md, "Parity sites (2026-11-28)").
+hook 0022A655 par_halfrate_2064ad8
+hook 001EDEA7 par_speedpass_1ede80
+hook 0067AC19 par_movie_cadence
+hook 0067AC22 par_movie_restore
+hook 0067AC33 par_movie_restore
+hook 003749A2 par_count_374950
+hook 00393D0D par_len_3939b0
+hook 003B41D1 par_len2x_3b4160
+hook 001EBD14 par_ramp_1ebcf0
+hook 001EBD9F par_ramp8_1ebd70
+hook 001EC1F5 par_turn_1ec060
+hook 001EC208 par_turn_1ec060
+hook 0051D157 par_sqrt_51cde0
+hook 002F40B9 par_blink_2f4020
+hook 003399C4 par_byte44_3399b0
 # Config > Graphics Settings > Frame Rate Limit: 30/60/120/240 (src/fps_menu.h)
 hook 001D4965 fps_menu_limit

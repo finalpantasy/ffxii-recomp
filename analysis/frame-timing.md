@@ -516,3 +516,51 @@ Verified (`fight7-x.txt`, Inner Ward save, `data-iw-nv`, machine load 60-100% fr
 | `win-f120reg.log` (120 fps, regression) | 112-120 | 60.0 | 93-100% load |
 
 A 144 fps run that first looked slow with the hooks on (`win-frac144.log`, 35-55 ticks/s) was machine load: the A/B pair stalled the same way with the hooks off. `win-f144abOn.log` alone logged 2,364 `[sead] Action exhausted!!` errors from the sound driver during its stall; no other run did, including other runs with the hooks on. Not yet explained.
+
+## Parity sites (2026-11-28, static reading)
+
+Above 60 fps the game must match 60 fps in everything but smoothness. The B4 survey above covers code that reads 0x1DFE0B4. This pass reads the other kind: code that picks the 60 fps branch through the helpers and then hard-codes a 1/60 s step. Callers: 0x1EDDA0 (68), 0x1EDE70 (28), 0x1EDEC0 (43), 0x1EDE80 (7), 146 sites in 121 functions (capstone disassembly; an independent review checked each fix).
+
+How the helpers decide:
+
+- 0x184960(n) sets the 30 Hz step flag 0x1DFE0C0 to 1, then clears it in 60 fps mode unless n == 1, [0x2092748] == 0 or the mode byte 0x2064AD3 is 1, and the timing object [0x1F82E18] has +0x118 == 0.
+  - The field driver 0x2507C0 sets [0x2092748] = 1 around its update call. It passes n = 2 normally, and n = 1 while [[0x1F82CF0]+0x88] is set. That byte is set by 0x1DA090, which logs `[FileCache] OnMapJumpBefore`, so it means a map jump.
+  - So in field mode 2 the flag is 0 (`win-tick60.log`: flag 0 on all 77 logged frames). It is 1 in mode 1 during a map jump, and on every 0x250540 frame (modes 3 and 5) unless +0x118 is set.
+- 0x1EDDA0 returns 0 when fps60 and the flag is clear: the 60 fps branch. 1 means "a whole 30 Hz step this frame".
+- 0x1EDEC0(c) returns (~c) & 1 on that branch. 42 of its 43 call sites pass a task's +0xB4, which 0x248030 increments once per task-list run, so the existing StepAt(c) wrapper is right.
+- 0x1EDE80 returns [0x2064AD8] + [0x2064AA8] on that branch. The frame body 0x22A580 flips [0x2064AD8] on every frame except in modes 4 and 6 (0x22A644). [0x2064AA8] is the pass index of the field handler's speed loop 0x22ABA0..0x22AD69 (incremented at 0x22AD60, reset at 0x22AD77).
+
+Fixed (manifest `hook <VA> par_*`, `ParityHook` in `src/frame_rate.cpp`; all inactive at 60 fps and with `FFXII_NO_PARITY=1`):
+
+| Hook | Site | 60 fps behavior | Before the fix at R fps |
+|---|---|---|---|
+| 0x22A655 | 0x1EDE80 bit 0x2064AD8 | true every 2nd frame (30 Hz) | R/2 a second; now StepAt(g_frame_no) |
+| 0x1EDEA7 | 0x1EDE80 speed-loop term [0x2064AA8] | passes after the first run every frame (60 a second per pass) | R a second per pass; now only on bodies that start a 1/60 s frame |
+| 0x67AC19, restored at 0x67AC22/0x67AC33 | movie player 0x67ABF0 (from 0x1B8400) | takes a decoded frame on odd call counts [+0x530]: 30 a second | R/2 movie frames a second |
+| 0x3B41D1 | 0x3B4160 transition: cycle w[rsi+0xA] and lifetime w[rsi+0x8] | cycle x2 (30 Hz steps to frames); lifetime in frames | cycle x R/30, lifetime x R/60 (0 = no limit, kept) |
+| 0x1EBD14 | 0x1EBCF0 ramp length [rbx+0x10] (200 to 0) | 80 frames | 80 R/60 |
+| 0x1EBD9F | 0x1EBD70 ramp [rcx+0x30] (255 to 0, step [rcx+0x38]) | 8 frames | 8 R/60, step -255/length |
+| 0x1EC1F5, 0x1EC208 | 0x1EC060 stick turn step | per 1/60 s | x 60/R |
+| 0x51D157 | 0x51CDE0 decay [rbp+0x94] *= f per 30 Hz step | sqrt(f) per frame | f^(30/R) per update (f < 0 keeps sqrt's NaN) |
+| 0x2F40B9 | 0x2F4020 blink bit (count w[rbx+2]) | 15 Hz | was 30 Hz at 120, 41 at 165, no blink at 144; now the count falls by 1 per 60 fps frame |
+| 0x3749A2, 0x393D0D | 0x374950 slot counter [slot+0x6C] against [slot+0x24] | +1 per frame (2 per frame at 30 fps: the counter is in 1/60 s) | +1 per update; now once per 60 fps frame. 0x2EFA70 sets [slot+0x24] = 2 x edx (0x2EFAF3). Its callers pass constants (8, 0x18, 0x1E), except 0x3939B0, which passes 10 x B4; 0x393D0D sets that back to 20 |
+| 0x3399C4 | 0x3399B0 byte timer [r15+0xB4] (B4 x 150) | 300 wraps to 44: 0.73 s | was 2.2 s at 90, 1.4 s at 144, 0.35 s at 165; now 44 R/60, which keeps the 60 fps wrap on purpose |
+
+Flag-1 frames (`f_00250540`, `f_002507C0`): on 0x250540 frames with [0x1F82E18]+0x118 == 0, and on 0x2507C0 frames during a map jump in mode 1, the flag stays 1. Every 1EDDA0/1EDE80/1EDEC0 system then takes a whole 30 Hz step per update, which made them run R/60 times as fast as at 60. On those frames the driver now runs only on tick updates (60 a second). The 0x250582 tick add was already gated. `FFXII_NO_FLAG1_SKIP=1` turns this off. Code in the frame handlers outside the drivers still runs every body.
+
+`FrameAdvance60()` is true on frame bodies where floor(g_frame_no x 60 / R) changes. All passes and sites in one body share it, and StepAt(g_frame_no) implies it.
+
+In game (2026-11-28, `ffxii_recomp-parity2.exe`, `fight7-x.txt` from the Inner Ward save, 300 s each, `FFXII_SPEEDLOG=1`): at 120 fps 257 of 299 speed lines show 120 frames per 60 ticks (the rest 119 or 121), at 165 fps 230 show 165 (57 show 164); ticks reach 17,940 in both, with no fatal (`win-par2-120.log`, `win-par2-165.log`). The scripted stick bursts move the leader the same distance at 120, 165 and in the Comi run without the parity hooks: path 25.7, 24.0, 27.6 (120) and 27.1, 25.0, 28.0 (165) against 26.9, 24.8, 29.8 per three-line burst, with turn sums within 5%. The movie, blink, ramp and transition fixes were not timed on screen.
+
+Checked and not changed:
+
+- The five "+1.0 frame-time float" hooks of the first patch (0x2F3E60, 0x3A8C43, 0x46F26D, 0x4FF182, 0x33399A) are removed. Each site runs once per spawn: 0x2F3BC0's only caller is 0x441E71, 0x3A8AE0 allocates and initializes, and 0x4FF110's only caller is 0x3A810C. The +1.0 is one 1/60 s of age given while the world update 0x314020 runs ([0x22C2548] is set at 0x314047 and cleared at 0x31435D). The unpatched code is already consistent at R.
+- Object-counter parity ([rbx+0x40]/[rbx+0x44] at 0x3A8950, 0x44CB85, 0x4503F5, 0x5246ED/0x524717): +0x40 is the integer age in 1/60 s (0x2F25E4) and the preamble 0x2F2530 returns 0 when the age has not advanced. So these bodies already run at most 60 times a second. Not a gap, assuming each check sits after the preamble's nonzero return. 0x43F1B1 and 0x54B360 were not confirmed.
+
+Still open:
+
+1. 0x374950 slots: of the 0x2EFA70 and 0x375900 callers, only 0x228C70 and 0x3939B0 read B4, and 0x228C70 sends it to 0x227E20 instead. Callers that pass a duration through (0x280140, 0x2CC960, 0x2CC9C0) were checked one level up only. 0x374950 is also called from the mode handlers 0x22B952 and 0x22BC74, outside the drivers.
+2. **Unclassified 60 fps branches:** 0x24BDBD, 0x258C36, 0x25DFCA, 0x2A7CAF, 0x2A990D, 0x33277F, 0x37726E, 0x37D451 (a 0.5 frame offset), 0x3D9171, 0x3D96B9, 0x46E9C4/0x46EBA3/0x46ED3B, 0x442C59 (frame snapped to even); and on 0x1EDE70: 0x253D8F, 0x3E286C/0x3E2948 (sign flip), 0x3E2F9C/0x3E3061/0x3E32E6 (+0x3C = 1), 0x40AF1D.
+3. **Whole-P sites at 144/165** (0x26C361/0x26C38E, 0x2F18DC, 0x472B00/37/6E, 0x422457, and the 0x26C1B2 site): they keep P = 5 or 6 for 4.8 or 5.5, so a period they time is 4.2% (144) or 9.1% (165) long. That is a rate error, not less than one frame. The fix pattern is the fractional `Steps()`/`StepAt()`.
+4. 0x425BC8's signed byte cap (B4 x 90) is not reworked.
+5. Flag-1 frames: the frame-handler code outside the two drivers.

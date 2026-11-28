@@ -668,9 +668,217 @@ bool ScaleHook(recomp::Ctx& c, uint64_t va, const char* name) {
   }
 }
 
+// --- Parity with 60 fps (manifest `hook <VA> par_*` lines) ---
+// Sites that hard-code the 60 fps case without reading 0x1DFE0B4: a whole
+// 1/60 s step per update (x2, sqrt, fixed lengths) or "every second update"
+// parity. analysis/frame-timing.md, "Parity sites (2026-11-28)".
+// FFXII_NO_PARITY=1 turns all of them off for A/B checks.
+namespace {
+bool ParityOff() {
+  static const bool off = recomp::Env("NO_PARITY") != nullptr;
+  return off;
+}
+// The branch 0x1EDDA0 picks in 60 fps mode: 0 (the 60 fps code) while the
+// 30 Hz step flag 0x1DFE0C0 is clear.
+bool Path60() {
+  return ::ffxii::guest::kFps60Flag.Get() != 0 && ::ffxii::guest::kStep30HzFlag.Get() == 0;
+}
+// True on the frame bodies (g_frame_no, catch-up bodies included) where a
+// 1/60 s frame begins: 60 a second at any rate, the same answer for every
+// site and every pass in one body. StepAt(g_frame_no) (a 30 Hz step) implies
+// it, so the two share one phase.
+bool FrameAdvance60() {
+  const uint64_t u = g_frame_no, R = uint64_t(Rate());
+  return u == 0 || (u * 60) / R != ((u - 1) * 60) / R;
+}
+float XmmF(const recomp::Ctx& c, int r) {
+  float f;
+  std::memcpy(&f, c.xmm[r].b, 4);
+  return f;
+}
+void SetXmmF(recomp::Ctx& c, int r, float f) { std::memcpy(c.xmm[r].b, &f, 4); }
+uint16_t ScaleLen(uint32_t len, double mult) {
+  return uint16_t(std::min<long>(0xFFFF, std::lround(len * mult)));
+}
+thread_local uint64_t t_movie_obj = 0;  // 0x67ABF0: object whose +0x530 changed
+thread_local uint8_t t_movie_byte = 0;
+
+bool ParityHook(recomp::Ctx& c, uint64_t va) {
+  uint8_t* B = recomp::g_guest_base;
+  // The movie byte goes back on both exits, whatever the switches say now.
+  if (va == 0x67AC22 || va == 0x67AC33) {
+    if (t_movie_obj) {
+      B[t_movie_obj + 0x530] = t_movie_byte;
+      t_movie_obj = 0;
+    }
+    return true;
+  }
+  if (!HighRate() || ParityOff()) return true;
+  switch (va) {
+    case 0x22A655:
+      // 0x22A580 has just stored [0x2064AD8] = ![0x2064AD8]: an every-other-
+      // frame bit that 0x1EDE80 hands to its 7 callers (0x2507C0 -> 0x3BBA60,
+      // 0x28E290 -> 0x3F8B40, 0x3FA790's per-object 0x3FC170, 0x25DF00,
+      // 0x32E040, 0x3E00C0, 0x477480). At k*60 fps it still flipped on every
+      // body, so those ran 60 instead of 30 times a second. Set it once per
+      // 30 Hz step of frame bodies instead.
+      ::ffxii::guest::kHalfRateParity.Set(StepAt(g_frame_no) ? 1 : 0);
+      return true;
+    case 0x1EDEA7:
+      // 0x1EDE80 returns [0x2064AD8] + [0x2064AA8] (eax = AA8, ebx = AD8 at
+      // `add eax, ebx`). AA8 is the pass index of the field handler's speed
+      // loop (0x22ABA0..0x22AD69, incremented at 0x22AD60): at 60 fps the
+      // callers run on every pass after the first, 60 times a second per
+      // pass. At R fps let those passes count only on bodies that start a
+      // 1/60 s frame.
+      if (uint32_t(c.rax) != 0 && !FrameAdvance60()) c.rax &= ~0xFFFFFFFFull;
+      return true;
+    case 0x67AC19: {
+      // 0x67ABF0 (movie player, called from 0x1B8400) counts its calls in
+      // [rdi+0x530] and in 60 fps mode takes a decoded frame only on odd
+      // counts: 30 movie frames a second. Make bit 0 mean "a 30 Hz step
+      // starts at this count"; 0x67AC22/0x67AC33 put the byte back.
+      uint32_t count;
+      std::memcpy(&count, B + c.rdi + 0x530, 4);
+      t_movie_obj = c.rdi;
+      t_movie_byte = B[c.rdi + 0x530];
+      B[c.rdi + 0x530] = uint8_t((t_movie_byte & ~1u) | (StepAt(count) ? 1u : 0u));
+      return true;
+    }
+    case 0x3749A2:
+      // 0x374950: `add [rbx+0x6C], eax` adds 1 per update on the 60 fps path
+      // (2 from 0) and 2 per update on the 30 Hz path, so the counter is in
+      // 1/60 s at 30 and 60 fps. Slots (32 at 0x2EBF9E0, created by 0x375900)
+      // end when it passes [slot+0x24]; 0x2EFA70 sets that to 2 x edx, and
+      // its callers pass constants (8, 0x18, 0x1E) except 0x3939B0 (10 x B4,
+      // see 0x393D0D). Add once per 60 fps frame.
+      if (Path60() && !FrameAdvance60()) c.rax &= ~0xFFFFFFFFull;
+      return true;
+    case 0x393D0D:
+      // 0x3939B0 passes edx = 10 x B4 (ebx, already scaled by fps_scale_ebx
+      // at 0x393D05) as the 0x2EFA70 slot length. With the 0x3749A2 counter
+      // in 1/60 s that must stay 10 x 2: ebx x 60 / R.
+      c.rbx = (c.rbx & ~0xFFFFFFFFull) | uint32_t(std::lround(uint32_t(c.rbx) * (60.0 / Rate())));
+      return true;
+    case 0x3B41D1: {
+      // 0x3B4160 queues a timed transition (64 slots at [0x2B404E0], the
+      // descriptor rsi copied to slot +0x20). Its cycle length w[rsi+0xA] is
+      // in 30 Hz steps; the 60 fps path doubles it (`add ax, ax`) before
+      // step = 1.0 / length: at R fps, length * R / 30. The slot's lifetime
+      // w[rsi+0x8] (slot +0x28; the consumer 0x3B4840 frees the slot when
+      // its per-update count w[slot+4] passes it, 0 = no limit) has no fps
+      // branch, so it is in 60 fps frames: at R fps, lifetime * R / 60.
+      const uint32_t len = (uint32_t(c.rax) & 0xFFFFu) / 2;
+      c.rax = (c.rax & ~0xFFFFull) | ScaleLen(len, PerF());
+      uint16_t life;
+      std::memcpy(&life, B + c.rsi + 0x8, 2);
+      if (life) {
+        life = ScaleLen(life, Rate() / 60.0);
+        std::memcpy(B + c.rsi + 0x8, &life, 2);
+      }
+      return true;
+    }
+    case 0x1EBD14: {
+      // 0x1EBCF0 (timing object [0x1F82E18], from 0x181C10) starts a ramp
+      // from 200 over [rbx+0x10] = 80 bodies at 60 fps (40 at 30) and then
+      // stores the per-body step -200 / length (consumer 0x1EBF90 through
+      // 0x181E40). At R fps: 80 * R / 60.
+      int32_t len;
+      std::memcpy(&len, B + c.rbx + 0x10, 4);
+      len = int32_t(std::lround(len * (Rate() / 60.0)));
+      std::memcpy(B + c.rbx + 0x10, &len, 4);
+      return true;
+    }
+    case 0x1EBD9F: {
+      // 0x1EBD70 starts a second ramp on the same object: [rcx+0x30] = 8
+      // bodies from 255.0 ([rcx+0x34]) by -31.875 ([rcx+0x38]), consumed by
+      // 0x1EC000 through 0x181E50 once per body. No fps branch: 8 frames at
+      // 60. At R fps: 8 * R / 60 bodies, step -255 / that.
+      const int32_t len = int32_t(std::lround(8 * (Rate() / 60.0)));
+      const float step = -255.0f / float(len);
+      std::memcpy(B + c.rcx + 0x30, &len, 4);
+      std::memcpy(B + c.rcx + 0x38, &step, 4);
+      return true;
+    }
+    case 0x1EC1F5:    // xmm3: pitch step
+    case 0x1EC208: {  // xmm1: yaw step
+      // 0x1EC060 turns stick input into a per-body angle step, doubled on
+      // the 30 fps path, so the 60 fps value is per 1/60 s. Scale by 60 / R.
+      const int r = va == 0x1EC1F5 ? 3 : 1;
+      SetXmmF(c, r, float(XmmF(c, r) * (60.0 / Rate())));
+      return true;
+    }
+    case 0x51D157: {
+      // 0x51CDE0 multiplies [rbp+0x94] by f = [rbx+0xC] per 30 Hz step: on
+      // the 60 fps path by sqrt(f) per update (xmm0, a double from the sqrt
+      // call). At R fps: f^(30/R). The 30 Hz path also lands here. Negative
+      // f keeps sqrt's NaN.
+      if (!Path60()) return true;
+      float f;
+      std::memcpy(&f, B + c.rbx + 0xC, 4);
+      const double v = f >= 0 ? std::pow(double(f), 30.0 / Rate()) : std::sqrt(double(f));
+      std::memcpy(c.xmm[0].b, &v, 8);
+      return true;
+    }
+    case 0x2F40B9: {
+      // 0x2F4020 blinks: w[rbx+2] counts +1 per call, then `sub w[rbx+2],
+      // cx` takes B4 (60 fps path) or 1, and bit 0 of [rbx+1] becomes
+      // ((count + 1) >> 1) & 1. At 60 fps the count falls by 1 per body, a
+      // 15 Hz blink; at 120 it fell by 3 (30 Hz) and at 144 by 4, which never
+      // sets the bit. Keep the 60 fps count: net -1 once per 60 fps frame.
+      // Callers 0x441A47/0x441A77 are on a per-body draw path.
+      if (!Path60()) return true;
+      const uint32_t cx = FrameAdvance60() ? 2 : 1;
+      c.rcx = (c.rcx & ~0xFFFFull) | cx;
+      return true;
+    }
+    case 0x3399C4: {
+      // 0x3399B0 stores B4 * 150 in the byte timer [r15+0xB4], which counts
+      // down by 1 per update (0x33996A). At 60 fps 300 wraps to 44: 0.73 s,
+      // not the 5 s of 30 fps. Matching 60 fps means the same 0.73 s: 44 * R
+      // / 60 updates (the scaled product wrapped to other lengths: 2.2 s at
+      // 90, 1.4 s at 144, 0.35 s at 165). Runs after the fps_scale hook at
+      // 0x3399BD.
+      recomp::g_guest_base[c.r15 + 0xB4] =
+          uint8_t(std::min<long>(255, std::lround(uint8_t(300) * (Rate() / 60.0))));
+      return true;
+    }
+    default:
+      return true;
+  }
+}
+}  // namespace
+
+// Frames where the 30 Hz step flag 0x1DFE0C0 stays 1 in 60 fps mode take a
+// whole 30 Hz step in every 1EDDA0/1EDE80/1EDEC0 system on every update, so
+// at R fps they ran R/60 times as fast as at 60. 0x184960(n) keeps the flag
+// when n == 1, ([0x2092748] == 0 or mode [0x2064AD3] == 1) and timing object
+// [0x1F82E18]+0x118 == 0. The main driver 0x250540 always passes n = 1 with
+// [0x2092748] == 0; the field driver 0x2507C0 sets [0x2092748] = 1 and passes
+// n = 1 only during a map jump ([[0x1F82CF0]+0x88], 0x17D930). On those
+// frames the driver runs only on tick updates (60 a second), as
+// FFXII_SKIP_DRIVER does. FFXII_NO_FLAG1_SKIP=1 (or FFXII_NO_PARITY=1) keeps
+// every update.
+bool Flag1SkipOff() {
+  static const bool off = recomp::Env("NO_FLAG1_SKIP") != nullptr;
+  return off || ParityOff();
+}
+bool TimingObjIdle() {
+  const uint64_t o = ::ffxii::guest::kTimingObjB.Get();
+  return o == 0 || recomp::g_guest_base[o + 0x118] == 0;
+}
+bool Flag1Main() { return TimingObjIdle(); }
+bool Flag1Field() {
+  const uint64_t a = ::ffxii::guest::kTimingObjA.Get();
+  const bool map_jump = a != 0 && recomp::g_guest_base[a + 0x88] != 0;
+  return map_jump && ::ffxii::guest::kFrameMode.Get() == 1 && TimingObjIdle();
+}
+uint64_t g_flag1_skips = 0;
+
 bool FpsHook(recomp::Ctx& c, uint64_t va, const char* name) {
   uint8_t* B = recomp::g_guest_base;
   const uint32_t per = Per();  // frames per 30 Hz step (stored, whole)
+  if (name && std::strncmp(name, "par_", 4) == 0) return ParityHook(c, va);
   if (name && std::strncmp(name, "fps_", 4) == 0 && ScaleHook(c, va, name)) return true;
   if (va == 0x1D4965) {
     // Config > Graphics Settings > Frame Rate Limit. The retail row flips
@@ -1010,8 +1218,13 @@ void f_00250540(::recomp::Ctx& c) {
     c.rsp += 8;  // ret
     return;
   }
-  ++g_driver_runs;
   BeginUpdate(kMain);
+  if (HighRate() && !g_tick_now && !Flag1SkipOff() && Flag1Main()) {
+    ++g_flag1_skips;
+    c.rsp += 8;  // ret
+    return;
+  }
+  ++g_driver_runs;
   // At k*60 fps only tick updates advance the tick counter (its 0x2505C9 add
   // takes a register, not 0x184950).
   const bool hold = HighRate() && !TickFrame();
@@ -1031,8 +1244,13 @@ void f_002507C0(::recomp::Ctx& c) {
     c.rsp += 8;  // ret
     return;
   }
-  ++g_driver_runs;
   BeginUpdate(kField);
+  if (HighRate() && !g_tick_now && !Flag1SkipOff() && Flag1Field()) {
+    ++g_flag1_skips;
+    c.rsp += 8;  // ret
+    return;
+  }
+  ++g_driver_runs;
   {
     // Which call site in the field handler (0x22AB88 before its step loop,
     // 0x22AC1C inside it), for the 5 s log.
