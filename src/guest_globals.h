@@ -66,6 +66,10 @@ inline constexpr Global<uint64_t> kTimingObjA{0x1F82CF0};
 inline constexpr Global<uint64_t> kTimingObjB{0x1F82E18};
 // Signed mode byte the frame body 0x22A580 switches on (cases 0-6).
 inline constexpr Global<int8_t> kFrameMode{0x2064AD3};
+// Toggled by the frame body 0x22A580 on every frame (not in modes 4 and 6);
+// 0x1EDE80 returns it (plus [0x2064AA8]) in 60 fps mode, so its callers run
+// on every second frame: once per 30 Hz step at 60 fps.
+inline constexpr Global<int32_t> kHalfRateParity{0x2064AD8};
 
 // --- Camera ---
 // View matrix, then the follow camera's world transform right after it.
