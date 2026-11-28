@@ -30,6 +30,7 @@ Build the definitive native version of Final Fantasy XII: The Zodiac Age and an 
 - Audio goals include a replaceable mixer/audio engine, proper 5.1/7.1 output, Windows Spatial Sound/Dolby Atmos where supported, HRTF/headphone modes, dynamic-range options, and moddable music/SFX/voice routing. Do not present simple stereo upmixing as true positional or Atmos support.
 - Remove legacy 32-bit pointer/address assumptions during native subsystem replacement, including the tkMalloc failure class. The retail executable is already x86-64, but lifting alone does not make all internal data and address handling 64-bit.
 - Do not build the example mods or game modes; they define the required capability envelope.
+- Stretch goal, much later (owner, 2026-11-28): online co-op. Not scheduled; do not start it before the milestones above. Keep it possible: deterministic simulation stepping, input-driven state changes and a per-player control seam make it cheaper later.
 
 ## Architecture direction
 

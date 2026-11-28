@@ -75,3 +75,7 @@ Game-code time per frame is busy share times the non-system share, divided by fp
 ## Possible follow-ups
 
 - `CvtToI32` and `CvtToI64` have no inline fast path yet.
+
+## cvt(t)ss2si / cvt(t)sd2si inline: not landed (2026-11-28)
+
+Running the float-to-int conversions (13,595 sites) as the host instruction under `LZ` passed ctest 63 of 63 and all four oracles, but at 120 fps the game thread's non-system time per frame was 1.96 and 2.04 ms against 1.87 and 1.90 ms for the parity build, and `sse::` helpers were 0% of samples in every run. The conversions were not a measurable cost, so the change stays off the SwARc branch.
