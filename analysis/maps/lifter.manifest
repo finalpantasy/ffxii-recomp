@@ -347,17 +347,15 @@ hook 003E2E49 fps_byte6_3e2e49
 # Parity with 60 fps at k*60 and fractional rates (src/frame_rate.cpp ParityHook;
 # analysis/frame-timing.md, "Parity sites (2026-11-28)").
 hook 0022A655 par_halfrate_2064ad8
+hook 001EDEA7 par_speedpass_1ede80
 hook 0067AC19 par_movie_cadence
 hook 0067AC22 par_movie_restore
 hook 0067AC33 par_movie_restore
 hook 003749A2 par_count_374950
-hook 002F3E60 par_frame1_2f3bc0
-hook 003A8C43 par_frame1_3a8ae0
-hook 0046F26D par_frame1_46efd0
-hook 004FF182 par_frame1_4ff110
-hook 0033399A par_frame1_3337b0
+hook 00393D0D par_len_3939b0
 hook 003B41D1 par_len2x_3b4160
 hook 001EBD14 par_ramp_1ebcf0
+hook 001EBD9F par_ramp8_1ebd70
 hook 001EC1F5 par_turn_1ec060
 hook 001EC208 par_turn_1ec060
 hook 0051D157 par_sqrt_51cde0
