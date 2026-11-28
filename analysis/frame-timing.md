@@ -545,6 +545,7 @@ Fixed (manifest `hook <VA> par_*`, `ParityHook` in `src/frame_rate.cpp`; all ina
 | 0x2F40B9 | 0x2F4020 blink bit (count w[rbx+2]) | 15 Hz | was 30 Hz at 120, 41 at 165, no blink at 144; now the count falls by 1 per 60 fps frame |
 | 0x3749A2, 0x393D0D | 0x374950 slot counter [slot+0x6C] against [slot+0x24] | +1 per frame (2 per frame at 30 fps: the counter is in 1/60 s) | +1 per update; now once per 60 fps frame. 0x2EFA70 sets [slot+0x24] = 2 x edx (0x2EFAF3). Its callers pass constants (8, 0x18, 0x1E), except 0x3939B0, which passes 10 x B4; 0x393D0D sets that back to 20 |
 | 0x3399C4 | 0x3399B0 byte timer [r15+0xB4] (B4 x 150) | 300 wraps to 44: 0.73 s | was 2.2 s at 90, 1.4 s at 144, 0.35 s at 165; now 44 R/60, which keeps the 60 fps wrap on purpose |
+| 0x24BCF5 | 0x24B9B0 start delay w[rbx+0x364] (state 1, objects in lists 0x1F710F0[1..7]) | -2 per frame body | R/60 as fast (0x24B9B0 runs 7 times per body at any rate); now -2 only when FrameAdvance60() |
 
 Flag-1 frames (`f_00250540`, `f_002507C0`): on 0x250540 frames with [0x1F82E18]+0x118 == 0, and on 0x2507C0 frames during a map jump in mode 1, the flag stays 1. Every 1EDDA0/1EDE80/1EDEC0 system then takes a whole 30 Hz step per update, which made them run R/60 times as fast as at 60. On those frames the driver now runs only on tick updates (60 a second). The 0x250582 tick add was already gated. `FFXII_NO_FLAG1_SKIP=1` turns this off. Code in the frame handlers outside the drivers still runs every body.
 
@@ -560,7 +561,7 @@ Checked and not changed:
 Still open:
 
 1. 0x374950 slots: of the 0x2EFA70 and 0x375900 callers, only 0x228C70 and 0x3939B0 read B4, and 0x228C70 sends it to 0x227E20 instead. Callers that pass a duration through (0x280140, 0x2CC960, 0x2CC9C0) were checked one level up only. 0x374950 is also called from the mode handlers 0x22B952 and 0x22BC74, outside the drivers.
-2. **Unclassified 60 fps branches:** 0x24BDBD, 0x258C36, 0x25DFCA, 0x2A7CAF, 0x2A990D, 0x33277F, 0x37726E, 0x37D451 (a 0.5 frame offset), 0x3D9171, 0x3D96B9, 0x46E9C4/0x46EBA3/0x46ED3B, 0x442C59 (frame snapped to even); and on 0x1EDE70: 0x253D8F, 0x3E286C/0x3E2948 (sign flip), 0x3E2F9C/0x3E3061/0x3E32E6 (+0x3C = 1), 0x40AF1D.
+2. **Unclassified 60 fps branches** (classified in `analysis/parity-open-sites.md`, 2026-11-28: no gap confirmed; 0x253D8F, 0x40AF1D and the 0x3E2xxx ramp setters still unsure): 0x24BDBD, 0x258C36, 0x25DFCA, 0x2A7CAF, 0x2A990D, 0x33277F, 0x37726E, 0x37D451 (a 0.5 frame offset), 0x3D9171, 0x3D96B9, 0x46E9C4/0x46EBA3/0x46ED3B, 0x442C59 (frame snapped to even); and on 0x1EDE70: 0x253D8F, 0x3E286C/0x3E2948 (sign flip), 0x3E2F9C/0x3E3061/0x3E32E6 (+0x3C = 1), 0x40AF1D.
 3. **Whole-P sites at 144/165** (0x26C361/0x26C38E, 0x2F18DC, 0x472B00/37/6E, 0x422457, and the 0x26C1B2 site): they keep P = 5 or 6 for 4.8 or 5.5, so a period they time is 4.2% (144) or 9.1% (165) long. That is a rate error, not less than one frame. The fix pattern is the fractional `Steps()`/`StepAt()`.
 4. 0x425BC8's signed byte cap (B4 x 90) is not reworked.
 5. Flag-1 frames: the frame-handler code outside the two drivers.

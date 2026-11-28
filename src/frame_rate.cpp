@@ -843,6 +843,15 @@ bool ParityHook(recomp::Ctx& c, uint64_t va) {
           uint8_t(std::min<long>(255, std::lround(uint8_t(300) * (Rate() / 60.0))));
       return true;
     }
+    case 0x24BCF5:
+      // 0x24B9B0 (7 calls per frame body, one per object list 0x1F710F0[1..7])
+      // holds a list object in state 1 while its start delay w[rbx+0x364] is
+      // nonzero, taking 2 off it per call (`sub ax, 2` here). The function
+      // runs once per frame body at any rate (parcount: 4,200 calls per 600
+      // bodies at 60 and at 120 fps), so at R fps the delay ran out R/60 times
+      // as fast. Subtract only on bodies that start a 1/60 s frame.
+      if (!FrameAdvance60()) c.rax = (c.rax & ~0xFFFFull) | ((c.rax + 2) & 0xFFFF);
+      return true;
     default:
       return true;
   }
