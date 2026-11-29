@@ -19,6 +19,7 @@
 //   FFXII_MODE_LOG=1      log the byte 0x2064AD3 after 0x259240 (not frame-only).
 
 #include <atomic>
+#include <mutex>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -37,6 +38,7 @@
 #include "runtime/env.h"
 #include "runtime/platform.h"
 #include "x86/lifted.h"
+#include "x86/lifted_xmmclean.h"
 #include "x86/probe_hook.h"
 #include "x86/runtime.h"
 
@@ -353,6 +355,24 @@ void PadUpdateHook(::recomp::Ctx& c) {
 // no sample is queued, so the game sees its 60 Hz stream.
 recomp::GuestFn g_pad_sample_orig = nullptr;
 uint64_t g_pad_samples = 0, g_pad_sample_skips = 0;
+// The producer runs on another thread than the drain 0x35FF90 and the
+// readers (2026-11-29, win-tid120.log: every 0x2498B0 call, and 2% of them
+// while 0x35FCA0 ran). 0x35FCA0 advances the write head (0x35FCEE) before
+// it fills the slot, so a drain in between took the slot's sample from 16
+// samples earlier: a held button came back for 2-4 updates about 10 ticks
+// after a short press, with no press edge (win-holdh120.log calls
+// 5781-5784). g_pad_ring_lock keeps the drain out while a sample is being
+// written. FFXII_PAD_NO_LOCK=1 turns it off (A/B).
+std::mutex g_pad_ring_lock;
+recomp::GuestFn g_pad_drain_orig = nullptr;
+bool PadLock() {
+  static const bool v = recomp::Env("PAD_NO_LOCK") == nullptr;
+  return v;
+}
+void PadDrainHook(::recomp::Ctx& c) {
+  std::lock_guard<std::mutex> g(g_pad_ring_lock);
+  g_pad_drain_orig(c);
+}
 void PadSampleHook(::recomp::Ctx& c) {
   if (HighRate() && !g_tick_now && !PadEveryFrame()) {
     ++g_pad_sample_skips;
@@ -362,17 +382,30 @@ void PadSampleHook(::recomp::Ctx& c) {
   }
   ++g_pad_samples;
   TraceInput("padsample", 0);
-  g_pad_sample_orig(c);
+  if (PadLock()) {
+    std::lock_guard<std::mutex> g(g_pad_ring_lock);
+    g_pad_sample_orig(c);
+  } else {
+    g_pad_sample_orig(c);
+  }
 }
 void InstallPadUpdateHook() {
   static bool done = false;
   if (done) return;
   done = true;
+  // The ring lock (sample hook and drain hook) runs at every rate: the race
+  // is the original game's, not the frame-rate work's.
+  if (HighRate() || PadLock())
+    if (!recomp::SetEntryHook(0x35FCA0, &PadSampleHook, &g_pad_sample_orig) || !g_pad_sample_orig)
+      std::fprintf(stderr, "[frame_rate] pad sample hook 35FCA0 not installed@");
+  if (PadLock())
+    if (!recomp::SetEntryHook(0x35FF90, &PadDrainHook, &g_pad_drain_orig) || !g_pad_drain_orig)
+      std::fprintf(stderr, "[frame_rate] pad drain hook 35FF90 not installed@");
+  if (recomp::g_xmm_clean_unsafe.load())
+    std::fprintf(stderr, "[frame_rate] pad hooks turned XMM-clean calls off@");
   if (!HighRate()) return;
   if (!recomp::SetEntryHook(0x36FDF0, &PadUpdateHook, &g_pad_update_orig) || !g_pad_update_orig)
     std::fprintf(stderr, "[frame_rate] pad update hook 36FDF0 not installed@");
-  if (!recomp::SetEntryHook(0x35FCA0, &PadSampleHook, &g_pad_sample_orig) || !g_pad_sample_orig)
-    std::fprintf(stderr, "[frame_rate] pad sample hook 35FCA0 not installed@");
 }
 uint64_t g_tick_hist[2][4] = {};  // ticks added per update: [tick update][0/1/2/3+]
 uint32_t Ticks() {
