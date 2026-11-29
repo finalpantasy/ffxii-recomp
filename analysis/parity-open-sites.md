@@ -412,7 +412,7 @@ Fix: `par_padheld_2498b0` (hook 0x249A57, after the pad loop and before the tail
 
 Stale held after short presses (fixed 2026-11-29): about 20 calls after a short (0.15 s) Return press at 120 fps, the held bit came back for 2-4 calls with no press edge, in 3 of 4 runs (`win-holdh120.log` calls 5781-5784, `win-holdi120.log` 5855-5858). The producer 0x35FCA0 runs on another thread than the drain 0x35FF90 and its readers: every one of 18,816 0x2498B0 calls ran on a different thread, and 359 of them while 0x35FCA0 was running (`win-tid120.log`). 0x35FCA0 advances the write head (0x35FCEE) before it fills the new slot, so a drain in that window took the slot's old sample, written 16 samples earlier. The race is in the original game; 120 fps only made it easier to hit. `g_pad_ring_lock` in `src/frame_rate.cpp` (entry hooks on 0x35FCA0 and 0x35FF90, at every rate; `FFXII_PAD_NO_LOCK=1` turns it off) keeps the drain out while a sample is written. Checked with `countmods17/pad`, no fatal: at 120 fps short presses gave 14-20 calls and 2 s holds 238 (`win-lock120.log`); at 60 fps 9-10 and 120-121 (`win-lock60.log`). The blip was not seen in those runs, but it also did not show in two probe runs without the lock, so the fix rests on the mechanism.
 
-## Battle condition rolls run per frame body (open, 2026-11-29)
+## Battle condition rolls run per frame body (settled, 2026-11-29)
 
 The battle RNG is the LCG drawn through 0x328370 (state 0x22C256C; see
 `analysis/retail-compare.md`, C3). In battle most draws come from 0x301944 in
@@ -437,3 +437,13 @@ twice as often per second at 120 fps. Not yet known: which part of the result
 is used on every evaluation and which only when the actor is ready to act. Fix
 options: re-evaluate only on tick updates (as the flag-1 driver fix does), or
 make the chance per tick. Decide after reading 0x305AB0's use of the result.
+
+Settled the same day. 0x301830 draws only for ids 0x4051-0x4121 other than
+0x4091; ids 0x4000-0x4050, 0x4091 and 0x4122 and up take other branches, so
+4021, 4024, 414A, 414F and 4154 above never roll (they passed every time in
+the probe). Almost every draw is a chance-100 check, which always passes. A
+second probe (`win-commit60.log`, `win-commit120.log`) counted action commits
+through 0x30F760 and passed rolls below 100: 23-42 commits per 20 s at both
+rates, and the real rolls (4118/50, 411A/80) ran 2-4 times per window at both
+rates, so they follow action decisions, not frames. At 120 fps the LCG only
+advances faster; the odds per action are unchanged. No fix needed.
