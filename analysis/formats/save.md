@@ -71,18 +71,14 @@ the load copy) loads the party into that map: save 009 (map 0x36C) came up
 in the refinery with map 0x17C, entrance 7 (`win-warp1.log`). Entrance 0
 works for the first map of a region. `examples/luau-warp` is that mod.
 
-Finding a late area's map id is still open. `planmapname.bin` (1,312 offsets
-at 0x70) is indexed by place-name id, not map id: the refinery save's map
-0x17C is "Platform 1 - Refinery" at name 0x14C (offset 0x30), but Nalbina's
-0x276 is "Jajim Bazaar" at 0x247 (offset 0x2F), so there is no fixed offset.
-`map_ref.bin` matched neither sorted nor archive-order plan_map names. The
-map ids the owner's saves hold (header 0x4C equals record 0x1244 in all 50)
-reach story 1,660 only.
-Also checked (2026-11-29): the region `.ard` files (`ene_a.ard`, `rsn_d.ard`)
-hold no map id as a u16. A Luau hook on VfsOpen 0x59EE90 that logs each
-plan_map path with record +0x1244 shows which files a map id loads (one run per
-id); the area loads go through the async loader queue 0x1DADC0, so the
-id-to-name step sits earlier and is not found yet.
+**Map ids (found 2026-11-29).** The exe holds the id-to-map table at VA
+0x1EE23A0: one 24-byte entry per map id, pointers to the map's us-language
+`.ebp`, `.mot` and `.fpk` paths under `plan_map/<region>/<map>/global/`, or
+zeros for an unused id. Entry 0 is a test map; 709 ids up to 0x51F are used.
+`tools/map_ids.py <exe>` prints the list. It matches every pair seen in game
+(0x17B/0x17C ene_a01/ene_a02 refinery, 0x276 nac_a01, 0x36C rsn_y01).
+`planmapname.bin` is indexed by place-name id, not map id, and `map_ref.bin`
+and the region `.ard` files hold no map id.
 
 ## Character table
 
