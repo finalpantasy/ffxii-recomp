@@ -109,3 +109,7 @@ ctest and the oracles lift single forms and never run this whole-program pass, s
 | 0040 2 | 55% | 2.84 ms | 4.10 ms |
 
 At nearly equal load (pair 2) thread A fell 7% and thread B 10%. The exe shrank from 445 to 410 MB. Exe: `A:/AI/ffxii-win/ffxii_recomp-fnp.exe`.
+
+## Callee-saved registers kept across calls: not landed (2026-11-29)
+
+After a direct call to a callee that saves and restores every callee-saved GPR it writes (checked per function, spread backwards over the call graph), the draft reloaded only rax, rcx, rdx, rsp and r8-r11. In interleaved A/B runs at 120 fps the busiest thread stayed at 62-63% and the second at 48-49% against the current exe, within run noise, with no fatal. Draft and numbers: `A:/AI/ffxii-win/lab/patches/nvkeep.md`.
