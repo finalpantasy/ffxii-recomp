@@ -876,6 +876,13 @@ bool ParityHook(recomp::Ctx& c, uint64_t va) {
       c.rcx = (c.rcx & ~0xFFFFull) | cx;
       return true;
     }
+    case 0x2F40C6:
+      // Same function, 30 Hz path (0x1EDDA0 returned 1: flag-1 frames, the
+      // loading handler calls it per body): bit 0 of [rbx+1] = !bit on every
+      // call, 60 toggles a second at 60 fps and R at R fps. On bodies that
+      // start no 1/60 s frame flip the bit first, so `not` puts it back.
+      if (!FrameAdvance60()) B[c.rbx + 1] ^= 1;
+      return true;
     case 0x3399C4: {
       // 0x3399B0 stores B4 * 150 in the byte timer [r15+0xB4], which counts
       // down by 1 per update (0x33996A). At 60 fps 300 wraps to 44: 0.73 s,
