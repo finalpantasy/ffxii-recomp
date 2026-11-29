@@ -113,3 +113,7 @@ At nearly equal load (pair 2) thread A fell 7% and thread B 10%. The exe shrank 
 ## Callee-saved registers kept across calls: not landed (2026-11-29)
 
 After a direct call to a callee that saves and restores every callee-saved GPR it writes (checked per function, spread backwards over the call graph), the draft reloaded only rax, rcx, rdx, rsp and r8-r11. In interleaved A/B runs at 120 fps the busiest thread stayed at 62-63% and the second at 48-49% against the current exe, within run noise, with no fatal. Draft and numbers: `A:/AI/ffxii-win/lab/patches/nvkeep.md`.
+
+## Profile after the ramp fix (2026-11-29)
+
+`ffxii_recomp-ramp.exe`, 120 fps, `fight7-x.txt`, samples 150-210 s: the two busy threads are 62% and 47% busy, both at the cap with no fatal (`win-prof1.log`). By module, most samples are ntdll waits (58% and 55%); game code is 32% of the render thread's samples and 44% of the game thread's. Nothing stands out: the top entries are `CallThunk` 3.2%, f_00628B40 2.7% and `LookupRaw` 2.1% (render), and f_001E2AF0 2.8% (a 4.7 KB function with 79 calls and no hot loop), f_005FD5F0 1.6% and f_002F4520 1.5% (game). The next speed gain needs a broad lifter change, not a single hot spot.
