@@ -912,6 +912,31 @@ bool ParityHook(recomp::Ctx& c, uint64_t va) {
       // back first, so the `inc` leaves it where it was.
       if (!FrameAdvance60()) { uint32_t v; std::memcpy(&v, B + c.rbx + 0xC, 4); --v; std::memcpy(B + c.rbx + 0xC, &v, 4); }
       return true;
+    case 0x249A57: {
+      // 0x2498B0 rebuilds the pad block 0x2F97360 (two pads, 0x14 bytes
+      // each: held words +0 and +8, edge words +2 +4 +6 +A +C +E, analog
+      // bytes +0x10..+0x13) by ORing the samples 0x35FF90 drained this
+      // update, which is none on an in-between frame (0x184950 gives 0
+      // there, so the drain takes one sample per tick). The edge words are
+      // then rightly 0, but the held words read 0 too, so code that runs
+      // every update saw a held button on every second update only
+      // (win-holdb120.log: a 2 s hold set +8 on alternate calls). Tick
+      // updates can drain none too, when the 60 Hz sample lands after the
+      // drain (win-holdd120.log: two-call gaps). At 60 fps every update
+      // drains one. So when a pad's drain count (ring +8, 0x22CAE98) is 0,
+      // keep its held words from the last update that drained a sample;
+      // the analog bytes come from the newest sample and are already right.
+      static uint16_t held[2][2] = {};
+      for (int p = 0; p < 2; ++p) {
+        const uint64_t base = 0x2F97360 + 0x14 * uint64_t(p);
+        const bool drained = B[0x22CAE98 + 0x294 * uint64_t(p)] != 0;
+        for (int k = 0; k < 2; ++k) {
+          if (drained) std::memcpy(&held[p][k], B + base + 8 * k, 2);
+          else std::memcpy(B + base + 8 * k, &held[p][k], 2);
+        }
+      }
+      return true;
+    }
     case 0x26C348: {
       // 0x26C330: a delay of edx 30 Hz ticks becomes trunc(edx / time scale)
       // frames, and the caller adds B4 = round(R/30). At 144 and 165 fps
