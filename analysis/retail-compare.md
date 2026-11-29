@@ -1,0 +1,264 @@
+# Comparing the recomp against retail (plan, 2026-11-29)
+
+Nothing in this note has been run. It is the plan for checking gameplay parity
+between `ffxii_recomp` and the retail Steam game (`FFXII_TZA.exe` 1.0.4.0, the
+owner's own install at `E:/SteamLibrary/steamapps/common/FINAL FANTASY XII THE
+ZODIAC AGE/x64`). Every retail run needs the owner's go-ahead first; section 6
+lists the runs in the order to ask for them.
+
+Short version: drive both games with the same keyboard script, keep retail
+read-only (posted window messages in, `ReadProcessMemory` and save files out),
+and compare game state and files first, pixels second. Battle damage cannot be
+matched hit for hit in live play because the RNG runs every frame; it is
+checked against retail machine code in the test harness instead (section 3,
+C2).
+
+## Ground rules
+
+- Retail is launched by the Steam client, never directly and never with a
+  `steam_appid.txt`. The exe, its DLLs and the VBF are not changed. No
+  debugger is attached (the exe imports `IsDebuggerPresent`, and attaching
+  would be close to anti-tamper territory anyway).
+- Retail runs on the hidden EmberGhost desktop, muted, at BelowNormal, one
+  heavy process at a time, killed by PID. Recomp and retail never run at the
+  same time.
+- The owner's real save folder
+  (`Documents/My Games/FINAL FANTASY XII THE ZODIAC AGE/<steam id>/`) is
+  backed up before the first retail run and restored after the last. It holds
+  51 saves and `steam_autocloud.vdf`; `FFXII_000` there is the real autosave.
+- Retail logs, captures and save copies stay under `A:/AI/ffxii-win/run/retail/`
+  and out of git.
+
+## 1. Running retail windowless and muted
+
+### What was checked (static, 2026-11-29)
+
+- Steam app id 595520 (`appmanifest_595520.acf`).
+- The exe imports `steam_api64.dll` `SteamAPI_RestartAppIfNecessary` and
+  `SteamAPI_Init`. Started outside Steam, it most likely asks Steam to start it
+  again, and Steam would start it on the visible desktop. The PE has no
+  protection section (`FEASIBILITY.md`), so Steam's launch is the only gate.
+- The ghost launcher (`~/.claude/skills/ghost-godot/ghost_launch.py`) starts
+  its child with `CreateProcessW(..., lpEnvironment=NULL, ...)`, so the child
+  inherits the caller's environment, including the `SteamAppId`/`SteamGameId`
+  variables Steam sets for a game it launches. It also puts the child in a job
+  object with a memory cap and releases any cursor clip the game sets.
+- The recomp already renders through the system `d3d11.dll` on EmberGhost
+  (`win-boot2.log`), so a D3D11 swap chain on that desktop works. Retail uses
+  the same API.
+
+### Route: Steam launch options with the ghost launcher as wrapper
+
+1. Owner sets the game's Steam launch options to
+   `python -I C:/Users/<user>/.claude/skills/ghost-godot/ghost_launch.py %command%`
+   (exact form to confirm; Steam on Windows passes `%command%` to a wrapper),
+   and turns the Steam overlay off for this game.
+2. A new `build/run/run-retail.sh <tag> <script> <secs>` writes the retail
+   `GameSetting.ini` (same values as the recomp run's: 800x600 windowed,
+   `FrameLimit` 30 or 60, MSAA off and the rest of the run file), sets
+   `GHOST_PIDFILE`, starts `steam.exe -applaunch 595520`, waits for the pid
+   file, sets BelowNormal, starts the input driver (section 2) and kills the
+   game by PID at the time limit.
+3. First check: the game window appears on EmberGhost and nothing appears on
+   the owner's screen except Steam's own brief "launching" notice, which may
+   still show.
+
+Rejected routes:
+- Starting `FFXII_TZA.exe` directly through the ghost launcher: the restart
+  check would hand the launch back to Steam (visible desktop).
+- `steam_appid.txt` in the game folder: it exists to skip the
+  launch-through-Steam check, so it is out under the anti-tamper rule.
+- Running a second Steam client on EmberGhost: only one Steam instance can run,
+  so this would mean closing the owner's Steam.
+
+### Muting
+
+Audio is not per desktop: a game on EmberGhost is audible. Options, owner's
+pick:
+1. The wrapper mutes the game's audio session (`ISimpleAudioVolume::SetMute`)
+   as soon as the session appears. The boot logos are probably silent, but
+   this has to be verified on the first run with output on a device nobody
+   listens to.
+2. Windows "App volume and device preferences": set `FFXII_TZA.exe` output to
+   an unused device (a monitor's HDMI audio, for example) or to 0. Windows
+   keeps the choice per exe. This is a system setting; the owner sets it.
+
+Option 2 is safer because it holds from the first sample. Option 1 is the
+backup for any run where option 2 is missing.
+
+### Save folder and account side effects
+
+- Retail writes `GameSetting.ini` and autosaves into the real save folder, and
+  Steam Cloud syncs both. Turn Steam Cloud off for this game during the
+  retail runs (owner), back the folder up, restore it afterwards.
+- Retail runs add playtime and can unlock achievements on the owner's account.
+  Scenes chosen here are early or already-cleared ones, so new achievements
+  are unlikely but possible.
+
+## 2. Driving the same input in both
+
+The recomp's scripted keyboard input reaches the game as `WM_KEYDOWN`/`WM_KEYUP`
+messages (SwARc `user32_window.cpp`), and retail imports no
+`GetAsyncKeyState`, `GetKeyState`, `GetKeyboardState` or raw-input functions.
+So retail almost certainly reads the keyboard through its window procedure
+too, and an outside process can post the same messages.
+
+Plan:
+- New tool `tools/retail_drive.py`: finds the game window with
+  `EnumDesktopWindows` on EmberGhost, reads the same script format as
+  `FFXII_TEST_INPUT` (keyboard lines only) and posts the keys with
+  `PostMessageW`. Scan codes and repeat bits must match what SwARc sends.
+- Closed-loop conditions (`wait talk`, `near`, `walkto`, `free`, `busy`,
+  `advance`, `skipto`) read retail memory with `ReadProcessMemory` at
+  `module base + (VA - 0x120000)`. The exe has a `.reloc` section, so the base
+  is read at run time, never assumed. The condition table (VA, type, test)
+  lives in one file that both the recomp's `RegisterTestCondition` code and the
+  driver read, so the two cannot drift apart.
+- `walkto` steers with the left stick in the recomp. The retail driver steers
+  with WASD instead; use WASD in the recomp too for every comparison script, so
+  both games get identical input.
+- Timed lines count from the first presented frame in the recomp and from the
+  window's appearance in retail. Timed lines only start a script; everything
+  after that waits on a condition, because load times differ.
+
+Not known until the first run: whether retail ignores keys while its window is
+not the foreground window (it never is on EmberGhost). If it does, the
+fallbacks are an XInput proxy DLL (`xinput9_1_0.dll` placed next to the exe,
+serving scripted pad states; it adds a file but changes nothing in the game)
+or the ViGEmBus virtual pad driver (a system driver install). Both are owner
+decisions. The `xinput1_3.dll` already in the x64 folder is a Microsoft
+redistributable (9.18.944.0, dated 2026-11-19); the exe imports
+`XINPUT9_1_0.dll`, so it is unused. Leave it.
+
+## 3. What to compare
+
+Ranked by cost and how exact the answer is.
+
+### A. Exact and cheap: no RNG involved
+
+A1. **Save round trip.** Load save 009 (it loads at a Leviathan save crystal)
+in both, open the crystal, save to a spare slot, quit. Decrypt both files:
+load the retail-written file in the recomp with `RECOMP_CRYPT_DUMP` and run
+`tools/save_images.py`. Diff the two 353,936-byte images. Expected
+differences: playtime and any clock fields (`analysis/formats/save.md`).
+Anything else is a parity bug in load, normalization or save code. This needs
+no memory reading and no capture, so it should be the first comparison.
+
+A2. **Derived stats after load.** After the same save loads, read both
+40-record character tables (VA 0x2166480 and 0x21B290C, 0x1C8 bytes each) and
+compare. The cached Attack, Defense, Magick Resist and evade bytes (+0x36 to
++0x3D) are computed by game code at load. Repeat on 3-4 saves from different
+chapters.
+
+A3. **Static screens.** Title screen, the Status screen per character and the
+Equip screen, captured once the screen is still. With the same `GameSetting.ini`,
+the same D3D11 runtime and the same DXBC shaders, these should match pixel for
+pixel; any difference is worth reading.
+
+### B. Scripted scenes, compared at markers
+
+B1. **Save-load cutscene.** Save 030 loads straight into the refinery
+cutscene (`load2.txt`). At each subtitle change, record the tick counter, the
+event flags (0x2E0FA0) and the story value (save block +0x200), and capture a
+frame. Compare the tick count at each marker and the end of the scene. A
+difference in ticks is a timing parity bug; a difference in the captured frame
+at the same marker points at render or animation code.
+
+B2. **Closed-loop walk.** From the Inner Ward save, walk a fixed WASD route
+(`gameplay-fortress.txt` style, rewritten as WASD). Sample the player position
+once per tick count; compare positions as floats and arrival tick counts.
+
+B3. **Frame rate.** Repeat B1 in the recomp at `--fps 120` and 165 and compare
+tick counts and marker positions against retail at 60. Retail has no rate
+above 60, so this is the only retail reference for the high-rate work.
+
+### C. Battle
+
+C1. **Live battles.** The RNG 0x3D8E50 is drawn 45-52 times a second even
+outside battle (`analysis/parity-open-sites.md`), and posted input lands on a
+slightly different frame in each run. So the same battle will not give the
+same hits in both games. Live comparison is therefore statistical: the same
+attacker hits the same enemy 30 or more times; compare minimum, maximum and
+mean damage, and check that every value lies inside the formula's range.
+
+C2. **Damage formula against retail machine code.** The lift test harness
+already runs every instruction form of the exe natively and lifted
+(`lift_int64`, `lift_sse64`). Extend it to whole pure functions: map the retail
+image from the owner's install as data, call the damage, stat-recompute and
+RNG-step functions natively with chosen inputs (attacker and target records,
+RNG state), call the lifted versions with the same inputs, and compare outputs
+and memory writes. This gives exact damage parity without lining up the RNG,
+needs no Steam and no game run, and runs in seconds. First step: find the
+damage function and its inputs by static reading.
+
+C3. Before C1, read how 0x3D8E50 is seeded (static). If it is seeded from the
+clock at boot, C1 stays statistical. If battle damage draws from a separate
+stream seeded at battle start, exact live comparison becomes possible and C1
+should be redone that way.
+
+### D. Timing
+
+Compare tick counts, never wall time: load times depend on the disk and the
+build. Useful: ticks from save load to field
+control, cutscene length in ticks, and frame pacing at 30 and 60 fps (present
+intervals). Boot time to the title is a sanity number only.
+
+## 4. Capturing frames from retail
+
+The recomp writes frames itself (`FFXII_DUMP_FRAMES`). For retail, in order:
+1. `PrintWindow(hwnd, PW_RENDERFULLCONTENT)` from the driver, which runs on
+   EmberGhost. It is not known whether this returns D3D11 content on a desktop
+   that is never shown; check it once on the title screen.
+2. Windows.Graphics.Capture on the window: same open question.
+3. A `dxgi.dll` proxy next to the exe that copies the back buffer at present.
+   This adds a file to the game folder and code to the retail process; owner
+   decision. It is also the only way to capture a specific frame instead of
+   whatever is on screen when the driver asks.
+
+If only 1 or 2 work, use pixel comparison only on still screens (A3) and on
+markers that hold for several frames (B1). State values remain the main
+observable either way.
+
+## 5. What is not possible
+
+- Frame-exact replay of retail. Retail has no input recording, no frame step
+  and no way to load our Luau mods or `FFXII_TEST_INPUT` scripts, and posted
+  input arrives on whatever frame is current. Long stretches will diverge
+  wherever the RNG matters (enemy AI, drops, damage, idle animations).
+- Hooks, probes or Luau in retail. Retail is observed from outside only, plus
+  the optional proxy DLLs above if the owner allows them.
+- A retail reference above 60 fps.
+- Running retail without the Steam client, from a modified exe, or with a
+  debugger attached.
+- Pixel comparison of moving gameplay. Frames are captured at different game
+  moments in the two runs, so only still screens and held markers compare.
+- Audio comparison while muted. A per-process WASAPI loopback capture might
+  still record the game's output under option 1 of the muting section, but
+  that is unverified and not part of this plan.
+- Comparison against WSL/lavapipe runs. Use the Windows GPU build only.
+
+## 6. Runs to ask the owner for, in order
+
+Each line is one short run (about 2-3 minutes), sequential, nothing else heavy
+running.
+1. Retail boot to the title on EmberGhost through the Steam wrapper, output
+   muted by the chosen option. Checks: window on EmberGhost, no sound, module
+   base read, one `PrintWindow` capture, one posted Return press reaches the
+   menu.
+2. Retail: load save 009, save to a spare slot (A1). Recomp: the same.
+   Diff the images.
+3. Character tables and Status screens after load on 3-4 saves (A2, A3), both
+   games.
+4. Refinery cutscene markers (B1), both games, then the recomp at 120 and 165.
+
+C2 needs no retail run and can start at any time.
+
+## Open questions for the owner
+
+1. Steam launch options for the wrapper, overlay off and Steam Cloud off for
+   this game during the runs: may we, or will you set them? Recommend: you set
+   them; they are account settings.
+2. Muting: unused output device per app (option 2) or wrapper mute (option 1)?
+   Recommend option 2.
+3. Proxy DLLs next to the retail exe (XInput for input, DXGI for capture), only
+   if posted keys or `PrintWindow` fail: allowed? Recommend: decide after run 1.
