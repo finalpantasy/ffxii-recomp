@@ -377,6 +377,7 @@ hook 00472B00 par_shake_472970
 hook 00472B37 par_shake_472970
 hook 00472B6E par_shake_472970
 hook 00472BE8 par_shake_472970
+hook 0026C348 par_delay_26c330
 hook 00425BDC par_bytectr_4256e0
 hook 00425C33 par_bytectr_4256e0
 hook 00425BFD par_bytectr_4256e0

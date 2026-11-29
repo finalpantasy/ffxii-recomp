@@ -912,6 +912,18 @@ bool ParityHook(recomp::Ctx& c, uint64_t va) {
       // back first, so the `inc` leaves it where it was.
       if (!FrameAdvance60()) { uint32_t v; std::memcpy(&v, B + c.rbx + 0xC, 4); --v; std::memcpy(B + c.rbx + 0xC, &v, 4); }
       return true;
+    case 0x26C348: {
+      // 0x26C330: a delay of edx 30 Hz ticks becomes trunc(edx / time scale)
+      // frames, and the caller adds B4 = round(R/30). At 144 and 165 fps
+      // both round down (edx = 1 gives 4 + 5 instead of 9.6). Make the
+      // stored count (B4 + r8w) the rounded exact value (edx + 1) x R/30;
+      // at 60 and 120 fps this is the same integer as before.
+      const int32_t edx = int32_t(uint32_t(c.rdx));
+      const long want = std::lround((edx + 1) * (Rate() / 30.0));
+      const long r8 = want - long(::ffxii::guest::kFramesPerTick.Get());
+      c.r8 = (c.r8 & ~0xFFFFFFFFull) | uint32_t(int32_t(r8));
+      return true;
+    }
     case 0x2F40C6:
       // Same function, 30 Hz path (0x1EDDA0 returned 1: flag-1 frames, the
       // loading handler calls it per body): bit 0 of [rbx+1] = !bit on every

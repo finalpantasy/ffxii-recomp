@@ -21,7 +21,7 @@ BC = 0.5 at 60 fps and 0.25 at 120. B8 = round(R/30), so 2 and 4.
 | 0x3FC56E, 0x3FC5BC, 0x3FC5F2 | 0x3FC510 | BC x (2730.67, 512, 1365.33, -2048) added to words [+0x28C], [+0x270] each update | 1365, 256, 682 / 682, 128, 341 | OK |
 | 0x3FAA44 .. 0x3FAA94 (6) | 0x3FAA10 | table of BC x (4096, 2730.67, 2048, 1638.4, 1365.33, 1170.29); one entry goes into word [r8+0x288] | 2048 .. 585 / 1024 .. 292 | OK |
 | 0x26AC3E, 0x26ACAE, 0x26D66E | 0x26AC00, 0x26AC70, 0x26D630 (0x26AAD0 has the same pattern without BC) | quotient of a float time against 2 pi, used to wrap the time (t -= n x 2 pi) | not a counter | OK |
-| 0x26C343 | 0x26C330 | edx / BC, added to B4 and stored in words [+0x68], [+0x66] | 2 x edx / 4 x edx | UNSURE |
+| 0x26C343 | 0x26C330 | edx / BC, added to B4 and stored in words [+0x68], [+0x66] | 2 x edx / 4 x edx | Fixed for 144/165 (`par_delay_26c330`) |
 | 0x2EC3B3 | 0x2EC380 | xmm2 / BC stored in word [+0x60] (a duration) | 2 x d / 4 x d | OK |
 | 0x3E950D, 0x3E96CF | 0x3E94D0, 0x3E9690 | int / BC passed on the stack to 0x2A2650, 0x2A26A0 (a duration) | 2 x n / 4 x n | OK |
 | 0x5122C6, 0x5122CC | 0x5121A0 | float angle state x table scale (sine table index) | not a step | OK |
@@ -30,7 +30,7 @@ BC = 0.5 at 60 fps and 0.25 at 120. B8 = round(R/30), so 2 and 4.
 | 0x51DFE2.., 0x51E2F4.., 0x5159xx, 0x5181xx, 0x5190xx, 0x51A1xx, 0x46D5A0.. | 0x51DE30, 0x51E170, 0x515660, 0x517D74, 0x518F50, 0x519B60, 0x46D560 | angle to sine-table index or to 16-bit angle | not a step | OK |
 | 0x3EBC70 | 0x3EBC50 (from 0x303FBE: xmm1 = B8 x 10.0) | one-time start value of a ramp | 20 / 40 | OK |
 | 0x2337F6, 0x2357F5, 0x236011, 0x291418, 0x2FE81C, 0x30081C, 0x3012CF, 0x307F6E, 0x307F96, 0x30821F, 0x30AF60, 0x30AFA0, 0x317687, 0x319219, 0x319670, 0x319706, 0x321594, 0x3333E0 | B8 x constant (30.0, -30.0, 20.0), then multiplied or divided by integers | ticks to frames, exact | B8 is a whole number | OK |
-| 0x3A7267 | 0x3A7050 | `cvttss2si ecx, [rdx+0x84]` stored to [rdx+0x80] | not derived from the argument | UNSURE |
+| 0x3A7267 | 0x3A7050 | `cvttss2si ecx, [rdx+0x84]` stored to [rdx+0x80] | whole part of an accumulated float timer | OK |
 
 Not derived from the time scale (checked, nothing to do): 0x2E28E0 (cvts 0x2E2F1A, 0x2E2F2F, 0x2E2F48 convert database floats; BC only scales a float at 0x2E2CE6), 0x3E3200 (cvts convert an angle; BC is stored as a float step), 0x418880 (cvt 0x41961F floors a float animation time; BC is subtracted as a float), 0x41C7C0 (BC stored as a float; cvt 0x41C802 rounds a stored frame), 0x4713A0 (float timer; cvts are angle table indices), 0x28CD10 (ease result), 0x3F6370 (table position).
 
@@ -41,6 +41,8 @@ Call level: 77 calls carry a BC-tainted xmm argument, to 62 callees. Only 0x3A70
 0x26C343, function 0x26C330, called from 0x3425FD, 0x34D1DA, 0x34D9DD, 0x34E077, 0x34E397 with edx = the return of 0x267E10. Read: edx > 0 becomes `cvttss2si(edx / BC)`; the result is added to B4 and stored as words at [obj+0x66] and [obj+0x68], and B4 also goes into a float at +0x78. Inferred: edx is a delay in 30 Hz ticks and the words are countdown frames. The division scales up (2 x edx at 60, 4 x edx at 120, exact for powers of two), so it does not truncate to 0. At 144 and 165 the quotient loses its fraction: edx = 1 gives 4 instead of 4.8 and 5 instead of 5.5, up to 9% short for small delays (this adds to the whole-P error in open item 3 of `frame-timing.md`). What would settle it: log edx at the five callers; if it is usually 1 to 3, carry the fraction per site. Hook point if needed: 0x26C348, the instruction after the conversion (r8d replaced by the accumulated whole steps).
 
 0x3A7267, function 0x3A7050 (the already-fixed fade function), near its end: `cvttss2si ecx, [rdx+0x84]` into [rdx+0x80], with rdx = [0x2EBEFB0]. Read: the source is a float field, not the xmm0 argument. Not read: who writes [rdx+0x84], so it is unknown whether that float is an accumulated dt. What would settle it: list the writers of that field of the 0x2EBEFB0 object and check whether any adds BC.
+
+Settled (2026-11-29): 0x26C343 now goes through a hook at 0x26C348 that sets r8d so the stored count B4 + r8w is round((edx + 1) x R/30); at 60 and 120 fps that is the old integer, at 144 and 165 it no longer rounds down twice. In game (save 011, 144 fps, 240 s, `win-delay144.log`) the function ran 6 times, all with edx = 0 (count 5 = B4, the hook path not taken), with no fatal; the edx > 0 path has not run yet. 0x3A7267 is OK: the only writer of [obj+0x84] besides the resets to 0 at 0x3A72D1 and 0x3A751D is 0x3A71EA, `addss xmm0, [rax+0x84]` with xmm0 = xmm6, the function's dt. So +0x84 is a float timer summed per update (rate-correct) and +0x80 its whole part; truncating an accumulated sum loses nothing per frame.
 
 ## Other notes
 
