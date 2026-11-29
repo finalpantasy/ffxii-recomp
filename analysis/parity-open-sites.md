@@ -411,3 +411,29 @@ Static scan of all 212 reads of [0x1DFE0B4] (2026-11-28): the three `3 - B4` ind
 Fix: `par_padheld_2498b0` (hook 0x249A57, after the pad loop and before the tail copies the words to 0x2F97388): when a pad's drain count is 0, its held words are kept from the last update that drained a sample. Edge words stay 0 there, so a press still counts once, and the analog bytes come from the newest sample. Verified at 120 fps (`hold2.txt`, `countmods17/pad`): 2 s holds now give one run of 232-246 calls (`win-holde120.log`, `win-holdg/h/i120.log`), and a 2 s hold gives one press at both rates.
 
 Stale held after short presses (fixed 2026-11-29): about 20 calls after a short (0.15 s) Return press at 120 fps, the held bit came back for 2-4 calls with no press edge, in 3 of 4 runs (`win-holdh120.log` calls 5781-5784, `win-holdi120.log` 5855-5858). The producer 0x35FCA0 runs on another thread than the drain 0x35FF90 and its readers: every one of 18,816 0x2498B0 calls ran on a different thread, and 359 of them while 0x35FCA0 was running (`win-tid120.log`). 0x35FCA0 advances the write head (0x35FCEE) before it fills the new slot, so a drain in that window took the slot's old sample, written 16 samples earlier. The race is in the original game; 120 fps only made it easier to hit. `g_pad_ring_lock` in `src/frame_rate.cpp` (entry hooks on 0x35FCA0 and 0x35FF90, at every rate; `FFXII_PAD_NO_LOCK=1` turns it off) keeps the drain out while a sample is written. Checked with `countmods17/pad`, no fatal: at 120 fps short presses gave 14-20 calls and 2 s holds 238 (`win-lock120.log`); at 60 fps 9-10 and 120-121 (`win-lock60.log`). The blip was not seen in those runs, but it also did not show in two probe runs without the lock, so the fix rests on the mechanism.
+
+## Battle condition rolls run per frame body (open, 2026-11-29)
+
+The battle RNG is the LCG drawn through 0x328370 (state 0x22C256C; see
+`analysis/retail-compare.md`, C3). In battle most draws come from 0x301944 in
+the condition check 0x301830: `rand % 100 < chance`, where the 16-bit condition
+id (0x4000-0x4166) and the chance come from the record at rdx. A chance of 0
+returns true without drawing, and a chance of 100 always passes.
+
+Call chain: 0x314020 -> 0x234520 (5 calls per frame body) -> 0x313CD0 (once
+per frame body; it takes up to 8 actors from a 64-entry queue and re-evaluates
+each actor whose flag bit 0x20 is set) -> 0x305AB0 -> 0x305CC0 -> 0x3014C0 ->
+0x301830. 0x233F70 -> 0x308610 -> 0x305AB0 is a second path.
+
+Census with a Luau hook (`fight7.txt` from the Inner Ward save, 330 s, 20 s
+windows; `win-chain60.log`, `win-chain120.log`): 0x313CD0 ran 1,200 times per
+window at 60 fps and 2,400 at 120. 0x234520 ran 6,000 and 12,000 times. The
+0x301944 draws were 13,161 and 26,229 over the whole run (`win-rngcensus*.log`).
+So conditions are re-evaluated twice as often at 120 fps. Rolls below 100 seen
+in these fights: 4024/2, 414A/2, 4021/4-6, 4118/50, 411A/80, 4154/31-32,
+414F/2-3, 4156/1-2 (id/chance). If a roll's result acts as soon as it passes
+(for example, an enemy action with a 2% chance per evaluation), it happens about
+twice as often per second at 120 fps. Not yet known: which part of the result
+is used on every evaluation and which only when the actor is ready to act. Fix
+options: re-evaluate only on tick updates (as the flag-1 driver fix does), or
+make the chance per tick. Decide after reading 0x305AB0's use of the result.
