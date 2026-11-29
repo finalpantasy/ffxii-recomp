@@ -517,6 +517,10 @@ Verified (`fight7-x.txt`, Inner Ward save, `data-iw-nv`, machine load 60-100% fr
 
 A 144 fps run that first looked slow with the hooks on (`win-frac144.log`, 35-55 ticks/s) was machine load: the A/B pair stalled the same way with the hooks off. `win-f144abOn.log` alone logged 2,364 `[sead] Action exhausted!!` errors from the sound driver during its stall; no other run did, including other runs with the hooks on. Not yet explained.
 
+## 240 fps run (2026-11-29)
+
+`ffxii_recomp-ramp.exe`, `--fps 240`, `fight7-x.txt` from the Inner Ward save, 300 s, speed log every 5 s, no fatal (`win-f240.log`). Calm stretches present 230-240 fps at 60.0 ticks/s. Three spells fell to 93-171 fps, and the game slowed with them: 40.7, 38.5, 44.4 and 47.0 ticks/s (about 55 s and 250-265 s into the run). The same script at 120 fps held 59.7-60.1 ticks/s throughout (`win-prof1.log`). The cause is the design: one 1/60 s tick passes every R/60 frame bodies, so a body rate below R slows the game even when it is far above 60. The rule "slow down instead of skipping" matches the original game below 60 fps; between 60 fps and the target it is a choice, which is open with the owner.
+
 ## Parity sites (2026-11-28, static reading)
 
 Above 60 fps the game must match 60 fps in everything but smoothness. The B4 survey above covers code that reads 0x1DFE0B4. This pass reads the other kind: code that picks the 60 fps branch through the helpers and then hard-codes a 1/60 s step. Callers: 0x1EDDA0 (68), 0x1EDE70 (28), 0x1EDEC0 (43), 0x1EDE80 (7), 146 sites in 121 functions (capstone disassembly; an independent review checked each fix).
