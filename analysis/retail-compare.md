@@ -196,6 +196,27 @@ clock at boot, C1 stays statistical. If battle damage draws from a separate
 stream seeded at battle start, exact live comparison becomes possible and C1
 should be redone that way.
 
+C3 result (static, 2026-11-29). The battle and effects RNG 0x3D8E50 (220
+direct call sites) is a shift register whose state is the float at 0x1EF93E8,
+used while the flag 0x22D9138 is set. The init 0x259180 (called once from
+0x22A0B0, which the startup code 0x17D4C0 calls) sets the state, and a twin at
+0x22D92E0, to the constant 0x458DC800 (4537.0f), and sets the flag to 1. So the
+seed is fixed, not taken from the clock. The only other writer is 0x44BAC0
+(called from 0x2F4197): it reseeds the state from an int at +0x458 of the
+record in r14, converted to float, and at 0x44C700 puts the saved state back.
+The game's own MT19937 at 0x1F7F600 is seeded from `_time64` and `clock`
+(0x15BCF0), but only 0x1946E0 draws from it (random sin/cos directions), so it
+does not touch damage. The MT at 0x863BF0 uses the default seed 5489 and has
+one caller.
+
+Consequence: the RNG position is the number of draws since boot, and draws run
+every frame (45-52 a second on save 009), so two runs drift apart as soon as
+their frame counts differ. C1 stays statistical. It can be made exact: at the
+start of a battle, read retail's 0x1EF93E8 (ReadProcessMemory) and write the
+same value into the recomp from a Luau hook. After that, both games draw the
+same sequence as long as they draw the same number of times per frame, which
+is the parity being checked.
+
 ### D. Timing
 
 Compare tick counts, never wall time: load times depend on the disk and the
