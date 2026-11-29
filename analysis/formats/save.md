@@ -44,7 +44,7 @@ playthrough; offsets past the header differ there).
 | 0x58 | u32 | 0x20050223, format version |
 | 0x5C | u32 | 0x1538, size of the script-variable block at 0x200 |
 | 0x200 | 0x1538 | script variables (0x2EF2B0 returns VA 0x2164480; the script VM reads bytes at +0x1000.., words at +0x1164..) |
-| 0x200 | u16 | first script variable, probably the story progress: steps in round values (160, 180, 200 ... 1,270) along one playthrough |
+| 0x200 | u16 | story progress, the first script variable. It steps in round values along a playthrough (160 ... 1,270 in saves 180-199 and 000-010; 145 ... 1,660 in saves 011-030), and both playthroughs pair the same value with the same map: 710 at 0x326, 920 at 0x228, 970 at 0x36C, 1,240 at 0x15E. Trial Mode save 027 holds 1,650 at map 0x493. |
 | 0x1240 | u32 | entrance id inside the map |
 | 0x1244 | u32 | map id (index into `ps2data/image/ff12/in/common/map_ref.bin`, 1,315 entries of 4 u16; the second u16 is the region) |
 | 0x124C | u32 | previous map id |
