@@ -876,6 +876,21 @@ bool ParityHook(recomp::Ctx& c, uint64_t va) {
       c.rcx = (c.rcx & ~0xFFFFull) | cx;
       return true;
     }
+    case 0x472B00: case 0x472B37: case 0x472B6E:
+      // 0x472970 (shake pattern, bit 0 of [rcx] set) reads signed bytes from
+      // the tables 0x1F24160 + k*0x710 at ((3 - B4) * [0x1E064A8 + k] * row +
+      // [rbx+0xC]) * 3 + axis: a row stride of 1x the row length at 60 fps
+      // and 2x at 30. Above 90 fps 3 - B4 goes negative, the 32-bit index
+      // wraps and the read faults (save 003 at 120 fps, guest 0x101F24618).
+      // Keep the 60 fps stride: eax - B4 = 1.
+      c.rax = uint32_t(::ffxii::guest::kFramesPerTick.Get() + 1);
+      return true;
+    case 0x472BE8:
+      // Same function: [rbx+0xC] steps through the pattern once per call,
+      // 60 a second at 60 fps. On bodies that start no 1/60 s frame step it
+      // back first, so the `inc` leaves it where it was.
+      if (!FrameAdvance60()) { uint32_t v; std::memcpy(&v, B + c.rbx + 0xC, 4); --v; std::memcpy(B + c.rbx + 0xC, &v, 4); }
+      return true;
     case 0x2F40C6:
       // Same function, 30 Hz path (0x1EDDA0 returned 1: flag-1 frames, the
       // loading handler calls it per body): bit 0 of [rbx+1] = !bit on every
