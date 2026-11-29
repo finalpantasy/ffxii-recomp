@@ -1,0 +1,896 @@
+From ef81b590497c28257213efa590475d4182d9778b Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 03:28:41 -0500
+Subject: [PATCH] Lifter: skip the EFLAGS pack and unpack at calls where flags
+ are dead
+
+An interprocedural liveness pass over CF PF AF ZF SF OF (flagsnp.cpp)
+marks direct calls after which no code reads the flags before writing
+them, counting what the callee reads at entry. Those calls use
+LIFT_SPILL_NF / LIFT_RELOAD_NF: the same register stores and loads
+without PackEFlags/UnpackEFlags, so the last flag-setting instruction
+before the call no longer has to compute all six flags. Project
+wrappers, entry hooks and weak entries are assumed to read flags, so
+rets and tail calls keep the full spill. SWARC_NO_FLAGSNP=1 at lift
+time emits the old code. Combined with the XMM-clean forms as
+LIFT_SPILL_NF_NX.
+---
+ src/x86/lifted_nf.h             |  24 ++
+ tools/lifter_x86/CMakeLists.txt |   1 +
+ tools/lifter_x86/emit.cpp       |  55 +++-
+ tools/lifter_x86/flagsnp.cpp    | 550 ++++++++++++++++++++++++++++++++
+ tools/lifter_x86/flagsnp.h      |  70 ++++
+ tools/lifter_x86/main.cpp       |  25 ++
+ 6 files changed, 709 insertions(+), 16 deletions(-)
+ create mode 100644 src/x86/lifted_nf.h
+ create mode 100644 tools/lifter_x86/flagsnp.cpp
+ create mode 100644 tools/lifter_x86/flagsnp.h
+
+diff --git a/src/x86/lifted_nf.h b/src/x86/lifted_nf.h
+new file mode 100644
+index 0000000..6e0576c
+--- /dev/null
++++ b/src/x86/lifted_nf.h
+@@ -0,0 +1,24 @@
++#pragma once
++// LIFT_SPILL_NF / LIFT_RELOAD_NF: LIFT_SPILL and LIFT_RELOAD without the
++// EFLAGS pack and unpack, for x64 sites where the lifter
++// (tools/lifter_x86/flagsnp.cpp) proved that no code observes the flags:
++// the callee reads none of them before writing it, and every path from the
++// return point writes each flag before reading it. c.eflags keeps the value
++// of the last full spill; nothing reads it there. Included by generated
++// files after lifted.h, only when the pass is on (lifted.h itself is not
++// touched: every generated file depends on it).
++#include "x86/lifted.h"
++
++#ifdef RECOMP_LIFT_X64
++#define LIFT_SPILL_NF                                                    \
++  c.rax = rax; c.rcx = rcx; c.rdx = rdx; c.rbx = rbx;                    \
++  c.rsp = rsp; c.rbp = rbp; c.rsi = rsi; c.rdi = rdi;                    \
++  c.r8 = r8; c.r9 = r9; c.r10 = r10; c.r11 = r11;                        \
++  c.r12 = r12; c.r13 = r13; c.r14 = r14; c.r15 = r15;
++
++#define LIFT_RELOAD_NF                                                   \
++  rax = c.rax; rcx = c.rcx; rdx = c.rdx; rbx = c.rbx;                    \
++  rsp = c.rsp; rbp = c.rbp; rsi = c.rsi; rdi = c.rdi;                    \
++  r8 = c.r8; r9 = c.r9; r10 = c.r10; r11 = c.r11;                        \
++  r12 = c.r12; r13 = c.r13; r14 = c.r14; r15 = c.r15;
++#endif
+diff --git a/tools/lifter_x86/CMakeLists.txt b/tools/lifter_x86/CMakeLists.txt
+index ecc5fe4..9dac522 100644
+--- a/tools/lifter_x86/CMakeLists.txt
++++ b/tools/lifter_x86/CMakeLists.txt
+@@ -15,6 +15,7 @@ add_executable(recomp_lift
+   program.cpp
+   function.cpp
+   emit.cpp
++  flagsnp.cpp
+   x87test.cpp)
+ target_include_directories(recomp_lift PRIVATE ${RECOMP_ROOT}/src)
+ target_link_libraries(recomp_lift PRIVATE recomp_base Zydis)
+diff --git a/tools/lifter_x86/emit.cpp b/tools/lifter_x86/emit.cpp
+index 635784d..f63c02d 100644
+--- a/tools/lifter_x86/emit.cpp
++++ b/tools/lifter_x86/emit.cpp
+@@ -1,5 +1,7 @@
+ #include "emit.h"
+ 
++#include "flagsnp.h"
++
+ #include <algorithm>
+ #include <cctype>
+ #include <cstdarg>
+@@ -88,6 +90,9 @@ void ScanXmm(const std::string& s, size_t i, bool* touches, std::set<uint64_t>*
+ // loop that crosses function entries would otherwise recurse per
+ // iteration).
+ const char* TailAttr() { return t_in_try ? "" : "LIFT_MUSTTAIL "; }
++// Flags-dead variants of LIFT_SPILL / LIFT_RELOAD (flagsnp.h).
++const char* Spill(bool nf) { return nf ? "LIFT_SPILL_NF" : "LIFT_SPILL"; }
++const char* Reload(bool nf) { return nf ? "LIFT_RELOAD_NF" : "LIFT_RELOAD"; }
+ 
+ __attribute__((format(printf, 1, 2))) std::string Fmt(const char* f, ...) {
+   char buf[512];
+@@ -657,7 +662,9 @@ class InsnEmitter {
+   // ---- control flow -------------------------------------------------------
+   std::string TailCall(uint64_t t) {
+     refs_.insert(t);
+-    return Fmt("{ LIFT_SPILL; %sreturn %s(c); }", TailAttr(), FnName(t).c_str());
++    const bool nf = g_flagsnp && g_flagsnp->DeadTail(f_.entry, t);
++    if (nf) g_flagsnp->n_tail_dead++;
++    return Fmt("{ %s; %sreturn %s(c); }", Spill(nf), TailAttr(), FnName(t).c_str());
+   }
+   std::string GotoOrTail(uint64_t t) {
+     if (IsOtherEntry(p_, f_, t)) return TailCall(t);
+@@ -3084,20 +3091,23 @@ void InsnEmitter::Emit64() {
+         refs_.insert(t);
+         // A callee whose whole call tree cannot touch XMM or MXCSR state
+         // (Emitter::AnalyzeXmm) leaves c.xmm and c.mxcsr alone: the caller
+-        // keeps its XMM locals (CacheXmm resolves the _NX forms).
++        // keeps its XMM locals (CacheXmm resolves the _NX forms). Flags dead
++        // across the call (flagsnp) use the _NF forms, which skip the EFLAGS
++        // pack and unpack.
++        const bool nf = g_flagsnp && g_flagsnp->DeadCall(f_.entry, in_.va);
++        if (nf) g_flagsnp->n_call_dead++;
++        bool nx = false;
+         if (g_xmm_clean) {
+           g_xmm_stats->direct_sites++;
+           t_direct_sites++;
+           if (g_xmm_clean->count(t)) {
+             g_xmm_stats->nx_sites++;
+             t_nx_sites++;
+-            L(Fmt("LIFT_SPILL_NX; %s(c); LIFT_RELOAD_NX;", FnName(t).c_str()));
+-          } else {
+-            L(Fmt("LIFT_SPILL; %s(c); LIFT_RELOAD;", FnName(t).c_str()));
++            nx = true;
+           }
+-        } else {
+-          L(Fmt("LIFT_SPILL; %s(c); LIFT_RELOAD;", FnName(t).c_str()));
+         }
++        L(Fmt("%s%s; %s(c); %s%s;", Spill(nf), nx ? "_NX" : "", FnName(t).c_str(), Reload(nf),
++              nx ? "_NX" : ""));
+         // A setjmp caller's frame, for longjmp's GuestResume: the rsp it
+         // has once setjmp returns.
+         if (p_.setjmps.count(t)) L("SJ = rsp;");
+@@ -3115,7 +3125,9 @@ void InsnEmitter::Emit64() {
+         if (!PrepareMem()) return Unimpl();
+         L("const uint64_t t = " + Read(0) + ";");
+         Push64(Hex(next));
+-        L(Fmt("LIFT_SPILL; ::recomp::Dispatch(c, t, %s); LIFT_RELOAD;", va.c_str()));
++        const bool nf = g_flagsnp && g_flagsnp->DeadCall(f_.entry, in_.va);
++        if (nf) g_flagsnp->n_call_ind_dead++;
++        L(Fmt("%s; ::recomp::Dispatch(c, t, %s); %s;", Spill(nf), va.c_str(), Reload(nf)));
+       }
+       uint64_t tt;
+       if (Classify(p_, f_, in_, &tt) == Flow::Stop)
+@@ -3137,13 +3149,17 @@ void InsnEmitter::Emit64() {
+         L(Fmt("  default: LIFT_SPILL; ::recomp::BadJump(c, %s, t);", va.c_str()));
+         L("}");
+       } else {
+-        L(Fmt("LIFT_SPILL; ::recomp::Dispatch(c, t, %s); return;", va.c_str()));
++        const bool nf = g_flagsnp && g_flagsnp->DeadDispatchTail(f_.entry);
++        if (nf) g_flagsnp->n_disp_dead++;
++        L(Fmt("%s; ::recomp::Dispatch(c, t, %s); return;", Spill(nf), va.c_str()));
+       }
+       return;
+     }
+     case ZYDIS_MNEMONIC_RET: {
+       uint64_t extra = Nvis() ? Op(0).imm.value.u : 0;
+-      L(Fmt("rsp += %lluu; LIFT_SPILL; return;", U(8 + extra)));
++      const bool nf = g_flagsnp && g_flagsnp->DeadRet(f_.entry);
++      if (nf) g_flagsnp->n_ret_dead++;
++      L(Fmt("rsp += %lluu; %s; return;", U(8 + extra), Spill(nf)));
+       return;
+     }
+     case ZYDIS_MNEMONIC_JRCXZ:
+@@ -4046,7 +4062,9 @@ void Emitter::EmitFunction(const Function& f, std::string* out,
+       auto ni = std::next(it);
+       if (IsOtherEntry(p_, f, nx)) {
+         refs->insert(nx);
+-        o += Fmt("  { LIFT_SPILL; %sreturn %s(c); }\n", TailAttr(),
++        const bool nf = g_flagsnp && g_flagsnp->DeadTail(f.entry, nx);
++        if (nf) g_flagsnp->n_tail_dead++;
++        o += Fmt("  { %s; %sreturn %s(c); }\n", Spill(nf), TailAttr(),
+                  FnName(nx).c_str());
+       } else if (ni == f.insns.end() || ni->first != nx) {
+         o += f.insns.count(nx)
+@@ -4156,7 +4174,8 @@ std::vector<bool> Emitter::XmmCleanRows() const {
+ // become the plain ones.
+ void Emitter::ResolveNx(std::string* out, size_t start) {
+   std::string& o = *out;
+-  for (const char* a : {"LIFT_SPILL_NX;", "LIFT_RELOAD_NX;"}) {
++  for (const char* a : {"LIFT_SPILL_NX;", "LIFT_RELOAD_NX;", "LIFT_SPILL_NF_NX;",
++                        "LIFT_RELOAD_NF_NX;"}) {
+     const std::string from = a, to = from.substr(0, from.size() - 4) + ";";
+     for (size_t p = start; (p = o.find(from, p)) != std::string::npos; p += to.size())
+       o.replace(p, from.size(), to);
+@@ -4238,6 +4257,8 @@ void Emitter::CacheXmm(std::string* out, size_t start) {
+   }
+   replace_all("LIFT_SPILL;", "LIFT_SPILL;" + spill);
+   replace_all("LIFT_RELOAD;", "LIFT_RELOAD;" + reload);
++  replace_all("LIFT_SPILL_NF;", "LIFT_SPILL_NF;" + spill);
++  replace_all("LIFT_RELOAD_NF;", "LIFT_RELOAD_NF;" + reload);
+   // Direct calls to XMM-clean callees (_NX forms): the general registers go
+   // through the call as always, the XMM locals stay in the caller, and the
+   // LZ test stays valid (the callee's call tree never reads or writes
+@@ -4253,10 +4274,12 @@ void Emitter::CacheXmm(std::string* out, size_t start) {
+     g_xmm_stats->loads_removed += t_nx_sites * nused;
+     g_xmm_stats->lz_removed += lazy ? t_nx_sites : 0;
+     if (p_.entry_hooks) {
+-      replace_all("LIFT_SPILL_NX;",
+-                  "LIFT_SPILL; const bool XHK = ::recomp::g_xmm_clean_unsafe.load("
+-                  "std::memory_order_relaxed); if (XHK) [[unlikely]] {" + spill + " }");
+-      replace_all("LIFT_RELOAD_NX;", "LIFT_RELOAD; if (XHK) [[unlikely]] {" + reload + " }");
++      for (const char* nfs : {"", "_NF"}) {
++        const std::string sp = std::string("LIFT_SPILL") + nfs, rl = std::string("LIFT_RELOAD") + nfs;
++        replace_all(sp + "_NX;", sp + "; const bool XHK = ::recomp::g_xmm_clean_unsafe.load("
++                                      "std::memory_order_relaxed); if (XHK) [[unlikely]] {" + spill + " }");
++        replace_all(rl + "_NX;", rl + "; if (XHK) [[unlikely]] {" + reload + " }");
++      }
+     }
+   }
+   body.insert(body.find(kEnter) + kEnter.size(), " " + decl + "\n");
+diff --git a/tools/lifter_x86/flagsnp.cpp b/tools/lifter_x86/flagsnp.cpp
+new file mode 100644
+index 0000000..fe3588b
+--- /dev/null
++++ b/tools/lifter_x86/flagsnp.cpp
+@@ -0,0 +1,550 @@
++#include "flagsnp.h"
++
++#include <algorithm>
++#include <cstdio>
++#include <cstdlib>
++
++namespace lifter {
++
++const FlagsNp* g_flagsnp = nullptr;
++
++namespace {
++
++constexpr uint32_t kT = 0x8D5;  // CF PF AF ZF SF OF (their EFLAGS bit positions)
++
++enum Kind : uint8_t {
++  kPlain,
++  kCall,      // direct call, tgt = callee
++  kCallInd,   // call through the dispatcher
++  kRet,       // ret: returns to the caller
++  kTail,      // pseudo node: tail call to entry tgt
++  kTailDisp,  // jmp through the dispatcher
++  kExit,      // leaves with everything observable (trap, resume, probe-less fatal)
++};
++
++struct Node {
++  uint64_t va = 0, tgt = 0;
++  uint32_t gen = 0, kill = 0;
++  Kind kind = kPlain;
++  int32_t s0 = -1, s1 = -1;
++  uint32_t ext_lo = 0, ext_n = 0;  // more successors (jump tables) in Ir::ext
++};
++
++struct Ir {
++  uint64_t entry = 0;
++  int32_t entry_node = 0;
++  bool special = false;  // the game project or a hook sees the Ctx
++  bool nw = false;       // writes DF/AC/ID (std, popf, iret): left exactly as before
++  bool owner = false;    // catches GuestResume
++  std::vector<Node> n;
++  std::vector<int32_t> ext;
++};
++
++// Instructions that observe the flags beyond what Zydis lists as tested: they
++// pack all of F (pushf, lahf) or run guest exception handlers whose context
++// holds EFLAGS (traps). div/idiv, cpuid, xgetbv, rdtsc and fxsave/xsave also
++// spill, but only so that a divide error or a host helper can see the
++// registers: nothing reads c.eflags there (see the note).
++bool IsBarrier(ZydisMnemonic m) {
++  switch (m) {
++    case ZYDIS_MNEMONIC_INT:  // int3, int1, into, hlt and ud2 are not listed: fast-fail pads
++    case ZYDIS_MNEMONIC_PUSHF: case ZYDIS_MNEMONIC_PUSHFD: case ZYDIS_MNEMONIC_PUSHFQ:
++    case ZYDIS_MNEMONIC_LAHF: case ZYDIS_MNEMONIC_SYSCALL: case ZYDIS_MNEMONIC_SYSENTER:
++      return true;
++    default:
++      return false;
++  }
++}
++
++bool WritesN(ZydisMnemonic m) {  // DF, AC, ID, IF...: not tracked, so none may exist
++  switch (m) {
++    case ZYDIS_MNEMONIC_STD: case ZYDIS_MNEMONIC_POPF: case ZYDIS_MNEMONIC_POPFD:
++    case ZYDIS_MNEMONIC_POPFQ: case ZYDIS_MNEMONIC_IRET: case ZYDIS_MNEMONIC_IRETD:
++    case ZYDIS_MNEMONIC_IRETQ: case ZYDIS_MNEMONIC_SYSRET: case ZYDIS_MNEMONIC_SYSEXIT:
++      return true;
++    default:
++      return false;
++  }
++}
++
++// Tested and definitely-modified flags of an ordinary instruction.
++void Effects(const Insn& in, uint32_t* gen, uint32_t* kill) {
++  *gen = *kill = 0;
++  const auto& d = in.d;
++  if (!d.cpu_flags) return;
++  *gen = d.cpu_flags->tested & kT;
++  // An undefined flag is overwritten too: programs cannot depend on its value
++  // (the oracle tests mask it as well).
++  *kill = (d.cpu_flags->modified | d.cpu_flags->set_0 | d.cpu_flags->set_1 |
++           d.cpu_flags->undefined) & kT;
++  if (!*kill) return;
++  // Written only if the instruction runs with a nonzero count.
++  if (d.attributes & (ZYDIS_ATTRIB_HAS_REP | ZYDIS_ATTRIB_HAS_REPE | ZYDIS_ATTRIB_HAS_REPNE)) {
++    *kill = 0;
++    return;
++  }
++  switch (d.mnemonic) {
++    case ZYDIS_MNEMONIC_SHL: case ZYDIS_MNEMONIC_SHR: case ZYDIS_MNEMONIC_SAR:
++    case ZYDIS_MNEMONIC_ROL: case ZYDIS_MNEMONIC_ROR:
++    case ZYDIS_MNEMONIC_RCL: case ZYDIS_MNEMONIC_RCR: case ZYDIS_MNEMONIC_SHLD:
++    case ZYDIS_MNEMONIC_SHRD: {
++      bool known = false;
++      for (int i = 1; i < d.operand_count; i++) {
++        const auto& o = in.ops[i];
++        if (o.type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
++          const uint64_t mask = d.operand_width == 64 ? 63 : 31;
++          if ((o.imm.value.u & mask) == 0) *kill = 0;
++          known = true;
++        } else if (o.type == ZYDIS_OPERAND_TYPE_REGISTER && o.reg.value == ZYDIS_REGISTER_CL) {
++          *kill = 0;  // count may be zero
++          known = true;
++        }
++      }
++      (void)known;  // no count operand: the implicit count of 1
++      break;
++    }
++    default:
++      break;
++  }
++}
++
++}  // namespace
++
++struct FlagsNpImpl {
++  const Program& p;
++  std::vector<Ir> irs;
++  std::unordered_map<uint64_t, uint32_t> fidx;
++  bool n_writer = false, n_writer_weak = false, trust_ = false;
++  std::string n_writers_log;
++  uint64_t nodes = 0;
++
++  explicit FlagsNpImpl(const Program& pr) : p(pr) {}
++
++  void Build(const Function& f, Ir* ir) {
++    ir->entry = f.entry;
++    // Project code (replace/native/host wrappers, probe handlers) sees the Ctx
++    // and could read c.eflags: left alone unless the project says it does not.
++    static const bool trust = [] {
++      const char* e = std::getenv("SWARC_FLAGSNP_TRUST_WRAPPERS");
++      return e && *e && *e != '0';
++    }();
++    trust_ = trust;
++    ir->special = !trust && (p.replaced.count(f.entry) || p.natives.count(f.entry) ||
++                             p.hosted.count(f.entry) || p.probes.count(f.entry));
++    ir->owner = !f.setjmp_returns.empty() || p.eh_frames.count(f.entry);
++    std::unordered_map<uint64_t, int32_t> idx;
++    idx.reserve(f.insns.size() * 2);
++    ir->n.reserve(f.insns.size() + 8);
++    for (const auto& [va, in] : f.insns) {
++      idx[va] = int32_t(ir->n.size());
++      ir->n.emplace_back();
++      ir->n.back().va = va;
++    }
++    std::map<uint64_t, int32_t> pseudo;
++    auto link = [&](uint64_t t) -> int32_t {
++      if (IsOtherEntry(p, f, t)) {
++        auto it = pseudo.find(t);
++        if (it != pseudo.end()) return it->second;
++        const int32_t k = int32_t(ir->n.size());
++        ir->n.emplace_back();
++        ir->n.back().va = t;
++        ir->n.back().tgt = t;
++        ir->n.back().kind = kTail;
++        pseudo[t] = k;
++        return k;
++      }
++      auto it = idx.find(t);
++      return it == idx.end() ? -1 : it->second;  // outside the code: BadJump, fatal
++    };
++    int32_t i = 0;
++    for (const auto& [va, in] : f.insns) {
++      // Reference: the vector can grow when link() adds a pseudo node.
++      auto node = [&]() -> Node& { return ir->n[i]; };
++      const uint64_t next = in.next();
++      if (!in.ok) {  // lifted as a fatal trap
++        node().kind = kPlain;
++        i++;
++        continue;
++      }
++      const auto m = in.d.mnemonic;
++      if (WritesN(m)) {
++        // In a weak entry (found by a pointer scan, never called directly) this is
++        // almost always data decoded as code: the function is left alone and
++        // indirect calls keep their flags; in a strong one the pass is off.
++        ir->nw = true;
++        // (the function keeps its own sites and its ret; see nw)
++        if (p.weak.count(f.entry)) {
++          n_writer_weak = true;
++        } else {
++          n_writer = true;
++          char nb[96];
++          std::snprintf(nb, sizeof nb, "flagsnp: %s at %llX in %llX\n",
++                        ZydisMnemonicGetString(m), (unsigned long long)va,
++                        (unsigned long long)f.entry);
++          n_writers_log += nb;
++        }
++      }
++      if (p.probes.count(va) && !trust_) node().gen |= kT;  // Probe runs user code with c
++      uint64_t t = 0;
++      const Flow fl = Classify(p, f, in, &t);
++      if (((m == ZYDIS_MNEMONIC_RET || m == ZYDIS_MNEMONIC_JMP) && p.resume_sites.count(va)) ||
++          (m == ZYDIS_MNEMONIC_RET && p.longjmps.count(f.entry)) ||
++          m == ZYDIS_MNEMONIC_IRET || m == ZYDIS_MNEMONIC_IRETD || m == ZYDIS_MNEMONIC_IRETQ) {
++        node().kind = kExit;
++        node().gen |= kT;
++        i++;
++        continue;
++      }
++      uint32_t gen = 0, kill = 0;
++      Effects(in, &gen, &kill);
++      if (IsBarrier(m)) gen |= kT;
++      node().gen |= gen;
++      node().kill = kill;
++      switch (m) {
++        case ZYDIS_MNEMONIC_CALL: {
++          if (in.ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
++            const uint64_t ct = RelTarget(in);
++            if (p.crt_inline.count(ct) || ct == next) {
++              node().s0 = link(next);
++            } else if (!p.InText(ct)) {
++              node().kind = kPlain;  // BadJump, fatal
++            } else {
++              node().kind = kCall;
++              node().tgt = ct;
++              if (fl != Flow::Stop) node().s0 = link(next);
++            }
++          } else {
++            bool crt = false;
++            if (in.ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY &&
++                in.ops[0].mem.base == ZYDIS_REGISTER_RIP &&
++                in.ops[0].mem.index == ZYDIS_REGISTER_NONE) {
++              const uint64_t slot = in.next() + uint64_t(in.ops[0].mem.disp.value);
++              crt = p.crt_inline.count(slot) != 0;
++            }
++            if (crt) {
++              node().s0 = link(next);
++            } else {
++              node().kind = kCallInd;
++              if (fl != Flow::Stop) node().s0 = link(next);
++            }
++          }
++          break;
++        }
++        case ZYDIS_MNEMONIC_JMP: {
++          if (in.ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
++            node().s0 = link(RelTarget(in));
++          } else if (in.ops[0].type == ZYDIS_OPERAND_TYPE_POINTER) {
++            // far jmp: Stop
++          } else if (fl == Flow::JumpTable) {
++            const auto& tg = p.jumptables.at(va);
++            node().ext_lo = uint32_t(ir->ext.size());
++            for (uint64_t x : tg) {
++              const int32_t k = link(x);
++              ir->ext.push_back(k);
++            }
++            node().ext_n = uint32_t(tg.size());
++          } else {
++            node().kind = kTailDisp;
++          }
++          break;
++        }
++        case ZYDIS_MNEMONIC_RET:
++          node().kind = kRet;
++          break;
++        default:
++          if (fl == Flow::Fall) {
++            node().s0 = link(next);
++          } else if (fl == Flow::Branch) {
++            node().s0 = link(next);
++            node().s1 = link(t);
++          }
++          // Stop (trap-like): no successor; gen already has everything for barriers
++          break;
++      }
++      i++;
++    }
++    ir->entry_node = idx.count(f.entry) ? idx[f.entry] : 0;
++    nodes += ir->n.size();
++  }
++};
++
++namespace {
++
++// One backward pass to a fixpoint over a function. `in` gets each node's
++// live-in. retgen is what the caller observes at a ret.
++struct Solver {
++  const std::unordered_map<uint64_t, uint32_t>& fidx;
++  const std::unordered_map<uint64_t, uint32_t>& reads;
++  uint32_t ind_reads;
++
++  uint32_t Gen(const Node& nd, uint32_t retgen) const {
++    uint32_t g = nd.gen;
++    switch (nd.kind) {
++      case kCall: {
++        auto it = reads.find(nd.tgt);
++        g |= it == reads.end() ? kT : it->second;
++        break;
++      }
++      case kCallInd: g |= ind_reads; break;
++      case kRet: g |= retgen; break;
++      case kTail: {
++        auto it = reads.find(nd.tgt);
++        g |= (it == reads.end() ? kT : it->second) | retgen;
++        break;
++      }
++      case kTailDisp: g |= ind_reads | retgen; break;
++      default: break;
++    }
++    return g;
++  }
++
++  void Run(const Ir& ir, uint32_t retgen, std::vector<uint32_t>* in) const {
++    const size_t n = ir.n.size();
++    in->assign(n, 0);
++    for (bool changed = true; changed;) {
++      changed = false;
++      for (size_t k = n; k-- > 0;) {
++        const Node& nd = ir.n[k];
++        uint32_t out = 0;
++        if (nd.s0 >= 0) out |= (*in)[nd.s0];
++        if (nd.s1 >= 0) out |= (*in)[nd.s1];
++        for (uint32_t e = 0; e < nd.ext_n; e++) {
++          const int32_t s = ir.ext[nd.ext_lo + e];
++          if (s >= 0) out |= (*in)[s];
++        }
++        const uint32_t v = Gen(nd, retgen) | (out & ~nd.kill);
++        if (v != (*in)[k]) (*in)[k] = v, changed = true;
++      }
++    }
++  }
++  uint32_t Out(const Ir& ir, const Node& nd, const std::vector<uint32_t>& in) const {
++    uint32_t out = 0;
++    if (nd.s0 >= 0) out |= in[nd.s0];
++    if (nd.s1 >= 0) out |= in[nd.s1];
++    for (uint32_t e = 0; e < nd.ext_n; e++) {
++      const int32_t s = ir.ext[nd.ext_lo + e];
++      if (s >= 0) out |= in[s];
++    }
++    return out;
++  }
++};
++
++}  // namespace
++
++bool FlagsNp::DeadRet(uint64_t fn) const {
++  if (!on_ || gate_) return false;
++  auto it = live_out_.find(fn);
++  return it != live_out_.end() && it->second == 0;
++}
++
++bool FlagsNp::DeadTail(uint64_t fn, uint64_t target) const {
++  if (!on_ || gate_) return false;
++  auto lo = live_out_.find(fn);
++  auto rd = reads_.find(target);
++  return lo != live_out_.end() && rd != reads_.end() && (lo->second | rd->second) == 0;
++}
++
++bool FlagsNp::DeadDispatchTail(uint64_t fn) const {
++  if (!on_ || gate_ || ind_full_) return false;
++  auto lo = live_out_.find(fn);
++  return lo != live_out_.end() && (lo->second | ind_reads_) == 0;
++}
++
++void FlagsNp::Analyze(const Program& p, const Decoder& dec, std::string* report) {
++  on_ = false;
++  const char* off = std::getenv("SWARC_NO_FLAGSNP");
++  if (off && *off && *off != '0') {
++    *report += "flagsnp: off (SWARC_NO_FLAGSNP)\n";
++    return;
++  }
++  if (!p.x64) {
++    *report += "flagsnp: off (32-bit program)\n";
++    return;
++  }
++  FlagsNpImpl im(p);
++  im.irs.reserve(p.entries.size());
++  for (uint64_t e : p.entries) {
++    Function f;
++    BuildFunction(p, dec, e, &f);
++    im.fidx[e] = uint32_t(im.irs.size());
++    im.irs.emplace_back();
++    im.Build(f, &im.irs.back());
++  }
++  if (im.n_writer) {
++    *report += im.n_writers_log;
++    *report += "flagsnp: off (the program writes DF/AC/ID: std, popf or iret)\n";
++    return;
++  }
++  const size_t nf = im.irs.size();
++
++  // Flags each function reads from its caller (ret observes nothing).
++  std::unordered_map<uint64_t, uint32_t> reads;
++  reads.reserve(nf * 2);
++  for (const Ir& ir : im.irs) reads[ir.entry] = ir.special ? kT : 0;
++  // A weak function with std/popf/iret is reachable only through the
++  // dispatcher: every indirect site keeps its flags exactly.
++  uint32_t ind = 0;
++  // Opt-in: functions known only from pointer scans (Program::weak, mostly data
++  // decoded as code) are assumed to read no flags at entry and not to write DF/AC/ID.
++  const char* aw = std::getenv("SWARC_FLAGSNP_ASSUME_WEAK_NOREAD");
++  const bool assume_weak = aw && *aw && *aw != '0';
++  if (assume_weak) im.n_writer_weak = false;
++  std::vector<uint32_t> in;
++  int rounds_r = 0;
++  for (bool changed = true; changed; rounds_r++) {
++    changed = false;
++    Solver sv{im.fidx, reads, ind};
++    for (const Ir& ir : im.irs) {
++      if (ir.special) continue;
++      sv.Run(ir, 0, &in);
++      const uint32_t r = in[ir.entry_node];
++      if (r != reads[ir.entry]) reads[ir.entry] = r, changed = true;
++    }
++    uint32_t ni = 0;
++    for (const auto& [e, r] : reads)
++      if (!(assume_weak && p.weak.count(e))) ni |= r;
++    if (rounds_r == 0 && std::getenv("SWARC_FLAGSNP_DEBUG")) {
++      int shown = 0;
++      for (const auto& [e, r] : reads)
++        if (r && !p.weak.count(e) && shown++ < 25) {
++          char nb[96];
++          std::snprintf(nb, sizeof nb, "flagsnp: seed reader %03X strong %llX\n", r, (unsigned long long)e);
++          *report += nb;
++        }
++    }
++    if (ni != ind) ind = ni, changed = true;
++  }
++
++  {
++    int shown = 0;
++    uint64_t nread = 0, nread_strong = 0;
++    for (const auto& [e, r] : reads) {
++      if (!r) continue;
++      nread++;
++      if (p.weak.count(e)) continue;
++      nread_strong++;
++      if (shown++ < 12) {
++        char nb[96];
++        std::snprintf(nb, sizeof nb, "flagsnp: reads %03X at entry of strong %llX\n", r,
++                      (unsigned long long)e);
++        *report += nb;
++      }
++    }
++    char nb[96];
++    std::snprintf(nb, sizeof nb, "flagsnp: functions reading flags at entry: %llu (%llu strong)\n",
++                  (unsigned long long)nread, (unsigned long long)nread_strong);
++    *report += nb;
++  }
++
++  // Callers: a function nothing calls or tail-calls may be entered by the
++  // host (exception funclets, resume points, exports) and is left alone.
++  std::unordered_map<uint64_t, bool> has_caller;
++  for (const Ir& ir : im.irs)
++    for (const Node& nd : ir.n)
++      if ((nd.kind == kCall || nd.kind == kTail) && im.fidx.count(nd.tgt) && nd.tgt != ir.entry)
++        has_caller[nd.tgt] = true;  // another function's call; recursion alone does not count
++
++  std::unordered_map<uint64_t, uint32_t> lo;
++  lo.reserve(nf * 2);
++  std::vector<uint32_t> esc(nf, 0);
++  for (const Ir& ir : im.irs) {
++    const uint32_t k = im.fidx[ir.entry];
++    esc[k] = (ir.special || ir.nw) ? kT : 0;  // callers outside the lifted code (host) never read flags
++    lo[ir.entry] = esc[k];
++  }
++  uint32_t gd = 0;
++  int gdbg = 0;
++  int rounds_l = 0;
++  for (bool changed = true; changed; rounds_l++) {
++    changed = false;
++    std::unordered_map<uint64_t, uint32_t> add;
++    uint32_t ngd = gd;
++    Solver sv{im.fidx, reads, ind};
++    for (const Ir& ir : im.irs) {
++      const uint32_t mylo = lo[ir.entry];
++      sv.Run(ir, mylo, &in);
++      for (const Node& nd : ir.n) {
++        if (assume_weak && p.weak.count(ir.entry)) continue;  // opt-in: weak entries are not real code
++        if (nd.kind == kCall) {
++          const uint32_t out = sv.Out(ir, nd, in);
++          if (out) add[nd.tgt] |= out;
++        } else if (nd.kind == kCallInd) {
++          const uint32_t o = sv.Out(ir, nd, in);
++          if (o && rounds_l == 0 && !mylo && std::getenv("SWARC_FLAGSNP_DEBUG") && gdbg++ < 12) {
++            char nb[96];
++            std::snprintf(nb, sizeof nb, "flagsnp: genuine indirect seed %03X at %llX in %llX%s\n", o,
++                          (unsigned long long)nd.va, (unsigned long long)ir.entry,
++                          p.weak.count(ir.entry) ? " (weak)" : " (strong)");
++            *report += nb;
++          }
++          if (!(assume_weak && p.weak.count(ir.entry))) ngd |= o;
++        } else if (nd.kind == kTail) {
++          if (mylo) add[nd.tgt] |= mylo;
++        } else if (nd.kind == kTailDisp) {
++          ngd |= mylo;
++        }
++      }
++    }
++    if (ngd != gd) gd = ngd, changed = true;
++    for (const Ir& ir : im.irs) {
++      const uint32_t k = im.fidx[ir.entry];
++      uint32_t v = esc[k] | gd;
++      auto it = add.find(ir.entry);
++      if (it != add.end()) v |= it->second;
++      if (v != lo[ir.entry]) lo[ir.entry] = v, changed = true;
++    }
++  }
++
++  // Decisions.
++  gate_ = false;
++  for (const Ir& ir : im.irs)
++    if (ir.owner && lo[ir.entry] != 0) gate_ = true;
++  uint64_t calls = 0, dead = 0, calls_i = 0, dead_i = 0;
++  int dbg_shown = 0;
++  Solver sv{im.fidx, reads, ind};
++  for (const Ir& ir : im.irs) {
++    sv.Run(ir, lo[ir.entry], &in);
++    for (const Node& nd : ir.n) {
++      if (nd.kind != kCall && nd.kind != kCallInd) continue;
++      if (ir.nw) continue;  // keeps its flags
++      if (nd.kind == kCallInd && im.n_writer_weak) continue;  // see ind_full_
++      const uint32_t after = sv.Out(ir, nd, in);
++      const uint32_t rd = nd.kind == kCall ? reads[nd.tgt] : ind;
++      if (nd.kind == kCallInd && after && std::getenv("SWARC_FLAGSNP_DEBUG") && dbg_shown++ < 15) {
++        char nb[96];
++        std::snprintf(nb, sizeof nb, "flagsnp: indirect site %llX in %llX has %03X live after%s\n",
++                      (unsigned long long)nd.va, (unsigned long long)ir.entry, after,
++                      p.weak.count(ir.entry) ? " (weak)" : "");
++        *report += nb;
++      }
++      (nd.kind == kCall ? calls : calls_i)++;
++      if (((after | rd) & kT) == 0) {
++        dead_calls_.insert({ir.entry, nd.va});
++        (nd.kind == kCall ? dead : dead_i)++;
++      }
++    }
++  }
++  live_out_ = std::move(lo);
++  reads_ = std::move(reads);
++  ind_reads_ = ind;
++  ind_full_ = im.n_writer_weak;
++  on_ = true;
++  uint64_t orphans = 0, ret_dead = 0;
++  for (const Ir& ir : im.irs) {
++    if (!has_caller.count(ir.entry)) orphans++;
++    if (live_out_[ir.entry] == 0) ret_dead++;
++  }
++  char buf[512];
++  std::snprintf(buf, sizeof buf,
++                "flagsnp: on; %zu functions, %llu nodes, %d+%d rounds; indirect reads %03X, "
++                "indirect after %03X; resume gate %s\n"
++                "flagsnp: direct calls %llu (flags dead at %llu), indirect calls %llu (dead at "
++                "%llu); functions without a caller %llu; functions with dead flags at ret %llu\n",
++                nf, (unsigned long long)im.nodes, rounds_r, rounds_l, ind, gd,
++                gate_ ? "CLOSED" : "open", (unsigned long long)calls, (unsigned long long)dead,
++                (unsigned long long)calls_i, (unsigned long long)dead_i,
++                (unsigned long long)orphans, (unsigned long long)ret_dead);
++  *report += buf;
++}
++
++}  // namespace lifter
+diff --git a/tools/lifter_x86/flagsnp.h b/tools/lifter_x86/flagsnp.h
+new file mode 100644
+index 0000000..3ff3160
+--- /dev/null
++++ b/tools/lifter_x86/flagsnp.h
+@@ -0,0 +1,70 @@
++#pragma once
++// Flags dead across calls and returns (x64 only).
++//
++// Every LIFT_SPILL packs the six arithmetic flags into c.eflags and every
++// LIFT_RELOAD unpacks them, so the last flag-setting instruction before each
++// call, ret and tail call has to be fully materialised even though compiled
++// code never reads flags across a call. This pass is an interprocedural
++// liveness analysis over the lifted program. Where it proves that no code
++// observes the flags a spill would store (or a reload would load), the
++// emitter writes LIFT_SPILL_NF / LIFT_RELOAD_NF (src/x86/lifted_nf.h), the
++// same macros minus the EFLAGS pack and unpack.
++//
++// Tracked flags: CF PF AF ZF SF OF. DF, AC and ID are not tracked: the pass
++// is off for a program with any instruction that writes them (std, popf,
++// iret), so they stay at their initial values everywhere.
++//
++// SWARC_NO_FLAGSNP=1 turns the pass off; the output is then byte-identical
++// to a lifter without it.
++
++#include <cstdint>
++#include <map>
++#include <set>
++#include <string>
++#include <unordered_map>
++#include <utility>
++#include <vector>
++
++#include "function.h"
++#include "program.h"
++
++namespace lifter {
++
++class FlagsNp {
++ public:
++  // Analyses every entry of p. Leaves the pass off (and says why in *report)
++  // when it does not apply.
++  void Analyze(const Program& p, const Decoder& dec, std::string* report);
++  bool on() const { return on_; }
++
++  // A direct or indirect call at va in function fn whose spill and reload
++  // can skip the flags.
++  bool DeadCall(uint64_t fn, uint64_t va) const {
++    return on_ && dead_calls_.count({fn, va}) != 0;
++  }
++  // The flags are dead at every ret of fn.
++  bool DeadRet(uint64_t fn) const;
++  // The flags are dead where fn tail-calls the entry `target`.
++  bool DeadTail(uint64_t fn, uint64_t target) const;
++  // The flags are dead where fn tail-jumps through the dispatcher.
++  bool DeadDispatchTail(uint64_t fn) const;
++
++  // Counts of emitted sites (filled by the emitter).
++  mutable uint64_t n_call_dead = 0, n_call_ind_dead = 0, n_ret_dead = 0, n_tail_dead = 0,
++                   n_disp_dead = 0;
++
++ private:
++  bool on_ = false;
++  bool ind_full_ = false;  // a weak function writes DF/AC/ID: indirect sites keep their flags
++  bool gate_ = false;  // a resume owner has live flags at its ret: keep every ret/tail pack
++  std::unordered_map<uint64_t, uint32_t> live_out_;  // by function entry
++  std::unordered_map<uint64_t, uint32_t> reads_;     // flags a function reads from its caller
++  uint32_t ind_reads_ = 0;
++  std::set<std::pair<uint64_t, uint64_t>> dead_calls_;
++  friend struct FlagsNpImpl;
++};
++
++// The active pass, or null (set by main).
++extern const FlagsNp* g_flagsnp;
++
++}  // namespace lifter
+diff --git a/tools/lifter_x86/main.cpp b/tools/lifter_x86/main.cpp
+index ce1aef3..6403415 100644
+--- a/tools/lifter_x86/main.cpp
++++ b/tools/lifter_x86/main.cpp
+@@ -49,6 +49,7 @@
+ #include <vector>
+ 
+ #include "emit.h"
++#include "flagsnp.h"
+ #include "function.h"
+ #include "program.h"
+ #include "x87test.h"
+@@ -304,6 +305,19 @@ int main(int argc, char** argv) {
+   std::printf("jump tables: %zu from Ghidra, %zu recovered\n",
+               p.jumptables.size() - recovered_tables, recovered_tables);
+ 
++  // Flags dead across calls and returns (flagsnp.h); needs the final entry set.
++  lifter::FlagsNp flagsnp;
++  if (only.empty()) {
++    std::string np_report;
++    flagsnp.Analyze(p, dec, &np_report);
++    std::fputs(np_report.c_str(), stdout);
++    if (flagsnp.on()) {
++      lifter::g_flagsnp = &flagsnp;
++      static const std::string kInc = "#include \"x86/lifted.h\"\n";
++      prologue.insert(prologue.find(kInc) + kInc.size(), "#include \"x86/lifted_nf.h\"\n");
++    }
++  }
++
+   // Pass 2: final CFGs and emission.
+   std::filesystem::create_directories(outdir);
+   lifter::Emitter em(p, dec);
+@@ -513,6 +527,17 @@ int main(int argc, char** argv) {
+       report += buf;
+     }
+   }
++  if (flagsnp.on()) {
++    char nb[256];
++    std::snprintf(nb, sizeof nb,
++                  "flagsnp sites: calls %llu, indirect calls %llu, rets %llu, tail calls %llu, "
++                  "dispatch tails %llu\n",
++                  (unsigned long long)flagsnp.n_call_dead, (unsigned long long)flagsnp.n_call_ind_dead,
++                  (unsigned long long)flagsnp.n_ret_dead, (unsigned long long)flagsnp.n_tail_dead,
++                  (unsigned long long)flagsnp.n_disp_dead);
++    report += nb;
++    std::fputs(nb, stdout);
++  }
+   WriteIfChanged(std::filesystem::path(outdir) / "lift_report.txt", report);
+   std::printf("instructions: %llu, unimplemented sites: %llu, files: %zu\n",
+               (unsigned long long)stats.insns, (unsigned long long)unimpl,
+-- 
+2.51.0.windows.1
+

@@ -94,3 +94,18 @@ Checks: ctest 63 of 63; SSE oracle plain, `LIFT_TEST_LAZY=1` and `RECOMP_SOFT_SS
 | off 2 | 50% | 2.66 ms | 4.24 ms |
 
 In the closest-load pair, thread B fell 8% and thread A did not change; pair 1 differs more but at unequal load. A Luau hook on the clean function 0x1A9930 (241 million calls, which turns the fast path off) ran with no fatal at 119.2 fps (`win-xcHook.log`). The exe is 445 MB (440 MB before).
+
+## Dead flags at calls (2026-11-29, SwARc patch 0041)
+
+Every call used to pack all six arithmetic flags into `c.eflags` before the call and unpack them after, so the last flag-setting instruction before a call had to compute every flag. `tools/lifter_x86/flagsnp.cpp` finds the direct calls after which nothing reads the flags before writing them (including what the callee reads at entry), and those calls use `LIFT_SPILL_NF`/`LIFT_RELOAD_NF`, which leave out the pack and unpack. The strict default treats project wrappers, entry hooks and weak entries as flag readers, so rets, tail calls and indirect calls keep the full spill. In the FFXII lift 176,913 of 186,405 direct calls have dead flags. `SWARC_NO_FLAGSNP=1` at lift time turns it off. The opt-in switches from the draft (`SWARC_FLAGSNP_TRUST_WRAPPERS`, `SWARC_FLAGSNP_ASSUME_WEAK_NOREAD`, which would also cover rets and tails) stay off: neither can be proved from the binary.
+
+ctest and the oracles lift single forms and never run this whole-program pass, so the test is the game. A/B at 120 fps against the patch-0040 exe, alternated, no fatal, game-code time per frame of the two busiest threads:
+
+| run | machine load | thread A | thread B |
+|---|---|---|---|
+| flagsnp 1 | 36% | 2.31 ms | 2.78 ms |
+| 0040 1 | 76% | 2.51 ms | 3.41 ms |
+| flagsnp 2 | 52% | 2.64 ms | 3.68 ms |
+| 0040 2 | 55% | 2.84 ms | 4.10 ms |
+
+At nearly equal load (pair 2) thread A fell 7% and thread B 10%. The exe shrank from 445 to 410 MB. Exe: `A:/AI/ffxii-win/ffxii_recomp-fnp.exe`.
