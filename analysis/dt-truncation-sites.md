@@ -47,3 +47,9 @@ Call level: 77 calls carry a BC-tainted xmm argument, to 62 callees. Only 0x3A70
 - 0x3FAA10 and 0x3FC510 are the only sites where a BC product itself is truncated and used as a per-update step. The constants are large (hundreds to thousands), so the error is at most 0.1% at 120 and 165 fps and 0.4% at 240 (170.67 becomes 170). At 60 fps the original already truncates (1365.33 to 1365). The "step" reading is inferred from 0x3FC61E..0x3FC661 (word +0x288 added to or subtracted from +0x28A, capped at 0x4000).
 - 0x35AF20 loses at most 0.02% per update (2083.33 to 2083 at 144, 1818.18 to 1818 at 165), so the 10000-unit clock runs that much slow. Exact at 60, 120 and 240.
 - The "duration / BC" setups (0x2EC3B3, 0x3E950D, 0x3E96CF) lose under one update at 144 and 165; same fix as 0x26C343 if a test shows a difference.
+
+## Lead follow-up (2026-11-28)
+
+- 0x3A7267: OK. 0x3A71EA adds dt to the float [[0x2EBEFB0]+0x84] (cleared with +0x80 by 0x3A72A0), and 0x3A7267 stores its truncation in +0x80. The float total grows by the same amount per second at any rate, so +0x80 counts elapsed 1/60 s frames correctly.
+- 0x24BE16 (from `parity-open-sites.md`): OK. xmm7 is set on the state-1 path of the same per-object loop (0x24BBF2: 1.0, or 0x24BBFC: [0x1DFE0BC]), so dt = 2 x xmm7 is 60/R as at 0x24BC16. Before any state-1 object it holds the caller's home slot for rdx ([rsp+0x88], never written by 0x24B9B0), as in retail. 0x3A7050 on this path goes through the fade fix.
+- 0x26C343: one-time delay setup (B4 + edx x R/30 into [+0x68]); off by less than one frame at 144 and 165, not a rate error.
