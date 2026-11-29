@@ -370,6 +370,8 @@ hook 00266166 par_turn_266166
 hook 002692C4 par_turn_2690d0
 hook 002692FC par_turn_2690d0
 hook 002F40C6 par_blink_2f4020
+hook 00410BDA par_osc_40ff30
+hook 004146BB par_osc_413c80
 hook 00472B00 par_shake_472970
 hook 00472B37 par_shake_472970
 hook 00472B6E par_shake_472970

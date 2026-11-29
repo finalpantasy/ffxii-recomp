@@ -388,3 +388,9 @@ Skipping whole handlers on in-between bodies does not work: 0x22B8C0 calls the m
 ## Shake pattern 0x472970 (fixed 2026-11-28)
 
 0x472970 (called from 0x3E00C0 at 0x3E02E0) reads signed bytes from the tables 0x1F24160 + k*0x710 at `((3 - B4) * [0x1E064A8 + k] * row + [rbx+0xC]) * 3 + axis`. B4 is 1 at 30 fps and 2 at 60, so the row stride is 2x or 1x the row length. Above 90 fps 3 - B4 is negative and the 32-bit index wraps: save 003 at 120 fps faulted at guest 0x101F24618 (`win-r003-blink.log`, also with `FFXII_NO_PARITY=1`). `par_shake_472970` at 0x472B00/0x472B37/0x472B6E keeps the 60 fps stride, and at 0x472BE8 steps the pattern counter [rbx+0xC] back on bodies that start no 1/60 s frame, so the pattern plays at 60 a second. The duration byte [rbx+3] was already scaled by the `fps_scale_edx` hook at 0x472C82. Save 003 ran 330 s at 120 fps and 240 s at 60 fps with no fatal (`win-sh003-120.log`, `win-sh003-60.log`).
+
+## 0x40AF1D settled: pose oscillators (fixed 2026-11-28)
+
+The 60 fps path of 0x40ACF0 (animation pose evaluator) runs 0x40FF30, 0x413C80, 0x411650 and 0x416FB0. A static read found two per-call accumulators: 0x410BD5 (`phase [rbx-0xC] += step [rbx-0x4]`) and 0x4146B2 (`phase [rbx-0x34] += freq [rbx-0x30] x [rbx]`), each redrawing amplitude and offset from the RNG 0x3D8E50 on wrap. Everything else there is per-call pose math. A Luau count showed 0x40ACF0 runs 10 times per frame body at 120 fps (save 009), so both stepped R/60 times too fast. `par_osc_40ff30` (0x410BDA) and `par_osc_413c80` (0x4146BB) scale the step by 60/R. Check: RNG draws per second on save 009 are 45-52 at 60 fps and 45-47 at 120 (`win-q60.log`, `win-q120.log`).
+
+Static scan of all 212 reads of [0x1DFE0B4] (2026-11-28): the three `3 - B4` index sites in 0x472970 were the only ones that could go negative; the other unhooked reads are compares and adds already listed as accepted in `frame-timing.md`.

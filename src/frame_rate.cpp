@@ -876,6 +876,18 @@ bool ParityHook(recomp::Ctx& c, uint64_t va) {
       c.rcx = (c.rcx & ~0xFFFFull) | cx;
       return true;
     }
+    case 0x410BDA: case 0x4146BB: {
+      // Pose oscillators in 0x40FF30 (phase [rbx-0xC] += step [rbx-0x4]) and
+      // 0x413C80 (phase [rbx-0x34] += freq [rbx-0x30] x mult [rbx]): one
+      // unscaled step per call, and 0x40ACF0 runs on every frame body (10
+      // calls per body per 1,200 bodies at 120 fps, save 009). Each wrap
+      // redraws amplitude and offset from the RNG. Scale the step by 60/R
+      // so phase, wraps and draws match 60 fps.
+      const uint64_t at = c.rbx + (va == 0x410BDA ? -0xCll : -0x34ll);
+      float ph; std::memcpy(&ph, B + at, 4);
+      SetXmmF(c, 0, float(ph + (XmmF(c, 0) - ph) * (60.0 / Rate())));
+      return true;
+    }
     case 0x472B00: case 0x472B37: case 0x472B6E:
       // 0x472970 (shake pattern, bit 0 of [rcx] set) reads signed bytes from
       // the tables 0x1F24160 + k*0x710 at ((3 - B4) * [0x1E064A8 + k] * row +
