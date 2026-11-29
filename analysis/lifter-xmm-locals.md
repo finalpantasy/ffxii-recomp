@@ -79,3 +79,18 @@ Game-code time per frame is busy share times the non-system share, divided by fp
 ## cvt(t)ss2si / cvt(t)sd2si inline: not landed (2026-11-28)
 
 Running the float-to-int conversions (13,595 sites) as the host instruction under `LZ` passed ctest 63 of 63 and all four oracles, but at 120 fps the game thread's non-system time per frame was 1.96 and 2.04 ms against 1.87 and 1.90 ms for the parity build, and `sse::` helpers were 0% of samples in every run. The conversions were not a measurable cost, so the change stays off the SwARc branch.
+
+## XMM-clean calls (2026-11-29, SwARc patch 0040)
+
+A function is XMM-clean when neither it nor anything it can call reads or writes an XMM register or MXCSR; the lifter finds 8,630 in FFXII (an independent Python check over the lift text found the same set). A direct call to one skips the store of the caller's XMM locals to `c.xmm[]` and the reload after it. An entry hook can read and write `c.xmm` in any function, so `SetEntryHook` sets `g_xmm_clean_unsafe` when the hooked function is clean, and every such call site then does the full store and reload. `RECOMP_XMMCLEAN_OFF=1` sets the flag at start (A/B on one exe); `SWARC_NO_XMMCLEAN=1` at lift time emits the old code.
+
+Checks: ctest 63 of 63; SSE oracle plain, `LIFT_TEST_LAZY=1` and `RECOMP_SOFT_SSE=1` and the int oracle, 0 failed. A/B at 120 fps on one exe (`fight7-x.txt`, sampler 150-210 s), on and off alternated, both at the cap, no fatal. Game-code time per frame of the two busiest threads:
+
+| run | machine load | thread A | thread B |
+|---|---|---|---|
+| on 1 | 58% | 2.97 ms | 4.53 ms |
+| off 1 | 64% | 3.22 ms | 5.46 ms |
+| on 2 | 47% | 2.66 ms | 3.90 ms |
+| off 2 | 50% | 2.66 ms | 4.24 ms |
+
+In the closest-load pair, thread B fell 8% and thread A did not change; pair 1 differs more but at unequal load. A Luau hook on the clean function 0x1A9930 (241 million calls, which turns the fast path off) ran with no fatal at 119.2 fps (`win-xcHook.log`). The exe is 445 MB (440 MB before).

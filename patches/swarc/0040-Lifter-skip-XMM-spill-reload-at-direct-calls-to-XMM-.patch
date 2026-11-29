@@ -1,0 +1,512 @@
+From f384737f828e44d9c275a7b5e25f98147752fd26 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 00:58:59 -0500
+Subject: [PATCH] Lifter: skip XMM spill/reload at direct calls to XMM-clean
+ functions
+
+A function whose whole call tree never touches XMM registers or MXCSR
+(8,630 in FFXII) is called without storing and reloading the caller's
+XMM locals. Entry hooks on such a function set g_xmm_clean_unsafe,
+which restores the full spill at every such call; RECOMP_XMMCLEAN_OFF=1
+does the same at start, and SWARC_NO_XMMCLEAN=1 at lift time emits the
+old code.
+---
+ src/x86/lifted_table.cpp  |  25 +++++
+ src/x86/lifted_xmmclean.h |  24 +++++
+ tools/lifter_x86/emit.cpp | 206 +++++++++++++++++++++++++++++++++++++-
+ tools/lifter_x86/emit.h   |  38 +++++++
+ tools/lifter_x86/main.cpp |  43 ++++++++
+ 5 files changed, 335 insertions(+), 1 deletion(-)
+ create mode 100644 src/x86/lifted_xmmclean.h
+
+diff --git a/src/x86/lifted_table.cpp b/src/x86/lifted_table.cpp
+index b2e0e30..84b8daf 100644
+--- a/src/x86/lifted_table.cpp
++++ b/src/x86/lifted_table.cpp
+@@ -8,7 +8,10 @@
+ #include <mutex>
+ #include <utility>
+ 
++#include <cstdlib>
++
+ #include "x86/lifted.h"
++#include "x86/lifted_xmmclean.h"
+ 
+ namespace recomp {
+ 
+@@ -19,6 +22,22 @@ extern const uint32_t kLiftedBodyCount;
+ 
+ thread_local uint32_t g_entry_skip = 0;
+ 
++// XMM-clean calls (x86/lifted_xmmclean.h).
++std::atomic<bool> g_xmm_clean_unsafe{false};
++namespace {
++const bool* g_xmm_clean_rows = nullptr;
++uint32_t g_xmm_clean_count = 0;
++}  // namespace
++
++void RegisterXmmClean(const bool* rows, uint32_t count) {
++  g_xmm_clean_rows = rows;
++  g_xmm_clean_count = count;
++  // RECOMP_XMMCLEAN_OFF=1: every call spills and reloads XMM state, as in a
++  // lift without the feature (A/B on one build).
++  const char* e = std::getenv("RECOMP_XMMCLEAN_OFF");
++  if (e && *e && *e != '0') g_xmm_clean_unsafe.store(true, std::memory_order_release);
++}
++
+ namespace {
+ const bool kRegistered =
+     (RegisterLiftedFunctions(kLiftedFunctions, kLiftedFunctionCount), true);
+@@ -83,6 +102,12 @@ bool SetEntryHook(uint64_t va, GuestFn fn, GuestFn* original) {
+     orig = kTrampolines[k];
+   }
+   if (original) *original = orig;
++  // A hook may read and write c.xmm and c.mxcsr, so a hook on a function
++  // that direct calls reach without an XMM spill turns the spill back on
++  // (before the hook can run). Without the table (a lift without
++  // XMM-clean calls) nothing is skipped and there is nothing to turn on.
++  if (g_xmm_clean_rows && row < g_xmm_clean_count && g_xmm_clean_rows[row])
++    g_xmm_clean_unsafe.store(true, std::memory_order_release);
+   g_entry_hooks[row].store(fn, std::memory_order_release);
+   return true;
+ }
+diff --git a/src/x86/lifted_xmmclean.h b/src/x86/lifted_xmmclean.h
+new file mode 100644
+index 0000000..574f881
+--- /dev/null
++++ b/src/x86/lifted_xmmclean.h
+@@ -0,0 +1,24 @@
++#pragma once
++// XMM-clean calls (tools/lifter_x86/emit.cpp, "XMM-clean calls"). A direct
++// call to a function whose whole call tree never reads or writes c.xmm or
++// c.mxcsr leaves the caller's XMM registers in locals instead of spilling
++// them to the Ctx and reloading them. Entry hooks (SetEntryHook) may read
++// and write both anywhere, so once a hook sits on such a function the
++// generated code takes the full spill path again. Included only by
++// generated code lifted with the feature; defined in x86/lifted_table.cpp.
++
++#include <atomic>
++#include <cstdint>
++
++namespace recomp {
++
++// True once an entry hook was installed on an XMM-clean function (or
++// RECOMP_XMMCLEAN_OFF=1): every direct call then spills and reloads XMM
++// state as before. Read once per call, relaxed.
++extern std::atomic<bool> g_xmm_clean_unsafe;
++
++// Called from the generated table.cpp: rows[i] is true if the function in
++// row i of kLiftedFunctions is XMM-clean.
++void RegisterXmmClean(const bool* rows, uint32_t count);
++
++}  // namespace recomp
+diff --git a/tools/lifter_x86/emit.cpp b/tools/lifter_x86/emit.cpp
+index 3e2434d..635784d 100644
+--- a/tools/lifter_x86/emit.cpp
++++ b/tools/lifter_x86/emit.cpp
+@@ -1,6 +1,7 @@
+ #include "emit.h"
+ 
+ #include <algorithm>
++#include <cctype>
+ #include <cstdarg>
+ #include <cstdio>
+ #include <cstdlib>
+@@ -13,6 +14,76 @@ namespace {
+ // frames, setjmp callers): a guaranteed tail call cannot leave a try
+ // block.
+ thread_local bool t_in_try = false;
++// XMM-clean calls (Emitter::AnalyzeXmm): the entries a direct call may skip
++// the XMM spill for (null: feature off), the counters, and whether the
++// function being emitted has a site that reads or writes c.xmm that the
++// text scan cannot see (an inline crt call).
++const std::set<uint64_t>* g_xmm_clean = nullptr;
++XmmCleanStats* g_xmm_stats = nullptr;
++thread_local bool t_taint = false;
++thread_local uint64_t t_direct_sites = 0, t_nx_sites = 0;  // per function
++
++// Text scan of one emitted function (before CacheXmm) for what can touch
++// c.xmm or c.mxcsr. The generated text reaches the Ctx only through the
++// identifier `c`, so a function is XMM-clean when every `c` in it is the
++// argument of a direct call or tail call `f_<VA>(c)` (those are the call
++// edges, returned in *callees) and it has no try/catch/throw (EH, resume,
++// setjmp frames). Macros hide no use of `c` that matters here: LIFT_SPILL,
++// LIFT_RELOAD and LIFT_ENTER touch general registers and flags only.
++// Comments and string/char literals are skipped. Anything unrecognised
++// counts as touching.
++void ScanXmm(const std::string& s, size_t i, bool* touches, std::set<uint64_t>* callees) {
++  const size_t n = s.size();
++  auto isid = [](char ch) { return std::isalnum(static_cast<unsigned char>(ch)) || ch == '_'; };
++  auto ishex = [](char ch) { return (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'F'); };
++  while (i < n) {
++    const char ch = s[i];
++    if (ch == '/' && i + 1 < n && s[i + 1] == '/') {
++      while (i < n && s[i] != '\n') i++;
++      continue;
++    }
++    if (ch == '/' && i + 1 < n && s[i + 1] == '*') {
++      const size_t e = s.find("*/", i + 2);
++      i = e == std::string::npos ? n : e + 2;
++      continue;
++    }
++    if (ch == '"' || ch == '\'') {
++      i++;
++      while (i < n && s[i] != ch) i += s[i] == '\\' ? 2 : 1;
++      i++;
++      continue;
++    }
++    if (ch >= '0' && ch <= '9') {
++      while (i < n && (isid(s[i]) || s[i] == '.')) i++;
++      continue;
++    }
++    if (!(std::isalpha(static_cast<unsigned char>(ch)) || ch == '_')) {
++      i++;
++      continue;
++    }
++    const size_t b = i;
++    while (i < n && isid(s[i])) i++;
++    const std::string id = s.substr(b, i - b);
++    if (id == "try" || id == "catch" || id == "throw" || id == "GuestResume" ||
++        id == "SJ" || id == "EF" || id == "Resume") {
++      *touches = true;
++    } else if (id == "c") {
++      // f_<hex>(c)
++      bool ok = false;
++      if (b >= 2 && s[b - 1] == '(' && i < n && s[i] == ')') {
++        const size_t e = b - 1;  // the '('
++        size_t q = e;
++        while (q > 0 && ishex(s[q - 1])) q--;
++        if (q >= 2 && s[q - 1] == '_' && s[q - 2] == 'f' && e - q >= 8 && e - q <= 16 &&
++            (q == 2 || !isid(s[q - 3]))) {
++          callees->insert(std::strtoull(s.substr(q, e - q).c_str(), nullptr, 16));
++          ok = true;
++        }
++      }
++      if (!ok) *touches = true;
++    }
++  }
++}
+ // Tail calls between lifted functions must not grow the host stack (a
+ // loop that crosses function entries would otherwise recurse per
+ // iteration).
+@@ -615,6 +686,7 @@ class InsnEmitter {
+   // real function may clobber keep their values. Float arguments and
+   // results are in the low lanes of xmm0 and xmm1 (Win64).
+   void EmitCrt(const std::string& n) {
++    t_taint = true;  // a crt directive counts as touching XMM state
+     if (n == "memset") {
+       L("std::memset(B + rcx, int(uint8_t(rdx)), size_t(r8));");
+       L("rax = rcx;");
+@@ -3010,7 +3082,22 @@ void InsnEmitter::Emit64() {
+           return;
+         }
+         refs_.insert(t);
+-        L(Fmt("LIFT_SPILL; %s(c); LIFT_RELOAD;", FnName(t).c_str()));
++        // A callee whose whole call tree cannot touch XMM or MXCSR state
++        // (Emitter::AnalyzeXmm) leaves c.xmm and c.mxcsr alone: the caller
++        // keeps its XMM locals (CacheXmm resolves the _NX forms).
++        if (g_xmm_clean) {
++          g_xmm_stats->direct_sites++;
++          t_direct_sites++;
++          if (g_xmm_clean->count(t)) {
++            g_xmm_stats->nx_sites++;
++            t_nx_sites++;
++            L(Fmt("LIFT_SPILL_NX; %s(c); LIFT_RELOAD_NX;", FnName(t).c_str()));
++          } else {
++            L(Fmt("LIFT_SPILL; %s(c); LIFT_RELOAD;", FnName(t).c_str()));
++          }
++        } else {
++          L(Fmt("LIFT_SPILL; %s(c); LIFT_RELOAD;", FnName(t).c_str()));
++        }
+         // A setjmp caller's frame, for longjmp's GuestResume: the rsp it
+         // has once setjmp returns.
+         if (p_.setjmps.count(t)) L("SJ = rsp;");
+@@ -3843,6 +3930,8 @@ void Emitter::EmitFunction(const Function& f, std::string* out,
+                            std::set<uint64_t>* refs, EmitStats* stats) {
+   std::string& o = *out;
+   const size_t fn_start = o.size();
++  t_taint = false;
++  t_direct_sites = t_nx_sites = 0;
+   auto nm = p_.names.find(f.entry);
+   o += "// " + (nm != p_.names.end() ? nm->second : FnName(f.entry)) + "\n";
+   // A replaced function keeps its lifted body under another name, for the
+@@ -3977,7 +4066,101 @@ void Emitter::EmitFunction(const Function& f, std::string* out,
+          "    return;\n"
+          "  }\n";
+   o += "}\n\n";
++  if (analyzing_) {
++    // Pass 1 of the XMM-clean calls: record what the text touches and
++    // calls, keep nothing.
++    XmmInfo& info = xmm_info_[f.entry];
++    // From LIFT_ENTER on: the signature itself spells `c`.
++    const size_t body_at = o.find("  LIFT_ENTER\n", fn_start);
++    if (body_at == std::string::npos) info.touches = true;
++    else ScanXmm(o, body_at, &info.touches, &info.callees);
++    // What the text cannot show: bodies the game project or a runtime hook
++    // supplies, probes, frames the unwinder or longjmp enters.
++    if (t_taint || resumable || sj || eh != p_.eh_frames.end() ||
++        p_.replaced.count(f.entry) || p_.hosted.count(f.entry) ||
++        p_.natives.count(f.entry) || p_.probes.count(f.entry) ||
++        p_.setjmps.count(f.entry) || p_.longjmps.count(f.entry) ||
++        p_.eh_frames.count(f.entry))
++      info.touches = true;
++    for (const auto& [va, in] : f.insns)
++      if (p_.probes.count(va) || p_.resume_sites.count(va)) info.touches = true;
++    o.resize(fn_start);
++    return;
++  }
+   CacheXmm(&o, fn_start);
++  ResolveNx(&o, fn_start);
++  if (g_xmm_clean && t_direct_sites)
++    site_log_ += Fmt("%08llX\t%llu\t%llu\n", U(f.entry), (unsigned long long)t_direct_sites,
++                     (unsigned long long)t_nx_sites);
++}
++
++bool Emitter::XmmCleanEnabled() const {
++  static const bool off = [] {
++    for (const char* v : {"SWARC_NO_XMMCLEAN", "SWARC_NO_XMM_LOCALS"}) {
++      const char* e = std::getenv(v);
++      if (e && *e && *e != '0') return true;
++    }
++    return false;
++  }();
++  return !off && p_.x64;
++}
++
++void Emitter::AnalyzeXmm(const Function& f) {
++  analyzing_ = true;
++  std::string scratch;
++  std::set<uint64_t> refs;
++  EmitStats st;
++  EmitFunction(f, &scratch, &refs, &st);
++  analyzing_ = false;
++}
++
++// A function is XMM-clean when it touches nothing itself and every direct
++// callee (calls and tail calls) is XMM-clean: touching spreads backwards
++// along the call edges, and an unknown callee touches.
++void Emitter::FinishXmmAnalysis() {
++  std::map<uint64_t, std::vector<uint64_t>> callers;
++  std::set<uint64_t> touching;
++  std::vector<uint64_t> work;
++  for (const auto& [e, info] : xmm_info_) {
++    bool t = info.touches;
++    for (uint64_t g : info.callees) {
++      if (!xmm_info_.count(g)) t = true;
++      else callers[g].push_back(e);
++    }
++    if (t && touching.insert(e).second) work.push_back(e);
++  }
++  while (!work.empty()) {
++    const uint64_t g = work.back();
++    work.pop_back();
++    for (uint64_t e : callers[g])
++      if (touching.insert(e).second) work.push_back(e);
++  }
++  xmm_clean_.clear();
++  for (const auto& [e, info] : xmm_info_)
++    if (!touching.count(e)) xmm_clean_.insert(e);
++  xs_ = XmmCleanStats{};
++  xs_.functions = xmm_info_.size();
++  xs_.clean = xmm_clean_.size();
++  g_xmm_clean = &xmm_clean_;
++  g_xmm_stats = &xs_;
++}
++
++std::vector<bool> Emitter::XmmCleanRows() const {
++  std::vector<bool> rows;
++  rows.reserve(p_.entries.size());
++  for (uint64_t e : p_.entries) rows.push_back(xmm_clean_.count(e) != 0);
++  return rows;
++}
++
++// Leftover _NX call forms (CacheXmm had no XMM locals to guard, or is off)
++// become the plain ones.
++void Emitter::ResolveNx(std::string* out, size_t start) {
++  std::string& o = *out;
++  for (const char* a : {"LIFT_SPILL_NX;", "LIFT_RELOAD_NX;"}) {
++    const std::string from = a, to = from.substr(0, from.size() - 4) + ";";
++    for (size_t p = start; (p = o.find(from, p)) != std::string::npos; p += to.size())
++      o.replace(p, from.size(), to);
++  }
+ }
+ 
+ // XMM registers in locals (the general registers are cached by
+@@ -4055,6 +4238,27 @@ void Emitter::CacheXmm(std::string* out, size_t start) {
+   }
+   replace_all("LIFT_SPILL;", "LIFT_SPILL;" + spill);
+   replace_all("LIFT_RELOAD;", "LIFT_RELOAD;" + reload);
++  // Direct calls to XMM-clean callees (_NX forms): the general registers go
++  // through the call as always, the XMM locals stay in the caller, and the
++  // LZ test stays valid (the callee's call tree never reads or writes
++  // c.xmm or c.mxcsr). One runtime test keeps the old spill and reload for
++  // calls made while an entry hook sits on an XMM-clean function: a hook
++  // may read and write c.xmm and c.mxcsr anywhere. The flag is read once
++  // per call so the spill and the reload agree.
++  if (t_nx_sites) {
++    int nused = 0;
++    for (int i = 0; i < 16; i++) nused += used[i];
++    g_xmm_stats->nx_sites_xmm += t_nx_sites;
++    g_xmm_stats->stores_removed += t_nx_sites * nused;
++    g_xmm_stats->loads_removed += t_nx_sites * nused;
++    g_xmm_stats->lz_removed += lazy ? t_nx_sites : 0;
++    if (p_.entry_hooks) {
++      replace_all("LIFT_SPILL_NX;",
++                  "LIFT_SPILL; const bool XHK = ::recomp::g_xmm_clean_unsafe.load("
++                  "std::memory_order_relaxed); if (XHK) [[unlikely]] {" + spill + " }");
++      replace_all("LIFT_RELOAD_NX;", "LIFT_RELOAD; if (XHK) [[unlikely]] {" + reload + " }");
++    }
++  }
+   body.insert(body.find(kEnter) + kEnter.size(), " " + decl + "\n");
+   o.replace(start, std::string::npos, body);
+ }
+diff --git a/tools/lifter_x86/emit.h b/tools/lifter_x86/emit.h
+index a74f1cd..7c9ac20 100644
+--- a/tools/lifter_x86/emit.h
++++ b/tools/lifter_x86/emit.h
+@@ -7,6 +7,7 @@
+ #include <map>
+ #include <set>
+ #include <string>
++#include <vector>
+ 
+ #include "function.h"
+ 
+@@ -19,6 +20,19 @@ struct EmitStats {
+ 
+ std::string FnName(uint64_t va);
+ 
++// Direct calls to callees that cannot touch XMM or MXCSR state skip the
++// XMM spill/reload around the call (emit.cpp, "XMM-clean calls").
++// SWARC_NO_XMMCLEAN=1 at lift time turns it off (byte-identical output).
++struct XmmCleanStats {
++  uint64_t functions = 0, clean = 0;        // analysed functions; XMM-clean ones
++  uint64_t direct_sites = 0;                // x64 direct call sites emitted
++  uint64_t nx_sites = 0;                    // ... whose callee is XMM-clean
++  uint64_t nx_sites_xmm = 0;                // ... in functions that cache XMM locals
++  uint64_t stores_removed = 0;              // c.xmm[] stores, unconditional before
++  uint64_t loads_removed = 0;               // c.xmm[] loads
++  uint64_t lz_removed = 0;                  // LZ recomputes
++};
++
+ class Emitter {
+  public:
+   Emitter(const Program& p, const Decoder& dec);
+@@ -28,6 +42,20 @@ class Emitter {
+   void EmitFunction(const Function& f, std::string* out,
+                     std::set<uint64_t>* refs, EmitStats* stats);
+ 
++  // XMM-clean calls. Pass 1: AnalyzeXmm over every function, then
++  // FinishXmmAnalysis; pass 2: EmitFunction as usual. Does nothing (and
++  // XmmCleanEnabled is false) with SWARC_NO_XMMCLEAN=1, for non-x64 images
++  // and for lifts with SWARC_NO_XMM_LOCALS=1.
++  bool XmmCleanEnabled() const;
++  void AnalyzeXmm(const Function& f);
++  void FinishXmmAnalysis();
++  // Per entry (in p.entries order): true if a direct call to it skips the
++  // XMM spill; for the runtime's entry-hook check (table.cpp).
++  std::vector<bool> XmmCleanRows() const;
++  const XmmCleanStats& XmmStats() const { return xs_; }
++  // One TSV line per function that has XMM-clean call sites (SWARC_XMMCLEAN_STATS).
++  const std::string& XmmSiteLog() const { return site_log_; }
++
+  private:
+   std::map<uint64_t, uint64_t> FindX87Runs(const Function& f,
+                                            const std::set<uint64_t>& labels) const;
+@@ -36,8 +64,18 @@ class Emitter {
+   void EmitX87Run(const Function& f, std::map<uint64_t, Insn>::const_iterator first,
+                   std::map<uint64_t, Insn>::const_iterator last, std::string* out,
+                   std::set<uint64_t>* refs, EmitStats* stats) const;
++  void ResolveNx(std::string* out, size_t start);
+   const Program& p_;
+   const Decoder& dec_;
++  struct XmmInfo {
++    bool touches = false;
++    std::set<uint64_t> callees;
++  };
++  bool analyzing_ = false;
++  std::map<uint64_t, XmmInfo> xmm_info_;
++  std::set<uint64_t> xmm_clean_;
++  XmmCleanStats xs_;
++  std::string site_log_;
+   std::map<uint64_t, uint32_t> entry_index_;  // entry -> index in p_.entries
+ };
+ 
+diff --git a/tools/lifter_x86/main.cpp b/tools/lifter_x86/main.cpp
+index 16ce536..ce1aef3 100644
+--- a/tools/lifter_x86/main.cpp
++++ b/tools/lifter_x86/main.cpp
+@@ -38,6 +38,7 @@
+ // plus a table file.
+ 
+ #include <cctype>
++#include <cstdlib>
+ #include <cstdio>
+ #include <deque>
+ #include <filesystem>
+@@ -307,6 +308,20 @@ int main(int argc, char** argv) {
+   std::filesystem::create_directories(outdir);
+   lifter::Emitter em(p, dec);
+   lifter::EmitStats stats;
++  // XMM-clean calls (emit.cpp): analyse every function once before the
++  // real emission. SWARC_NO_XMMCLEAN=1 skips it and the output is
++  // byte-identical to a lifter without the feature.
++  const bool xmm_clean = em.XmmCleanEnabled();
++  if (xmm_clean) {
++    for (uint64_t e : p.entries) {
++      lifter::Function f;
++      lifter::BuildFunction(p, dec, e, &f);
++      em.AnalyzeXmm(f);
++    }
++    em.FinishXmmAnalysis();
++    static const std::string kInc = "#include \"x86/lifted.h\"\n";
++    prologue.insert(prologue.find(kInc) + kInc.size(), "#include \"x86/lifted_xmmclean.h\"\n");
++  }
+   std::map<std::string, std::string> files;
+   std::string body, report_warnings;
+   std::set<uint64_t> refs;
+@@ -406,6 +421,18 @@ int main(int argc, char** argv) {
+            ";\nstd::atomic<GuestFn> g_entry_hooks[" +
+            std::to_string(p.entry_hooks ? p.entries.size() : 1) +
+            "];\n}  // namespace recomp\n";
++  if (xmm_clean && p.entry_hooks) {
++    // Which rows are XMM-clean, for SetEntryHook (x86/lifted_xmmclean.h).
++    table += "#include \"x86/lifted_xmmclean.h\"\nnamespace recomp {\nnamespace {\n"
++             "const bool kXmmClean[] = {";
++    const std::vector<bool> rows = em.XmmCleanRows();
++    for (size_t i = 0; i < rows.size(); i++) {
++      if (i % 64 == 0) table += "\n";
++      table += rows[i] ? "1," : "0,";
++    }
++    table += "\n};\nconst bool kXmmCleanReg = (RegisterXmmClean(kXmmClean, " +
++             std::to_string(rows.size()) + "), true);\n}  // namespace\n}  // namespace recomp\n";
++  }
+   files["table.cpp"] = table;
+ 
+   // Functions the manifest hands to a shared native implementation
+@@ -459,6 +486,22 @@ int main(int argc, char** argv) {
+     unimpl += n;
+   }
+   report += "warnings:\n" + report_warnings;
++  if (xmm_clean) {
++    const lifter::XmmCleanStats& xs = em.XmmStats();
++    char buf[512];
++    std::snprintf(buf, sizeof buf,
++                  "xmmclean: %llu functions, %llu XMM-clean; %llu direct call sites, %llu to "
++                  "XMM-clean callees (%llu in functions with XMM locals: %llu c.xmm stores, "
++                  "%llu loads, %llu LZ recomputes removed from the unhooked path)\n",
++                  (unsigned long long)xs.functions, (unsigned long long)xs.clean,
++                  (unsigned long long)xs.direct_sites, (unsigned long long)xs.nx_sites,
++                  (unsigned long long)xs.nx_sites_xmm, (unsigned long long)xs.stores_removed,
++                  (unsigned long long)xs.loads_removed, (unsigned long long)xs.lz_removed);
++    report += buf;
++    std::printf("%s", buf);
++    if (const char* sl = std::getenv("SWARC_XMMCLEAN_STATS"); sl && *sl)
++      WriteIfChanged(sl, "entry\tdirect_sites\txmm_clean_sites\n" + em.XmmSiteLog());
++  }
+   if (p.modules.size() > 1) {
+     report += "modules:\n";
+     for (const auto& m : p.modules) {
+-- 
+2.51.0.windows.1
+
