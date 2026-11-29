@@ -31,10 +31,10 @@ Result: no confirmed GAP. 14 sites are OK, 7 are UNSURE (the sign-flip and
 | 0x46EBA3 | 0x46E990 | 60: track state byte = 3. 30: calls 0x2DF680 and sets state 2 | OK |
 | 0x46ED3B | 0x46E990 | 60: threshold `time > start + 1.0`. 30: `time > start` | OK |
 | 0x442C59 | 0x4428F0 (emitter position from a path) | 60: samples path 0x430B90 at `age & ~1`, then interpolates with 0x3A2B20. 30: samples at `age` | OK (inferred) |
-| 0x253D8F | 0x253C70 (pad button handler) | 60: if latch dword 0x209E5B4 is nonzero, clears it and skips the button-combo tests this call. 30: tests them | UNSURE |
-| 0x3E286C, 0x3E2948 | 0x3E2810, 0x3E28F0 (ramp setters) | 60: stores -duration instead of +duration at [obj+0x2C] | UNSURE |
-| 0x3E2F9C, 0x3E3061, 0x3E32E6 | 0x3E2F30, 0x3E2FD0, 0x3E3200 (ramp setters) | 60: also sets dword [obj+0x3C] = 1 | UNSURE |
-| 0x40AF1D | 0x40ACF0 (per-entry list updater) | 60: asks 0x1EDCD0 about the current area and takes the 0x40AFE3 path when it says 0. 30: always takes 0x40B06F | UNSURE |
+| 0x253D8F | 0x253C70 (pad button handler) | 60: if latch dword 0x209E5B4 is nonzero, clears it and skips the button-combo tests this call. 30: tests them | OK (settled 2026-11-29, see below) |
+| 0x3E286C, 0x3E2948 | 0x3E2810, 0x3E28F0 (ramp setters) | 60: stores -duration instead of +duration at [obj+0x2C] | fixed 2026-11-28, not seen in game (see below) |
+| 0x3E2F9C, 0x3E3061, 0x3E32E6 | 0x3E2F30, 0x3E2FD0, 0x3E3200 (ramp setters) | 60: also sets dword [obj+0x3C] = 1 | OK (settled 2026-11-28, see below) |
+| 0x40AF1D | 0x40ACF0 (per-entry list updater) | 60: asks 0x1EDCD0 about the current area and takes the 0x40AFE3 path when it says 0. 30: always takes 0x40B06F | OK (pose oscillators fixed 2026-11-28, see below) |
 
 ## Why the OK sites are OK
 
