@@ -1,0 +1,882 @@
+From 711c6ad8229f3e1f3005a866f56009edb3d21b0c Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 11:17:09 -0500
+Subject: [PATCH 38/39] tests: eh_fixture, an MSVC-built x64 program lifted
+ against its native run
+
+eh_fixture/build.cmd builds it with MSVC (/MD /EHsc /d2FH4- /GS /O2) and
+writes the native output; RECOMP_WIN32_EH_FIXTURE names the folder, and
+the test lifts the EXE at build time, runs it in the Win32 runtime and
+compares with expected.txt. It covers throw and catch(...), throw; to an
+outer frame, from a callee and twice over, a try nested in a catch,
+destructors during a rethrow, a new exception leaving a catch block,
+__GSHandlerCheck_EH frames, std:: exceptions from MSVCP140, setjmp/longjmp
+across lifted frames and through __finally/__except frames, sscanf and
+swscanf forms, and string, file and console iostreams.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ platforms/win32/tests/CMakeLists.txt          |  52 ++
+ platforms/win32/tests/eh_fixture/build.cmd    |  21 +
+ .../win32/tests/eh_fixture/compare.cmake      |  25 +
+ .../win32/tests/eh_fixture/eh_fixture.cpp     | 503 ++++++++++++++++++
+ .../tests/eh_fixture/eh_fixture_runner.cpp    |  24 +
+ platforms/win32/tests/eh_fixture/expected.txt |  31 ++
+ platforms/win32/tests/eh_fixture/sj.c         | 146 +++++
+ 7 files changed, 802 insertions(+)
+ create mode 100644 platforms/win32/tests/eh_fixture/build.cmd
+ create mode 100644 platforms/win32/tests/eh_fixture/compare.cmake
+ create mode 100644 platforms/win32/tests/eh_fixture/eh_fixture.cpp
+ create mode 100644 platforms/win32/tests/eh_fixture/eh_fixture_runner.cpp
+ create mode 100644 platforms/win32/tests/eh_fixture/expected.txt
+ create mode 100644 platforms/win32/tests/eh_fixture/sj.c
+
+diff --git a/platforms/win32/tests/CMakeLists.txt b/platforms/win32/tests/CMakeLists.txt
+index 3680525..fb89c25 100644
+--- a/platforms/win32/tests/CMakeLists.txt
++++ b/platforms/win32/tests/CMakeLists.txt
+@@ -12,3 +12,55 @@ add_test(NAME win32_text COMMAND win32_text_test)
+ add_executable(pe_test pe_test.cpp)
+ target_link_libraries(pe_test PRIVATE recomp_pe)
+ add_test(NAME pe COMMAND pe_test)
++
++# eh_fixture: C++ exceptions under __CxxFrameHandler3 and
++# __GSHandlerCheck_EH (throw, throw; from a catch block and a callee, an
++# exception leaving a catch block, destructors on the way), setjmp/longjmp
++# across lifted frames and __try blocks, the UCRT's sscanf and MSVCP140's
++# iostreams, in an x64 program MSVC builds (eh_fixture/build.cmd), lifted
++# here at build time and run against the native run's output
++# (eh_fixture/expected.txt). RECOMP_WIN32_EH_FIXTURE is the folder
++# build.cmd wrote eh_fixture.exe and eh_fixture.map to; without it the
++# test is left out (it needs MSVC, which this build does not).
++set(RECOMP_WIN32_EH_FIXTURE "" CACHE PATH
++    "Folder with eh_fixture.exe and eh_fixture.map from eh_fixture/build.cmd")
++if(RECOMP_WIN32_EH_FIXTURE AND TARGET recomp_lift AND
++   CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
++  set(_fx "${RECOMP_WIN32_EH_FIXTURE}/eh_fixture.exe")
++  set(_dir "${CMAKE_CURRENT_BINARY_DIR}/eh_fixture")
++  # setjmp's import thunk (the manifest's setjmp line) from the link map:
++  # " 0001:... __intrinsic_setjmp <VA> f vcruntime:VCRUNTIME140.dll". A
++  # rebuilt fixture moves it, so cmake re-runs when the map changes.
++  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
++               "${RECOMP_WIN32_EH_FIXTURE}/eh_fixture.map")
++  file(STRINGS "${RECOMP_WIN32_EH_FIXTURE}/eh_fixture.map" _sj
++       REGEX " __intrinsic_setjmp +[0-9a-f]+ f ")
++  string(REGEX MATCH "__intrinsic_setjmp +([0-9a-f]+)" _m "${_sj}")
++  if(NOT CMAKE_MATCH_1)
++    message(FATAL_ERROR "eh_fixture: no __intrinsic_setjmp thunk in eh_fixture.map")
++  endif()
++  # file(CONFIGURE) writes only what changed: a re-run does not re-lift.
++  foreach(_tsv functions exports jumptables)
++    file(CONFIGURE OUTPUT "${_dir}/symbols/${_tsv}.tsv" CONTENT "header\n")
++  endforeach()
++  file(CONFIGURE OUTPUT "${_dir}/lifter.manifest"
++       CONTENT "setjmp ${CMAKE_MATCH_1} __intrinsic_setjmp\n")
++  set(_gen "${_dir}/gen/gen_000.cpp" "${_dir}/gen/table.cpp")
++  add_custom_command(OUTPUT ${_gen}
++    COMMAND recomp_lift --exe "${_fx}" --symbols "${_dir}/symbols"
++            --manifest "${_dir}/lifter.manifest" --insns-per-file 100000000
++            --out "${_dir}/gen"
++    DEPENDS recomp_lift "${_fx}" "${_dir}/lifter.manifest"
++    COMMENT "Lifting eh_fixture.exe for eh_fixture_test")
++  recomp_add_lifted_files(eh_fixture_lifted ${_gen})
++  add_executable(eh_fixture_runner eh_fixture/eh_fixture_runner.cpp)
++  target_include_directories(eh_fixture_runner PRIVATE ${RECOMP_ROOT}/src ../src)
++  target_compile_features(eh_fixture_runner PRIVATE cxx_std_20)
++  target_link_libraries(eh_fixture_runner PRIVATE eh_fixture_lifted recomp_win32 recomp_ucrt)
++  recomp_whole_archive(eh_fixture_runner)
++  add_test(NAME eh_fixture COMMAND "${CMAKE_COMMAND}"
++           -DRUNNER=$<TARGET_FILE:eh_fixture_runner> -DEXE=${_fx} -DDIR=${_dir}/run
++           -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/eh_fixture/expected.txt
++           -P "${CMAKE_CURRENT_SOURCE_DIR}/eh_fixture/compare.cmake")
++  set_tests_properties(eh_fixture PROPERTIES TIMEOUT 120)
++endif()
+diff --git a/platforms/win32/tests/eh_fixture/build.cmd b/platforms/win32/tests/eh_fixture/build.cmd
+new file mode 100644
+index 0000000..529642a
+--- /dev/null
++++ b/platforms/win32/tests/eh_fixture/build.cmd
+@@ -0,0 +1,21 @@
++@echo off
++rem Builds eh_fixture.exe with MSVC (x64, /MD) into the folder given as the
++rem first argument (default: this folder), then runs it there to write
++rem eh_fixture.native.txt. Needs a Visual Studio Build Tools install; give
++rem its vcvars64.bat as VCVARS if it is not the 2022 default.
++rem   /EHsc /d2FH4-  C++ EH with the pre-FH4 metadata (__CxxFrameHandler3)
++rem   /GS            stack cookies: frames with a buffer and EH get
++rem                  __GSHandlerCheck_EH as their language handler
++rem   /O2            optimized, as shipped programs are
++rem   /MAP           the map gives the import thunk of __intrinsic_setjmp
++setlocal
++set SRC=%~dp0
++set OUT=%~1
++if "%OUT%"=="" set OUT=%SRC%
++if "%VCVARS%"=="" set VCVARS=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat
++call "%VCVARS%" >nul || exit /b 1
++pushd "%OUT%"
++cl /nologo /O2 /MD /EHsc /d2FH4- /GS /W3 /D_CRT_SECURE_NO_WARNINGS /c "%SRC%eh_fixture.cpp" "%SRC%sj.c" || exit /b 1
++link /nologo /OUT:eh_fixture.exe /MAP:eh_fixture.map /SUBSYSTEM:CONSOLE /DYNAMICBASE eh_fixture.obj sj.obj || exit /b 1
++.\eh_fixture.exe >eh_fixture.native.txt
++popd
+diff --git a/platforms/win32/tests/eh_fixture/compare.cmake b/platforms/win32/tests/eh_fixture/compare.cmake
+new file mode 100644
+index 0000000..cac9334
+--- /dev/null
++++ b/platforms/win32/tests/eh_fixture/compare.cmake
+@@ -0,0 +1,25 @@
++# Runs the lifted fixture (RUNNER EXE DIR) and passes only when it exits 0
++# and its stdout equals EXPECTED line for line (the native run's output).
++file(REMOVE_RECURSE "${DIR}")
++file(MAKE_DIRECTORY "${DIR}")
++execute_process(COMMAND "${RUNNER}" "${EXE}" "${DIR}" RESULT_VARIABLE _r
++                OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
++file(READ "${EXPECTED}" _want)
++string(REPLACE "\r\n" "\n" _want "${_want}")
++string(REPLACE "\r\n" "\n" _out "${_out}")
++message("${_out}")
++if(NOT _r STREQUAL "0")
++  message("${_err}")
++  message(FATAL_ERROR "exited with ${_r}, not 0")
++endif()
++if(NOT _out STREQUAL _want)
++  string(REPLACE "\n" ";" _wl "${_want}")
++  string(REPLACE "\n" ";" _ol "${_out}")
++  foreach(_l IN LISTS _wl)
++    list(FIND _ol "${_l}" _i)
++    if(_i LESS 0)
++      message("expected, missing: ${_l}")
++    endif()
++  endforeach()
++  message(FATAL_ERROR "output differs from ${EXPECTED}")
++endif()
+diff --git a/platforms/win32/tests/eh_fixture/eh_fixture.cpp b/platforms/win32/tests/eh_fixture/eh_fixture.cpp
+new file mode 100644
+index 0000000..bf4e1a5
+--- /dev/null
++++ b/platforms/win32/tests/eh_fixture/eh_fixture.cpp
+@@ -0,0 +1,503 @@
++// A Win64 test program for the x64 runtime's C++ exception handling
++// (__CxxFrameHandler3, __GSHandlerCheck_EH), setjmp/longjmp, the UCRT's
++// sscanf and MSVCP140's iostreams. It is built by MSVC (build.cmd: /MD,
++// /EHsc, /d2FH4- for the pre-FH4 metadata, /GS), run natively to produce
++// expected.txt, and lifted and run by eh_fixture_test (CMakeLists.txt);
++// both must print the same lines.
++//
++// Every test prints one line, "name: result". Functions that make frames
++// of their own are noinline so the optimizer keeps them apart.
++
++#include <cstdio>
++#include <cstring>
++#include <fstream>
++#include <iomanip>
++#include <iostream>
++#include <sstream>
++#include <stdexcept>
++#include <string>
++#include <vector>
++
++extern "C" void RunSetjmpTests(void);  // sj.c
++
++namespace {
++
++// The trace a test leaves: what ran, in order.
++char g_trace[512];
++// (Appends by hand: programs built by older compilers import neither strlen nor
++// strncat, and the test stays within what they import.)
++void T(const char* s) {
++  size_t n = 0;
++  while (g_trace[n]) n++;
++  while (*s && n + 1 < sizeof g_trace) g_trace[n++] = *s++;
++  g_trace[n] = 0;
++}
++void Begin() { g_trace[0] = 0; }
++void Report(const char* name) { std::printf("%s: %s\n", name, g_trace); }
++
++// Counts the live objects of this type; its destructor writes a trace.
++int g_live = 0;
++struct Guard {
++  const char* tag;
++  explicit Guard(const char* t) : tag(t) {
++    g_live++;
++    T("+");
++    T(tag);
++  }
++  ~Guard() {
++    g_live--;
++    T("-");
++    T(tag);
++  }
++};
++
++// A thrown object with a copy constructor and destructor that are counted.
++int g_exc_live = 0;
++struct Exc {
++  int v;
++  explicit Exc(int x) : v(x) { g_exc_live++; }
++  Exc(const Exc& o) : v(o.v) { g_exc_live++; }
++  ~Exc() { g_exc_live--; }
++};
++
++volatile int g_zero = 0;
++
++__declspec(noinline) void Thrower(int v) {
++  Guard g("t");
++  if (g_zero == 0) throw Exc(v);
++}
++
++// 1. throw and catch(...) across one frame.
++__declspec(noinline) void Basic() {
++  Begin();
++  try {
++    Thrower(1);
++    T("!notreached");
++  } catch (...) {
++    T("C");
++  }
++  char buf[32];
++  std::snprintf(buf, sizeof buf, " live=%d exc=%d", g_live, g_exc_live);
++  T(buf);
++  Report("throw_catch_all");
++}
++
++// 2. throw; from a catch(...) caught by an outer frame. The thrown object
++// must survive the first catch and be destroyed once.
++__declspec(noinline) void RethrowInner() {
++  Guard g("r");
++  try {
++    Thrower(2);
++  } catch (...) {
++    T("C1");
++    throw;
++  }
++}
++__declspec(noinline) void Rethrow() {
++  Begin();
++  try {
++    RethrowInner();
++  } catch (const Exc& e) {
++    char buf[16];
++    std::snprintf(buf, sizeof buf, "C2=%d", e.v);
++    T(buf);
++  }
++  char buf[32];
++  std::snprintf(buf, sizeof buf, " live=%d exc=%d", g_live, g_exc_live);
++  T(buf);
++  Report("rethrow_outer");
++}
++
++// 3. A try block nested in a catch block: its own exception is caught
++// inside, and the first one is still being handled afterwards.
++__declspec(noinline) void NestedInCatch() {
++  Begin();
++  try {
++    Thrower(3);
++  } catch (...) {
++    T("C1");
++    try {
++      Thrower(4);
++    } catch (const Exc& e) {
++      char buf[16];
++      std::snprintf(buf, sizeof buf, "C2=%d", e.v);
++      T(buf);
++    }
++    T("A");
++  }
++  char buf[32];
++  std::snprintf(buf, sizeof buf, " live=%d exc=%d", g_live, g_exc_live);
++  T(buf);
++  Report("nested_try_in_catch");
++}
++
++// 4. Destructors during the unwind of a rethrow: an object in the catch
++// block, one in the frame that owns it and one in a frame between.
++__declspec(noinline) void UnwindMid2() {
++  Guard a("a");
++  try {
++    Guard b("b");
++    Thrower(5);
++  } catch (...) {
++    Guard c("c");
++    T("C1");
++    throw;
++  }
++}
++__declspec(noinline) void UnwindMid1() {
++  Guard d("d");
++  UnwindMid2();
++}
++__declspec(noinline) void RethrowUnwind() {
++  Begin();
++  try {
++    UnwindMid1();
++  } catch (...) {
++    T("C2");
++  }
++  char buf[32];
++  std::snprintf(buf, sizeof buf, " live=%d exc=%d", g_live, g_exc_live);
++  T(buf);
++  Report("rethrow_destructors");
++}
++
++// 5. A new exception thrown out of a catch block: the first object dies
++// when the catch block is left, the second reaches the outer catch.
++__declspec(noinline) void ThrowFromCatchInner() {
++  Guard g("i");
++  try {
++    Thrower(6);
++  } catch (const Exc& e) {
++    Guard h("h");
++    T("C1");
++    throw Exc(e.v + 100);
++  }
++}
++__declspec(noinline) void ThrowFromCatch() {
++  Begin();
++  try {
++    ThrowFromCatchInner();
++  } catch (const Exc& e) {
++    char buf[16];
++    std::snprintf(buf, sizeof buf, "C2=%d", e.v);
++    T(buf);
++  }
++  char buf[32];
++  std::snprintf(buf, sizeof buf, " live=%d exc=%d", g_live, g_exc_live);
++  T(buf);
++  Report("throw_out_of_catch");
++}
++
++// 6. throw; from a function the catch block calls (not lexically in it).
++__declspec(noinline) void RethrowHelper() {
++  Guard g("x");
++  throw;
++}
++__declspec(noinline) void RethrowFromCallee() {
++  Begin();
++  try {
++    try {
++      Thrower(7);
++    } catch (...) {
++      T("C1");
++      RethrowHelper();
++    }
++  } catch (const Exc& e) {
++    char buf[16];
++    std::snprintf(buf, sizeof buf, "C2=%d", e.v);
++    T(buf);
++  }
++  char buf[32];
++  std::snprintf(buf, sizeof buf, " live=%d exc=%d", g_live, g_exc_live);
++  T(buf);
++  Report("rethrow_from_callee");
++}
++
++// 7. Rethrown twice through two catch blocks to a third.
++__declspec(noinline) void Twice2() {
++  try {
++    Thrower(8);
++  } catch (...) {
++    T("C1");
++    throw;
++  }
++}
++__declspec(noinline) void Twice1() {
++  Guard g("m");
++  try {
++    Twice2();
++  } catch (...) {
++    T("C2");
++    throw;
++  }
++}
++__declspec(noinline) void RethrowTwice() {
++  Begin();
++  try {
++    Twice1();
++  } catch (const Exc& e) {
++    char buf[16];
++    std::snprintf(buf, sizeof buf, "C3=%d", e.v);
++    T(buf);
++  }
++  char buf[32];
++  std::snprintf(buf, sizeof buf, " live=%d exc=%d", g_live, g_exc_live);
++  T(buf);
++  Report("rethrow_twice");
++}
++
++// 8. Frames with a /GS buffer and EH: __GSHandlerCheck_EH is their
++// language handler. The buffer is written through a pointer the optimizer
++// cannot see through, so /GS keeps the cookie.
++__declspec(noinline) void Fill(char* p, size_t n, int v) {
++  std::snprintf(p, n, "gs%d", v);
++}
++__declspec(noinline) void GsInner(int v) {
++  char buf[64];
++  Fill(buf, sizeof buf, v);
++  Guard g(buf[0] == 'g' ? "g" : "?");
++  if (g_zero == 0) throw Exc(v);
++  T(buf);
++}
++__declspec(noinline) int GsOuter() {
++  char buf[64];
++  Fill(buf, sizeof buf, 9);
++  int r = 0;
++  try {
++    GsInner(9);
++  } catch (const Exc& e) {
++    r = e.v;
++    T("C");
++    T(buf);
++    try {
++      throw;
++    } catch (...) {
++      T("R");
++    }
++  }
++  return r;
++}
++__declspec(noinline) void GsFrames() {
++  Begin();
++  int r = GsOuter();
++  char buf[48];
++  std::snprintf(buf, sizeof buf, " r=%d live=%d exc=%d", r, g_live, g_exc_live);
++  T(buf);
++  Report("gs_handler_check_eh");
++}
++
++// 9. std:: exceptions raised by MSVCP140 (_Xout_of_range, _Xlength_error)
++// caught as std::exception and with catch(...).
++__declspec(noinline) void StdThrows() {
++  Begin();
++  std::string s = "abc";
++  try {
++    (void)s.at(10 + g_zero);
++    T("!");
++  } catch (const std::out_of_range& e) {
++    T("oor:");
++    T(e.what());
++  }
++  try {
++    std::vector<int> v;
++    (void)v.at(1 + g_zero);
++  } catch (...) {
++    T(" any");
++  }
++  Report("std_exceptions");
++}
++
++// 10. Exception from a destructor-bearing loop: three iterations each
++// throw and catch; state must reset between them.
++__declspec(noinline) void Loop() {
++  Begin();
++  for (int i = 0; i < 3; i++) {
++    try {
++      Guard g("L");
++      try {
++        Thrower(i);
++      } catch (...) {
++        T("c");
++        throw;
++      }
++    } catch (const Exc& e) {
++      char buf[8];
++      std::snprintf(buf, sizeof buf, "%d", e.v);
++      T(buf);
++    }
++  }
++  char buf[32];
++  std::snprintf(buf, sizeof buf, " live=%d exc=%d", g_live, g_exc_live);
++  T(buf);
++  Report("throw_loop");
++}
++
++// ---- sscanf --------------------------------------------------------------------
++
++void Scanf() {
++  {
++    int a = -1, b = -1, n = -1;
++    unsigned x = 0;
++    float f = 0;
++    double d = 0;
++    char s[16] = "", set[16] = "", rest[16] = "";
++    int r = std::sscanf("  -42 0x1fZ 3.5 2.25e2 word abc123xyz tail", "%d %x%*c %f %lf %15s %15[a-c] %n",
++                        &a, &x, &f, &d, s, set, &n);
++    std::sscanf("abc123xyz tail" + 6, "%15[^ ]", rest);
++    std::printf("scanf_basic: r=%d a=%d x=%x f=%g d=%g s=%s set=%s n=%d rest=%s\n", r, a, x, f,
++                d, s, set, n, rest);
++  }
++  {
++    int a = 0, b = 0, c = 0;
++    char s[8] = "";
++    int r = std::sscanf("12345678 abcdefgh", "%3d%2d%d %4s", &a, &b, &c, s);
++    std::printf("scanf_width: r=%d a=%d b=%d c=%d s=%s\n", r, a, b, c, s);
++  }
++  {
++    int a = 7, b = 7;
++    int r1 = std::sscanf("", "%d", &a);
++    int r2 = std::sscanf("x1", "%d", &b);
++    int r3 = std::sscanf("5,6", "%d,%d", &a, &b);
++    std::printf("scanf_edge: r1=%d r2=%d r3=%d a=%d b=%d\n", r1, r2, r3, a, b);
++  }
++  {
++    long long ll = 0;
++    unsigned short h = 0;
++    char ch[3] = {0, 0, 0};
++    int o = 0, i = 0, n1 = 0, n2 = 0;
++    int r = std::sscanf("-9000000000 65535 ab 017 0x10", "%lld %hu %2c%n %o %i%n", &ll, &h, ch,
++                        &n1, &o, &i, &n2);
++    std::printf("scanf_sizes: r=%d ll=%lld h=%u ch=%s n1=%d o=%d i=%d n2=%d\n", r, ll, h, ch, n1,
++                o, i, n2);
++  }
++  {
++    char a[8] = "", b[8] = "";
++    float f = 0;
++    int r = std::sscanf("key=val;1.5e-3", "%7[^=]=%7[^;];%f", a, b, &f);
++    std::printf("scanf_sets: r=%d a=%s b=%s f=%g\n", r, a, b, f);
++  }
++  {
++    wchar_t ws[8] = L"";
++    int v = 0;
++    int r = std::swscanf(L"wide 77", L"%7ls %d", ws, &v);
++    std::printf("swscanf: r=%d ws=%ls v=%d\n", r, ws, v);
++  }
++}
++
++// ---- iostreams -----------------------------------------------------------------
++
++void Streams() {
++  {
++    std::ostringstream o;
++    o << 42 << ' ' << -7 << ' ' << 3.25 << ' ' << std::setw(6) << 12 << '|' << std::hex << 255
++      << std::dec << ' ' << std::setprecision(3) << 3.14159 << std::endl;
++    std::string s = o.str();
++    if (!s.empty() && s.back() == '\n') s.pop_back();
++    std::printf("ostream_fmt: [%s]\n", s.c_str());
++  }
++  {
++    std::istringstream in("  17 -3.5e1 xyz 9");
++    int a = 0, b = 0;
++    double d = 0;
++    char c1 = 0, c2 = 0;
++    in >> a >> d;
++    in.get(c1);
++    int pk = in.peek();
++    in.get(c2);
++    in.putback(c2);
++    char rd[4] = {};
++    in.read(rd, 3);
++    in >> b;
++    bool eof = in.eof();
++    in >> b;
++    std::printf("istream_ops: a=%d d=%g c1=%d pk=%c c2=%c rd=%s b=%d eof=%d fail=%d\n", a, d, c1,
++                pk, c2, rd, b, int(eof), int(in.fail()));
++  }
++  {
++    std::istringstream in("abc");
++    int v = 5;
++    in >> v;
++    bool f = in.fail();
++    in.clear();
++    std::string w;
++    in >> w;
++    std::printf("istream_fail: v=%d fail=%d w=%s\n", v, int(f), w.c_str());
++  }
++  {
++    std::stringstream io;
++    io << "12 34";
++    int x = 0, y = 0;
++    io >> x >> y;
++    std::printf("iostream_rw: x=%d y=%d\n", x, y);
++  }
++  {
++    const char* path = "eh_fixture_tmp.txt";
++    {
++      std::ofstream f(path, std::ios::binary);
++      f << "line one\n" << 123 << ' ' << 4.5 << '\n';
++      f.flush();
++    }
++    std::ifstream f(path, std::ios::binary);
++    std::string first;
++    std::getline(f, first);
++    int n = 0;
++    double d = 0;
++    f >> n >> d;
++    f.clear();
++    f.seekg(5);
++    auto pos = static_cast<long long>(f.tellg());
++    char w[4] = {};
++    f.read(w, 3);
++    std::printf("fstream: first=%s n=%d d=%g pos=%lld w=%s good=%d\n", first.c_str(), n, d, pos, w,
++                int(f.good()));
++  }
++  {
++    const wchar_t* path = L"eh_fixture_wtmp.txt";
++    {
++      std::FILE* fp = _wfopen(path, L"wb");
++      // CRLF, as Windows text files are: with bare LF, text-mode ftell
++      // (and so tellg) reports positions that count each LF still in the
++      // buffer as two bytes, which the runtime does not reproduce.
++      std::fputs("alpha\r\nbeta\r\n", fp);
++      std::fclose(fp);
++    }
++    std::wifstream f(path);
++    wchar_t line[16] = {};
++    f.getline(line, 16);
++    auto p1 = static_cast<long long>(f.tellg());
++    f.seekg(1);
++    wchar_t line2[16] = {};
++    f.getline(line2, 16);
++    std::printf("wfstream: line=%ls p1=%lld line2=%ls\n", line, p1, line2);
++  }
++  {
++    std::wostringstream o;
++    o << 1234 << L' ' << -5;
++    std::printf("wostream: [%ls]\n", o.str().c_str());
++  }
++  {
++    std::cout << "cout: " << 5 << ' ' << 2.5 << std::endl;
++    std::cout.flush();
++  }
++}
++
++}  // namespace
++
++int main() {
++  std::setvbuf(stdout, nullptr, _IONBF, 0);
++  Basic();
++  Rethrow();
++  NestedInCatch();
++  RethrowUnwind();
++  ThrowFromCatch();
++  RethrowFromCallee();
++  RethrowTwice();
++  GsFrames();
++  StdThrows();
++  Loop();
++  RunSetjmpTests();
++  Scanf();
++  Streams();
++  std::printf("done\n");
++  return 0;
++}
+diff --git a/platforms/win32/tests/eh_fixture/eh_fixture_runner.cpp b/platforms/win32/tests/eh_fixture/eh_fixture_runner.cpp
+new file mode 100644
+index 0000000..e6cbb63
+--- /dev/null
++++ b/platforms/win32/tests/eh_fixture/eh_fixture_runner.cpp
+@@ -0,0 +1,24 @@
++// Runs the lifted eh_fixture.exe (eh_fixture.cpp) in the Win32 runtime:
++//
++//   eh_fixture_runner EXE DIR
++//
++// DIR is the guest's install and current directory (the program writes
++// two scratch files there). Its output goes to the host's stdout, which
++// the test compares with the native run's (expected.txt).
++
++#include <cstdio>
++#include <string>
++
++#include "win32/process.h"
++
++int main(int argc, char** argv) {
++  if (argc < 3) {
++    std::fprintf(stderr, "usage: eh_fixture_runner EXE DIR\n");
++    return 2;
++  }
++  recomp::win32::GameConfig game;
++  game.id = "eh_fixture";
++  game.guest_dir = "C:\\Fixture";
++  game.exe_name = "eh_fixture.exe";
++  return recomp::RunProcess(game, argv[1], argv[2], {});
++}
+diff --git a/platforms/win32/tests/eh_fixture/expected.txt b/platforms/win32/tests/eh_fixture/expected.txt
+new file mode 100644
+index 0000000..6ed3e0f
+--- /dev/null
++++ b/platforms/win32/tests/eh_fixture/expected.txt
+@@ -0,0 +1,31 @@
++throw_catch_all: +t-tC live=0 exc=0
++rethrow_outer: +r+t-tC1-rC2=2 live=0 exc=0
++nested_try_in_catch: +t-tC1+t-tC2=4A live=0 exc=0
++rethrow_destructors: +d+a+b+t-t-b+cC1-c-a-dC2 live=0 exc=0
++throw_out_of_catch: +i+t-t+hC1-h-iC2=106 live=0 exc=0
++rethrow_from_callee: +t-tC1+x-xC2=7 live=0 exc=0
++rethrow_twice: +m+t-tC1C2-mC3=8 live=0 exc=0
++gs_handler_check_eh: +g-gCgs9R r=9 live=0 exc=0
++std_exceptions: oor:invalid string position any
++throw_loop: +L+t-tc-L0+L+t-tc-L1+L+t-tc-L2 live=0 exc=0
++setjmp_two_frames: r=30007 calls=2 depth=3 log=123
++longjmp_through_finally: r=40009 calls=2 log=F123a
++longjmp_through_except: r=50011 calls=2 filter=0 log=E123
++setjmp_nested: r=60013 log=123i
++seh_after_longjmp: v=0 log=Rx
++longjmp_zero: r=1 n=2
++scanf_basic: r=6 a=-42 x=1f f=3.5 d=225 s=word set=abc n=31 rest=xyz
++scanf_width: r=4 a=123 b=45 c=678 s=abcd
++scanf_edge: r1=-1 r2=0 r3=2 a=5 b=6
++scanf_sizes: r=5 ll=-9000000000 h=65535 ch=ab n1=20 o=15 i=16 n2=29
++scanf_sets: r=3 a=key b=val f=0.0015
++swscanf: r=2 ws=wide v=77
++ostream_fmt: [42 -7 3.25     12|ff 3.14]
++istream_ops: a=17 d=-35 c1=32 pk=x c2=x rd=xyz b=9 eof=1 fail=1
++istream_fail: v=0 fail=1 w=abc
++iostream_rw: x=12 y=34
++fstream: first=line one n=123 d=4.5 pos=5 w=one good=1
++wfstream: line=alpha p1=7 line2=lpha
++wostream: [1234 -5]
++cout: 5 2.5
++done
+diff --git a/platforms/win32/tests/eh_fixture/sj.c b/platforms/win32/tests/eh_fixture/sj.c
+new file mode 100644
+index 0000000..938e6e0
+--- /dev/null
++++ b/platforms/win32/tests/eh_fixture/sj.c
+@@ -0,0 +1,146 @@
++/* setjmp/longjmp tests of eh_fixture (eh_fixture.cpp), in C as protected
++   calls in embedded script interpreters are: a setjmp in one frame, the
++   longjmp two or more frames further down, the non-volatile registers and
++   locals restored, and __finally blocks of the frames in between run by
++   the unwind. */
++
++#include <setjmp.h>
++#include <stdio.h>
++#include <windows.h>
++
++static jmp_buf g_jb;
++static volatile int g_depth;
++static char g_log[128];
++
++static void Log(const char* s) {
++  size_t n = 0;
++  while (g_log[n]) n++;
++  while (*s && n + 1 < sizeof g_log) g_log[n++] = *s++;
++  g_log[n] = 0;
++}
++
++__declspec(noinline) static void Deep3(int v) {
++  g_depth = 3;
++  Log("3");
++  longjmp(g_jb, v);
++}
++__declspec(noinline) static int Deep2(int v) {
++  volatile int pad[8];
++  pad[0] = v;
++  Log("2");
++  Deep3(pad[0] + 1);
++  return pad[1];
++}
++__declspec(noinline) static int Deep1(int v) {
++  Log("1");
++  return Deep2(v * 2) + 1;
++}
++
++/* A protected call: returns the longjmp value, or 0 when f returned. */
++__declspec(noinline) static int Protected(int (*f)(int), int arg, int* calls) {
++  /* Non-volatile locals live across the setjmp in callee-saved registers
++     or the frame; both must come back. */
++  int keep = arg * 10;
++  volatile int counter = 0;
++  int r = setjmp(g_jb);
++  counter++;
++  if (r == 0) {
++    f(arg);
++    *calls = counter;
++    return 0;
++  }
++  *calls = counter;
++  return r + keep * 1000;
++}
++
++/* A frame with __try/__finally between the setjmp and the longjmp. */
++__declspec(noinline) static int WithFinally(int v) {
++  __try {
++    Log("F");
++    Deep1(v);
++  } __finally {
++    Log(AbnormalTermination() ? "a" : "n");
++  }
++  return 0;
++}
++
++/* A frame with __try/__except: longjmp is not an exception it catches
++   (the filter is not even asked: the unwind is a second-pass one). */
++static int g_filter_called;
++static int Filter(void) {
++  g_filter_called = 1;
++  return EXCEPTION_EXECUTE_HANDLER;
++}
++__declspec(noinline) static int WithExcept(int v) {
++  __try {
++    Log("E");
++    Deep1(v);
++  } __except (Filter()) {
++    Log("X");
++  }
++  return 0;
++}
++
++/* Nested protected calls: an inner one that longjmps to its own buffer,
++   then the outer buffer restored and jumped to. */
++static jmp_buf g_outer;
++__declspec(noinline) static int InnerProtected(int v) {
++  jmp_buf saved;
++  memcpy(saved, g_jb, sizeof saved);
++  int calls = 0;
++  int r = Protected(Deep1, v, &calls);
++  memcpy(g_jb, saved, sizeof saved);
++  Log(r ? "i" : "?");
++  longjmp(g_outer, r);
++}
++
++/* An SEH exception raised by RaiseException caught by __except, after a
++   longjmp has already gone through the same frames. */
++__declspec(noinline) static int RaiseIn(int v) {
++  Log("R");
++  RaiseException(0xE0001234, 0, 0, NULL);
++  return v;
++}
++
++void RunSetjmpTests(void) {
++  int calls = 0, r;
++
++  g_log[0] = 0;
++  r = Protected(Deep1, 3, &calls);
++  printf("setjmp_two_frames: r=%d calls=%d depth=%d log=%s\n", r, calls, g_depth, g_log);
++
++  g_log[0] = 0;
++  r = Protected(WithFinally, 4, &calls);
++  printf("longjmp_through_finally: r=%d calls=%d log=%s\n", r, calls, g_log);
++
++  g_log[0] = 0;
++  g_filter_called = 0;
++  r = Protected(WithExcept, 5, &calls);
++  printf("longjmp_through_except: r=%d calls=%d filter=%d log=%s\n", r, calls, g_filter_called,
++         g_log);
++
++  g_log[0] = 0;
++  r = setjmp(g_outer);
++  if (r == 0) InnerProtected(6);
++  printf("setjmp_nested: r=%d log=%s\n", r, g_log);
++
++  g_log[0] = 0;
++  {
++    int v = 0;
++    __try {
++      v = RaiseIn(1);
++    } __except (GetExceptionCode() == 0xE0001234 ? EXCEPTION_EXECUTE_HANDLER
++                                                  : EXCEPTION_CONTINUE_SEARCH) {
++      Log("x");
++    }
++    printf("seh_after_longjmp: v=%d log=%s\n", v, g_log);
++  }
++
++  /* longjmp with value 0 returns 1 from setjmp. */
++  {
++    volatile int n = 0;
++    r = setjmp(g_jb);
++    if (n++ == 0) longjmp(g_jb, 0);
++    printf("longjmp_zero: r=%d n=%d\n", r, n);
++  }
++}
+-- 
+2.51.0.windows.1
+

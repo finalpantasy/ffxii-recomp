@@ -159,7 +159,7 @@ So every UNSURE site whose function was reached runs R times a second at R fps: 
 
 Fixed: 0x24BCE2's start delay `w[rbx+0x364] -= 2` (0x24BCF5), `par_delay_24b9b0`: it now subtracts only on bodies that start a 1/60 s frame (`ffxii_recomp-par3.exe`, no fatal at 60 and 120 fps, 120 fps presented).
 
-Gotcha: a mod hook on the frame body 0x22A580 (a `replace` function whose wrapper paces the game thread) broke 120 fps: the run presented 60 fps with two driver calls per frame, and callees of the field path were never reached (`win-pd120.log`, `win-pc120.log`). Not investigated; hook something else as a frame clock.
+Gotcha (fixed 2026-11-28): a mod hook on the frame body 0x22A580 (a `replace` function whose wrapper paces the game thread) broke 120 fps: the run presented 60 fps with two driver calls per frame, and callees of the field path were never reached (`win-pd120.log`, `win-pc120.log`). Cause: the entry-hook check sits in `f_0022A580_lifted`, and the trampoline the hook got as its original called the table entry, which is the wrapper, so pacing and the frame count ran twice. SwARc 0f9114f (patch 0039) gives the trampoline the lifted body of replaced functions (`kLiftedBodies`). With it, a hook on 0x22A580 at 120 fps sees 600 calls per 4,200 calls of 0x24B9B0 and the run holds 119.9 fps at 60 ticks/s (`win-tramp120.log`).
 
 ## Per-body follow-up (2026-11-28, static reading)
 

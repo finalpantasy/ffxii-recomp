@@ -1,0 +1,555 @@
+From bd0cbda82a1502474ebcf7ec91a0beb789a2a87a Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 11:17:09 -0500
+Subject: [PATCH 37/39] msvcp140: std::_X* throw guest exceptions; accessors
+ newer compilers import
+
+_Xout_of_range, _Xlength_error, _Xinvalid_argument, _Xbad_alloc and
+_Xbad_function_call were fatal; they now throw the std:: exception into
+the guest (seh64::ThrowStd: throw metadata built in guest heap, what()
+and the destructor as HLE thunks), so catch(...) and catch (const
+std::exception&) take them as with the native library. regex_error and
+system_error stay fatal.
+
+MSVC 2019 and later call the DLL's copies of inline members instead of
+inlining them: ios_base good/eof/fail/flags/setf/width, basic_ios
+rdbuf/tie/fill, the streambuf area accessors (eback...epptr, gbump, pbump,
+setg, setp, _Gndec, _Gninc, _Pninc, _Gnavail, _Pnavail, sbumpc, the
+six-pointer _Init), the wide streambuf's default virtuals, setprecision,
+seekg(pos) and narrow tellg. locale::id indices share locale::_Id_cnt with
+the guest's inline code.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ platforms/win32/src/win32/msvcp140.cpp     | 324 ++++++++++++++++++++-
+ platforms/win32/src/win32/seh64.h          |   8 +
+ platforms/win32/src/win32/vcruntime_eh.cpp |  90 ++++++
+ 3 files changed, 412 insertions(+), 10 deletions(-)
+
+diff --git a/platforms/win32/src/win32/msvcp140.cpp b/platforms/win32/src/win32/msvcp140.cpp
+index 69dc506..3561540 100644
+--- a/platforms/win32/src/win32/msvcp140.cpp
++++ b/platforms/win32/src/win32/msvcp140.cpp
+@@ -29,6 +29,7 @@
+ 
+ #include "runtime/log.h"
+ #include "win32/hle.h"
++#include "win32/seh64.h"
+ #include "win32/kernel32_state.h"
+ #include "win32/ucrt.h"
+ #include "win32/win32.h"
+@@ -1031,10 +1032,26 @@ HLE_NAMED_X(kDll, "?_Getgloballocale@locale@std@@CAPEAV_Locimp@12@XZ", LocaleGet
+             kCdecl, true) {
+   return GlobalLocimp();
+ }
++// locale::_Id_cnt, the last index given to a locale::id: newer compilers'
++// inline code counts with it too, so the export below shares it.
++gaddr g_id_cnt_va = 0;
++static ::recomp::hle::DataExport g_id_cnt(kDll, "?_Id_cnt@id@locale@std@@0HA", 4,
++                                          [](gaddr va) { g_id_cnt_va = va; });
+ HLE_NAMED_X(kDll, "??Bid@locale@std@@QEAA_KXZ", LocaleIdGetIndex, kCdecl, true) {
+-  static std::atomic<uint64_t> next{0};
++  static std::mutex mu;
++  static uint32_t fallback = 0;
++  std::lock_guard<std::mutex> l(mu);
+   gaddr id = Arg(c, 0);
+-  if (!Rd64(id)) Wr64(id, ++next);
++  if (!Rd64(id)) {
++    uint32_t next;
++    if (g_id_cnt_va) {
++      next = Rd32(g_id_cnt_va) + 1;
++      Wr32(g_id_cnt_va, next);
++    } else {
++      next = ++fallback;
++    }
++    Wr64(id, next);
++  }
+   return Rd64(id);
+ }
+ HLE_NAMED_X(kDll,
+@@ -1349,6 +1366,232 @@ HLE_NAMED_X(kDll, "?imbue@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MEAAXAE
+             BasicStreambufCharImbue, kCdecl, true) {
+   return 0;
+ }
++// The wide buffer's defaults, as the char ones.
++HLE_NAMED_X(kDll, "?imbue@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAAXAEBVlocale@2@@Z",
++            BasicStreambufWideImbue, kCdecl, true) {
++  return 0;
++}
++HLE_NAMED_X(kDll, "?sync@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAAHXZ",
++            BasicStreambufWideSync, kCdecl, true) {
++  return 0;
++}
++HLE_NAMED_X(kDll, "?setbuf@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAAPEAV12@PEA_W_J@Z",
++            BasicStreambufWideSetbuf, kCdecl, true) {
++  return Arg(c, 0);
++}
++HLE_NAMED_X(kDll, "?uflow@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAAGXZ",
++            BasicStreambufWideUflow, kCdecl, true) {
++  gaddr self = Arg(c, 0);
++  if (StreambufVirtual(c, self, kVtUnderflow, true) == EofOf(true)) return EofOf(true);
++  uint32_t ch = Rd16(Rd64(Rd64(self + 0x38)));
++  StreambufGbump(self, 1, true);
++  return ch;
++}
++HLE_NAMED_X(kDll, "?_Lock@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@UEAAXXZ",
++            BasicStreambufWideLock, kCdecl, true) {
++  return 0;
++}
++HLE_NAMED_X(kDll, "?_Unlock@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@UEAAXXZ",
++            BasicStreambufWideUnlock, kCdecl, true) {
++  return 0;
++}
++
++// ---- accessors newer compilers call instead of inlining ----
++// The STL headers define these inline, but MSVC 2019 and later call the
++// DLL's copies. ios_base: +0x10 _Mystate, +0x18 _Fmtfl, +0x28 _Wide;
++// basic_ios: +0x48 _Mystrbuf, +0x50 _Tiestr, +0x58 _Fillch. Streambuf: the
++// pointers to the get/put area's first and next element and to its count
++// (StreambufInit), the count in elements.
++
++HLE_NAMED_X(kDll, "?good@ios_base@std@@QEBA_NXZ", IosBaseGood, kCdecl, true) {
++  return Rd32(Arg(c, 0) + 0x10) == 0;
++}
++HLE_NAMED_X(kDll, "?eof@ios_base@std@@QEBA_NXZ", IosBaseEof, kCdecl, true) {
++  return (Rd32(Arg(c, 0) + 0x10) & kEofbit) != 0;
++}
++HLE_NAMED_X(kDll, "?fail@ios_base@std@@QEBA_NXZ", IosBaseFail, kCdecl, true) {
++  return (Rd32(Arg(c, 0) + 0x10) & (kFailbit | kBadbit)) != 0;
++}
++HLE_NAMED_X(kDll, "?flags@ios_base@std@@QEBAHXZ", IosBaseFlags, kCdecl, true) {
++  return Rd32(Arg(c, 0) + 0x18);
++}
++// setf(flags, mask): the bits of mask take flags' values; returns the old.
++HLE_NAMED_X(kDll, "?setf@ios_base@std@@QEAAHHH@Z", IosBaseSetfMask, kCdecl, true) {
++  const gaddr ios = Arg(c, 0);
++  const uint32_t old = Rd32(ios + 0x18), flags = uint32_t(Arg(c, 1)), mask = uint32_t(Arg(c, 2));
++  Wr32(ios + 0x18, (old & ~mask) | (flags & mask));
++  return old;
++}
++HLE_NAMED_X(kDll, "?width@ios_base@std@@QEBA_JXZ", IosBaseWidth, kCdecl, true) {
++  return Rd64(Arg(c, 0) + 0x28);
++}
++HLE_NAMED_X(kDll, "?width@ios_base@std@@QEAA_J_J@Z", IosBaseSetWidth, kCdecl, true) {
++  const uint64_t old = Rd64(Arg(c, 0) + 0x28);
++  Wr64(Arg(c, 0) + 0x28, Arg(c, 1));
++  return old;
++}
++HLE_NAMED_X(kDll,
++            "?rdbuf@?$basic_ios@DU?$char_traits@D@std@@@std@@QEBAPEAV?$basic_streambuf@DU?$char_traits@D@std@@@2@XZ",
++            BasicIosCharRdbufGet, kCdecl, true) {
++  return Rd64(Arg(c, 0) + 0x48);
++}
++HLE_NAMED_X(kDll,
++            "?rdbuf@?$basic_ios@_WU?$char_traits@_W@std@@@std@@QEBAPEAV?$basic_streambuf@_WU?$char_traits@_W@std@@@2@XZ",
++            BasicIosWideRdbuf, kCdecl, true) {
++  return Rd64(Arg(c, 0) + 0x48);
++}
++HLE_NAMED_X(kDll,
++            "?tie@?$basic_ios@DU?$char_traits@D@std@@@std@@QEBAPEAV?$basic_ostream@DU?$char_traits@D@std@@@2@XZ",
++            BasicIosCharTie, kCdecl, true) {
++  return Rd64(Arg(c, 0) + 0x50);
++}
++HLE_NAMED_X(kDll,
++            "?tie@?$basic_ios@_WU?$char_traits@_W@std@@@std@@QEBAPEAV?$basic_ostream@_WU?$char_traits@_W@std@@@2@XZ",
++            BasicIosWideTie, kCdecl, true) {
++  return Rd64(Arg(c, 0) + 0x50);
++}
++HLE_NAMED_X(kDll, "?fill@?$basic_ios@DU?$char_traits@D@std@@@std@@QEBADXZ", BasicIosCharFill,
++            kCdecl, true) {
++  return Rd8(Arg(c, 0) + 0x58);
++}
++HLE_NAMED_X(kDll, "?fill@?$basic_ios@_WU?$char_traits@_W@std@@@std@@QEBA_WXZ", BasicIosWideFill,
++            kCdecl, true) {
++  return Rd16(Arg(c, 0) + 0x58);
++}
++
++namespace {
++// The area pointers: the element `first`/`next` points at (Rd64 of the
++// pointer to it), and the end, next + count elements.
++gaddr Eback(gaddr b) { return Rd64(Rd64(b + 0x18)); }
++gaddr Gptr(gaddr b) { return Rd64(Rd64(b + 0x38)); }
++gaddr Egptr(gaddr b, bool wide) {
++  return Gptr(b) + uint64_t(int64_t(int32_t(Rd32(Rd64(b + 0x50))))) * (wide ? 2 : 1);
++}
++gaddr Pbase(gaddr b) { return Rd64(Rd64(b + 0x20)); }
++gaddr Pptr(gaddr b) { return Rd64(Rd64(b + 0x40)); }
++gaddr Epptr(gaddr b, bool wide) {
++  return Pptr(b) + uint64_t(int64_t(int32_t(Rd32(Rd64(b + 0x58))))) * (wide ? 2 : 1);
++}
++void Setg(gaddr b, gaddr first, gaddr next, gaddr last, bool wide) {
++  Wr64(Rd64(b + 0x18), first);
++  Wr64(Rd64(b + 0x38), next);
++  Wr32(Rd64(b + 0x50), uint32_t(int64_t(last - next) / (wide ? 2 : 1)));
++}
++void Setp(gaddr b, gaddr first, gaddr next, gaddr last, bool wide) {
++  Wr64(Rd64(b + 0x20), first);
++  Wr64(Rd64(b + 0x40), next);
++  Wr32(Rd64(b + 0x58), uint32_t(int64_t(last - next) / (wide ? 2 : 1)));
++}
++void Pbump(gaddr b, int32_t n, bool wide) {
++  const gaddr next = Rd64(b + 0x40), count = Rd64(b + 0x58);
++  Wr32(count, uint32_t(int32_t(Rd32(count)) - n));
++  Wr64(next, Rd64(next) + uint64_t(int64_t(n)) * (wide ? 2 : 1));
++}
++// _Gndec: --gptr (with one more element available); _Gninc and _Pninc:
++// gptr++ / pptr++ (one fewer).
++gaddr Gndec(gaddr b, bool wide) {
++  const gaddr next = Rd64(b + 0x38), count = Rd64(b + 0x50);
++  Wr32(count, Rd32(count) + 1);
++  Wr64(next, Rd64(next) - (wide ? 2 : 1));
++  return Rd64(next);
++}
++gaddr Ninc(gaddr next, gaddr count, bool wide) {
++  Wr32(count, Rd32(count) - 1);
++  const gaddr p = Rd64(next);
++  Wr64(next, p + (wide ? 2 : 1));
++  return p;
++}
++}  // namespace
++
++#define RECOMP_STREAMBUF_ACCESSORS(T, W, CH, ID)                                              \
++  HLE_NAMED_X(kDll, "?eback@?$basic_streambuf@" T "@std@@IEBAPEA" CH "XZ", ID##Eback, kCdecl,  \
++              true) {                                                                         \
++    return Eback(Arg(c, 0));                                                                  \
++  }                                                                                           \
++  HLE_NAMED_X(kDll, "?gptr@?$basic_streambuf@" T "@std@@IEBAPEA" CH "XZ", ID##Gptr, kCdecl,    \
++              true) {                                                                         \
++    return Gptr(Arg(c, 0));                                                                   \
++  }                                                                                           \
++  HLE_NAMED_X(kDll, "?egptr@?$basic_streambuf@" T "@std@@IEBAPEA" CH "XZ", ID##Egptr, kCdecl,  \
++              true) {                                                                         \
++    return Egptr(Arg(c, 0), W);                                                               \
++  }                                                                                           \
++  HLE_NAMED_X(kDll, "?pbase@?$basic_streambuf@" T "@std@@IEBAPEA" CH "XZ", ID##Pbase, kCdecl,  \
++              true) {                                                                         \
++    return Pbase(Arg(c, 0));                                                                  \
++  }                                                                                           \
++  HLE_NAMED_X(kDll, "?pptr@?$basic_streambuf@" T "@std@@IEBAPEA" CH "XZ", ID##Pptr, kCdecl,    \
++              true) {                                                                         \
++    return Pptr(Arg(c, 0));                                                                   \
++  }                                                                                           \
++  HLE_NAMED_X(kDll, "?epptr@?$basic_streambuf@" T "@std@@IEBAPEA" CH "XZ", ID##Epptr, kCdecl,  \
++              true) {                                                                         \
++    return Epptr(Arg(c, 0), W);                                                               \
++  }                                                                                           \
++  HLE_NAMED_X(kDll, "?gbump@?$basic_streambuf@" T "@std@@IEAAXH@Z", ID##Gbump, kCdecl, true) { \
++    StreambufGbump(Arg(c, 0), int32_t(Arg(c, 1)), W);                                         \
++    return 0;                                                                                 \
++  }                                                                                           \
++  HLE_NAMED_X(kDll, "?pbump@?$basic_streambuf@" T "@std@@IEAAXH@Z", ID##Pbump, kCdecl, true) { \
++    Pbump(Arg(c, 0), int32_t(Arg(c, 1)), W);                                                  \
++    return 0;                                                                                 \
++  }                                                                                           \
++  HLE_NAMED_X(kDll, "?setg@?$basic_streambuf@" T "@std@@IEAAXPEA" CH "00@Z", ID##Setg, kCdecl, \
++              true) {                                                                         \
++    Setg(Arg(c, 0), Arg(c, 1), Arg(c, 2), Arg(c, 3), W);                                      \
++    return 0;                                                                                 \
++  }                                                                                           \
++  HLE_NAMED_X(kDll, "?setp@?$basic_streambuf@" T "@std@@IEAAXPEA" CH "0@Z", ID##Setp2, kCdecl, \
++              true) {                                                                         \
++    Setp(Arg(c, 0), Arg(c, 1), Arg(c, 1), Arg(c, 2), W);                                      \
++    return 0;                                                                                 \
++  }                                                                                           \
++  HLE_NAMED_X(kDll, "?setp@?$basic_streambuf@" T "@std@@IEAAXPEA" CH "00@Z", ID##Setp3,        \
++              kCdecl, true) {                                                                 \
++    Setp(Arg(c, 0), Arg(c, 1), Arg(c, 2), Arg(c, 3), W);                                      \
++    return 0;                                                                                 \
++  }                                                                                           \
++  HLE_NAMED_X(kDll, "?_Gndec@?$basic_streambuf@" T "@std@@IEAAPEA" CH "XZ", ID##Gndec, kCdecl, \
++              true) {                                                                         \
++    return Gndec(Arg(c, 0), W);                                                               \
++  }                                                                                           \
++  HLE_NAMED_X(kDll, "?_Gninc@?$basic_streambuf@" T "@std@@IEAAPEA" CH "XZ", ID##Gninc, kCdecl, \
++              true) {                                                                         \
++    return Ninc(Rd64(Arg(c, 0) + 0x38), Rd64(Arg(c, 0) + 0x50), W);                           \
++  }                                                                                           \
++  HLE_NAMED_X(kDll, "?_Pninc@?$basic_streambuf@" T "@std@@IEAAPEA" CH "XZ", ID##Pninc, kCdecl, \
++              true) {                                                                         \
++    return Ninc(Rd64(Arg(c, 0) + 0x40), Rd64(Arg(c, 0) + 0x58), W);                           \
++  }                                                                                           \
++  HLE_NAMED_X(kDll, "?_Gnavail@?$basic_streambuf@" T "@std@@IEBA_JXZ", ID##Gnavail, kCdecl,    \
++              true) {                                                                         \
++    return uint64_t(int64_t(StreambufGnavail(Arg(c, 0))));                                    \
++  }                                                                                           \
++  HLE_NAMED_X(kDll, "?_Pnavail@?$basic_streambuf@" T "@std@@IEBA_JXZ", ID##Pnavail, kCdecl,    \
++              true) {                                                                         \
++    return uint64_t(int64_t(StreambufPnavail(Arg(c, 0))));                                    \
++  }
++RECOMP_STREAMBUF_ACCESSORS("DU?$char_traits@D@std@@", false, "D", BasicStreambufChar)
++RECOMP_STREAMBUF_ACCESSORS("_WU?$char_traits@_W@std@@", true, "_W", BasicStreambufWide)
++#undef RECOMP_STREAMBUF_ACCESSORS
++
++HLE_NAMED_X(kDll, "?sbumpc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QEAAHXZ",
++            BasicStreambufCharSbumpc, kCdecl, true) {
++  return StreambufSbumpc(c, Arg(c, 0), false);
++}
++// _Init(gfirst, gnext, gcount, pfirst, pnext, pcount): the buffer's
++// pointers to its area pointers and counts point at a derived buffer's.
++HLE_NAMED_X(kDll, "?_Init@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAAXPEAPEAD0PEAH001@Z",
++            BasicStreambufCharInitPointers, kCdecl, true) {
++  const gaddr self = Arg(c, 0);
++  Wr64(self + 0x18, Arg(c, 1));
++  Wr64(self + 0x38, Arg(c, 2));
++  Wr64(self + 0x50, Arg(c, 3));
++  Wr64(self + 0x20, Arg(c, 4));
++  Wr64(self + 0x40, Arg(c, 5));
++  Wr64(self + 0x58, Arg(c, 6));
++  return 0;
++}
+ 
+ // ---- the static cout: a stdout streambuf ----
+ 
+@@ -1602,6 +1845,53 @@ HLE_NAMED_X(kDll,
+   IstreamEnd(c, self);
+   return ret;
+ }
++HLE_NAMED_X(kDll,
++            "?tellg@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAA?AV?$fpos@U_Mbstatet@@@2@XZ",
++            BasicIstreamCharTellg, kCdecl, true) {
++  gaddr self = Arg(c, 0), ret = Arg(c, 1);
++  gaddr ios = IosFor(self);
++  IstreamBegin(c, self, true, false);
++  if (!(Rd32(ios + 0x10) & (kFailbit | kBadbit))) {
++    gaddr buf = Rd64(ios + 0x48);
++    CallGuest(c, Rd64(Rd64(buf) + kVtSeekoff), {buf, ret, 0, 1, 1});
++  } else {
++    FposSet(ret, -1);
++  }
++  IstreamEnd(c, self);
++  return ret;
++}
++// seekg(pos): eofbit cleared, then the buffer's seekpos(pos, in); a result
++// of -1 sets failbit. The fpos comes by pointer (a 24-byte value); the
++// buffer gets a copy of its own, as a by-value argument.
++namespace {
++uint64_t IstreamSeekpos(Ctx& c, gaddr self, gaddr pos, bool wide) {
++  gaddr ios = IosFor(self);
++  uint32_t state = 0, old = Rd32(ios + 0x10);
++  IosClear(ios, old & ~kEofbit);
++  IstreamBegin(c, self, true, wide);
++  if (!(Rd32(ios + 0x10) & (kFailbit | kBadbit))) {
++    gaddr tmp = HeapAllocProcess(48, true);
++    std::memcpy(GPtr(tmp + 24), GPtr(pos), 24);
++    gaddr buf = Rd64(ios + 0x48);
++    CallGuest(c, Rd64(Rd64(buf) + kVtSeekpos), {buf, tmp, tmp + 24, 1});
++    if (FposOff(tmp) == -1) state |= kFailbit;
++    HeapFreeProcess(tmp);
++  }
++  IosSetstate(ios, state);
++  IstreamEnd(c, self);
++  return self;
++}
++}  // namespace
++HLE_NAMED_X(kDll,
++            "?seekg@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV12@V?$fpos@U_Mbstatet@@@2@@Z",
++            BasicIstreamCharSeekpos, kCdecl, true) {
++  return IstreamSeekpos(c, Arg(c, 0), Arg(c, 1), false);
++}
++HLE_NAMED_X(kDll,
++            "?seekg@?$basic_istream@_WU?$char_traits@_W@std@@@std@@QEAAAEAV12@V?$fpos@U_Mbstatet@@@2@@Z",
++            BasicIstreamWideSeekpos, kCdecl, true) {
++  return IstreamSeekpos(c, Arg(c, 0), Arg(c, 1), true);
++}
+ 
+ // ---- basic_ostream<char>: inserters ----
+ 
+@@ -1648,6 +1938,16 @@ HLE_NAMED_X(kDll, "<setw>::apply", SetwApply, kCdecl, true) {
+   Wr64(Arg(c, 0) + 0x28, Arg(c, 1));  // ios_base::width
+   return 0;
+ }
++HLE_NAMED_X(kDll, "?setprecision@std@@YA?AU?$_Smanip@_J@1@_J@Z", Setprecision, kCdecl, true) {
++  gaddr ret = Arg(c, 0);
++  Wr64(ret, ThunkFor(kDll, "<setprecision>::apply"));
++  Wr64(ret + 8, Arg(c, 1));
++  return ret;
++}
++HLE_NAMED_X(kDll, "<setprecision>::apply", SetprecisionApply, kCdecl, true) {
++  Wr64(Arg(c, 0) + 0x20, Arg(c, 1));  // ios_base::precision
++  return 0;
++}
+ // basic_ios<char>::widen: the "C" locale's ctype widens a char to itself.
+ HLE_NAMED_X(kDll, "?widen@?$basic_ios@DU?$char_traits@D@std@@@std@@QEBADD@Z",
+             BasicIosCharWiden, kCdecl, true) {
+@@ -1794,24 +2094,28 @@ HLE_NAMED_X(kDll, "_Strxfrm", Strxfrm, kCdecl, true) {
+ }
+ 
+ // ---- errors ----------------------------------------------------------------------
+-// These throw std:: exceptions; until guest C++ exceptions are raised from
+-// the HLE (ARCHITECTURE.md, "64-bit guests"), they stop with the message.
++// These throw the std:: exception into the guest (seh64::ThrowStd), with
++// MSVC's what() texts; the guest's catch blocks take them as the native
++// library's.
+ 
++#define RECOMP_LOGIC_ERROR(cls) {".?AV" cls "@std@@", ".?AVlogic_error@std@@", ".?AVexception@std@@"}
+ HLE_NAMED_X(kDll, "?_Xbad_alloc@std@@YAXXZ", XbadAlloc, kCdecl, true) {
+-  FatalF("guest C++: std::bad_alloc");
++  seh64::ThrowStd(c, {".?AVbad_alloc@std@@", ".?AVexception@std@@"}, "bad allocation");
+ }
+ HLE_NAMED_X(kDll, "?_Xbad_function_call@std@@YAXXZ", XbadFunctionCall, kCdecl, true) {
+-  FatalF("guest C++: std::bad_function_call");
++  seh64::ThrowStd(c, {".?AVbad_function_call@std@@", ".?AVexception@std@@"}, "bad function call");
+ }
+ HLE_NAMED_X(kDll, "?_Xinvalid_argument@std@@YAXPEBD@Z", XinvalidArgument, kCdecl, true) {
+-  FatalF("guest C++: std::invalid_argument(%s)", GStr(Arg(c, 0)).c_str());
++  seh64::ThrowStd(c, RECOMP_LOGIC_ERROR("invalid_argument"), GStr(Arg(c, 0)).c_str());
+ }
+ HLE_NAMED_X(kDll, "?_Xlength_error@std@@YAXPEBD@Z", XlengthError, kCdecl, true) {
+-  FatalF("guest C++: std::length_error(%s)", GStr(Arg(c, 0)).c_str());
++  seh64::ThrowStd(c, RECOMP_LOGIC_ERROR("length_error"), GStr(Arg(c, 0)).c_str());
+ }
+ HLE_NAMED_X(kDll, "?_Xout_of_range@std@@YAXPEBD@Z", XoutOfRange, kCdecl, true) {
+-  FatalF("guest C++: std::out_of_range(%s)", GStr(Arg(c, 0)).c_str());
++  seh64::ThrowStd(c, RECOMP_LOGIC_ERROR("out_of_range"), GStr(Arg(c, 0)).c_str());
+ }
++#undef RECOMP_LOGIC_ERROR
++// Not thrown yet: regex_error and system_error carry more than what().
+ HLE_NAMED_X(kDll, "?_Xregex_error@std@@YAXW4error_type@regex_constants@1@@Z", XregexError,
+             kCdecl, true) {
+   FatalF("guest C++: std::regex_error(error_type %d)", int32_t(Arg(c, 0)));
+@@ -1822,7 +2126,7 @@ HLE_NAMED_X(kDll, "?_Throw_C_error@std@@YAXH@Z", ThrowCError, kCdecl, true) {
+ HLE_NAMED_X(kDll, "?_Throw_Cpp_error@std@@YAXH@Z", ThrowCppError, kCdecl, true) {
+   FatalF("guest C++: std::system_error (code %d)", int32_t(Arg(c, 0)));
+ }
+-// No guest exception is ever in flight yet.
++// Not tracked: always false (true only while an unwind runs destructors).
+ HLE_NAMED_X(kDll, "?uncaught_exception@std@@YA_NXZ", UncaughtException, kCdecl, true) {
+   return 0;
+ }
+diff --git a/platforms/win32/src/win32/seh64.h b/platforms/win32/src/win32/seh64.h
+index b6fc78b..742525d 100644
+--- a/platforms/win32/src/win32/seh64.h
++++ b/platforms/win32/src/win32/seh64.h
+@@ -7,6 +7,7 @@
+ // GuestResume to the lifted function that owns the target frame.
+ 
+ #include <cstdint>
++#include <initializer_list>
+ #include <vector>
+ 
+ #include "runtime/guest_memory.h"
+@@ -42,6 +43,13 @@ unwind::Regs ReadContext(gaddr ctx);
+ void Raise(Ctx& c, uint32_t code, uint32_t flags, const uint64_t* params, uint32_t n,
+            const unwind::Regs& at);
+ 
++// Throws a guest C++ exception of a standard class from an HLE call (the
++// library's _Xout_of_range and the like), as MSVC throws it: `chain` names
++// the class and its bases, most derived first, as decorated type names
++// (".?AVout_of_range@std@@"); the object is an std::exception {vftable,
++// what, do_free} whose what() returns `what`. Defined in vcruntime_eh.cpp.
++[[noreturn]] void ThrowStd(Ctx& c, std::initializer_list<const char*> chain, const char* what);
++
+ // The exception being dispatched on this thread: its record and the
+ // context it was raised in (language handlers that unwind start there).
+ struct Dispatching {
+diff --git a/platforms/win32/src/win32/vcruntime_eh.cpp b/platforms/win32/src/win32/vcruntime_eh.cpp
+index 5a616e5..b7de296 100644
+--- a/platforms/win32/src/win32/vcruntime_eh.cpp
++++ b/platforms/win32/src/win32/vcruntime_eh.cpp
+@@ -20,6 +20,9 @@
+ 
+ #include <algorithm>
+ #include <cstring>
++#include <map>
++#include <mutex>
++#include <string>
+ #include <vector>
+ 
+ #include "runtime/log.h"
+@@ -341,6 +344,93 @@ HLE64("vcruntime140.dll", _CxxThrowException, kCdecl) {
+   FatalF("guest C++ exception continued");
+ }
+ 
++// ---- standard exceptions thrown by the HLE ----------------------------------------
++// The throw metadata of a class lives in one block of guest heap whose
++// address is the "image base" its RVAs count from: the ThrowInfo (no
++// destructor: the object is never freed), the CatchableTypeArray, one
++// CatchableType per class in the chain (by-value catches copy the 24 bytes)
++// and their TypeDescriptors. The vftable's what() and destructor are HLE
++// thunks; the what string is never freed (_DoFree false), so copies and
++// rethrows of the object stay valid.
++
++namespace {
++
++constexpr uint32_t kStdObjectSize = 24;  // {vftable, _What, _DoFree}
++
++struct StdClass {
++  gaddr base = 0, throw_info = 0;
++};
++
++gaddr StdVftable() {
++  static const gaddr vt = [] {
++    const gaddr t = HeapAllocProcess(3 * 8, true);  // [-1]: no RTTI locator
++    Wr64(t + 8, ThunkFor("vcruntime140.dll", "<std::exception>::scalar deleting destructor"));
++    Wr64(t + 16, ThunkFor("vcruntime140.dll", "<std::exception>::what"));
++    return t + 8;
++  }();
++  return vt;
++}
++
++const StdClass& StdClassFor(std::initializer_list<const char*> chain) {
++  static std::mutex mu;
++  static std::map<std::string, StdClass> classes;
++  std::lock_guard<std::mutex> l(mu);
++  StdClass& k = classes[*chain.begin()];
++  if (k.base) return k;
++  const uint32_t n = uint32_t(chain.size());
++  constexpr uint32_t kCta = 0x20, kTypes = 0x40, kDescs = 0x100, kDescSize = 0x40;
++  if (n > 6) FatalF("ThrowStd: class chain of %u", n);
++  const gaddr b = HeapAllocProcess(kDescs + kDescSize * n, true);
++  Wr32(b + 12, kCta);  // ThrowInfo.pCatchableTypeArray
++  Wr32(b + kCta, n);
++  uint32_t i = 0;
++  for (const char* name : chain) {
++    const uint32_t ct = kTypes + 28 * i, td = kDescs + kDescSize * i;
++    Wr32(b + kCta + 4 + 4 * i, ct);
++    Wr32(b + ct + 4, td);                    // pType
++    Wr32(b + ct + 12, uint32_t(-1));         // PMD.pdisp: no virtual base
++    Wr32(b + ct + 20, kStdObjectSize);
++    if (std::strlen(name) >= kDescSize - 16) FatalF("ThrowStd: type name %s too long", name);
++    PutStr(b + td + 16, name);
++    i++;
++  }
++  k.base = b;
++  k.throw_info = b;
++  return k;
++}
++
++}  // namespace
++
++namespace seh64 {
++void ThrowStd(Ctx& c, std::initializer_list<const char*> chain, const char* what) {
++  const StdClass& k = StdClassFor(chain);
++  const gaddr text = HeapAllocProcess(std::strlen(what) + 1, false);
++  PutStr(text, what);
++  const gaddr obj = HeapAllocProcess(kStdObjectSize, true);
++  Wr64(obj, StdVftable());
++  Wr64(obj + 8, text);
++  RECOMP_TRACE("  C++ %s(\"%s\") thrown by the HLE\n", *chain.begin(), what);
++  uint64_t params[4] = {kCxxMagic, obj, k.throw_info, k.base};
++  Raise(c, kCxxException, kNoncontinuable, params, 4, AtReturn(c));
++  FatalF("guest C++ exception continued");
++}
++}  // namespace seh64
++
++HLE_NAMED_X("vcruntime140.dll", "<std::exception>::what", StdExceptionWhat, kCdecl, true) {
++  static const gaddr unknown = [] {
++    const gaddr s = HeapAllocProcess(18, false);
++    PutStr(s, "Unknown exception");
++    return s;
++  }();
++  const gaddr what = Rd64(Arg(c, 0) + 8);
++  return what ? what : unknown;
++}
++// The objects are never freed (see above), whatever the flags ask.
++HLE_NAMED_X("vcruntime140.dll", "<std::exception>::scalar deleting destructor",
++            StdExceptionDtor, kCdecl, true) {
++  return Arg(c, 0);
++}
++
+ HLE64("vcruntime140.dll", __current_exception, kCdecl) { return CurrentSlots(); }
+ HLE64("vcruntime140.dll", __current_exception_context, kCdecl) { return CurrentSlots() + 8; }
+ 
+-- 
+2.51.0.windows.1
+

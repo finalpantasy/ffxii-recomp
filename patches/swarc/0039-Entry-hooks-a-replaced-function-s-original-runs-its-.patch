@@ -1,0 +1,109 @@
+From 0f9114f1c6b0e22629b227d8a94383797707ca08 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 19:38:17 -0500
+Subject: [PATCH 39/39] Entry hooks: a replaced function's original runs its
+ lifted body
+
+The trampoline an entry hook gets as its original called the table entry.
+For a `replace` function that is the project's wrapper, which already ran
+around the hook check in f_X_lifted, so the wrapper ran twice per call
+(FFXII's frame body 0x22A580: two pacing waits and two frame counts per
+frame, so 120 fps dropped to 60). The lifter now emits kLiftedBodies, the
+f_X_lifted bodies of replaced functions sorted by VA, and SetEntryHook
+points the trampoline at the body when there is one.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/x86/lifted_table.cpp  | 21 ++++++++++++++++++---
+ tools/lifter_x86/main.cpp | 20 ++++++++++++++++++++
+ 2 files changed, 38 insertions(+), 3 deletions(-)
+
+diff --git a/src/x86/lifted_table.cpp b/src/x86/lifted_table.cpp
+index e8a2169..b2e0e30 100644
+--- a/src/x86/lifted_table.cpp
++++ b/src/x86/lifted_table.cpp
+@@ -12,6 +12,11 @@
+ 
+ namespace recomp {
+ 
++// Emitted by the lifter next to kLiftedFunctions: the lifted bodies of
++// replaced functions, sorted by VA.
++extern const LiftedFn kLiftedBodies[];
++extern const uint32_t kLiftedBodyCount;
++
+ thread_local uint32_t g_entry_skip = 0;
+ 
+ namespace {
+@@ -21,10 +26,14 @@ const bool kRegistered =
+ // A module's original for a hooked function must run the function without
+ // its hook once. GuestFn takes no closure, so each hooked function gets one
+ // of a fixed pool of trampolines; trampoline K sets the skip for its row and
+-// calls the table entry (the project's wrapper for a `replace` function,
+-// whose lifted body then takes the skip).
++// calls the function's lifted body. For a replaced function that is
++// f_X_lifted, not the table entry: the table entry is the project's wrapper,
++// which already ran around the hook, so calling it again would run the
++// wrapper twice (for FFXII's frame body 0x22A580, two pacing waits and two
++// frame counts per frame).
+ constexpr uint32_t kMaxHooked = 1024;
+ uint32_t g_tramp_row[kMaxHooked];
++GuestFn g_tramp_fn[kMaxHooked];
+ uint32_t g_tramp_used = 0;
+ std::mutex g_tramp_mu;
+ 
+@@ -32,7 +41,7 @@ template <uint32_t K>
+ void Trampoline(Ctx& c) {
+   const uint32_t row = g_tramp_row[K];
+   g_entry_skip = row + 1;
+-  kLiftedFunctions[row].fn(c);
++  g_tramp_fn[K](c);
+ }
+ 
+ template <uint32_t... K>
+@@ -63,6 +72,12 @@ bool SetEntryHook(uint64_t va, GuestFn fn, GuestFn* original) {
+     while (k < g_tramp_used && g_tramp_row[k] != row) ++k;
+     if (k == g_tramp_used) {
+       if (g_tramp_used == kMaxHooked) return false;
++      const LiftedFn* bend = kLiftedBodies + kLiftedBodyCount;
++      const LiftedFn* b = std::lower_bound(
++          kLiftedBodies, bend, va,
++          [](const LiftedFn& f, uint64_t v) { return f.va < v; });
++      g_tramp_fn[g_tramp_used] =
++          (b != bend && b->va == va) ? b->fn : kLiftedFunctions[row].fn;
+       g_tramp_row[g_tramp_used++] = row;
+     }
+     orig = kTrampolines[k];
+diff --git a/tools/lifter_x86/main.cpp b/tools/lifter_x86/main.cpp
+index 399f06c..16ce536 100644
+--- a/tools/lifter_x86/main.cpp
++++ b/tools/lifter_x86/main.cpp
+@@ -379,6 +379,26 @@ int main(int argc, char** argv) {
+   }
+   table += "};\nextern const uint32_t kLiftedFunctionCount = " +
+            std::to_string(p.entries.size()) + ";\n";
++  // Lifted bodies of replaced functions (`replace`, `native`, `host`),
++  // sorted by VA: an entry hook's original runs this body, because the
++  // hook check sits in it and the table entry is the project's wrapper,
++  // which would run a second time around the body.
++  {
++    std::string decls, rows;
++    uint32_t n = 0;
++    for (uint64_t e : p.replaced) {
++      if (!p.entries.count(e)) continue;
++      char buf[96];
++      std::snprintf(buf, sizeof buf, "  {0x%08llXu, &gen::f_%08llX_lifted},\n",
++                    (unsigned long long)e, (unsigned long long)e);
++      rows += buf;
++      decls += "namespace gen { void " + lifter::FnName(e) + "_lifted(::recomp::Ctx& c); }\n";
++      ++n;
++    }
++    if (!n) rows = "  {0, nullptr},\n";
++    table += decls + "extern const LiftedFn kLiftedBodies[] = {\n" + rows +
++             "};\nextern const uint32_t kLiftedBodyCount = " + std::to_string(n) + ";\n";
++  }
+   // Entry hooks (manifest `entry_hooks`), one slot per table row; a single
+   // unused slot when the manifest has none, so SetEntryHook always links.
+   table += "extern const bool kLiftedEntryHooks = " +
+-- 
+2.51.0.windows.1
+

@@ -1,0 +1,71 @@
+From da30a8cf54e1afa1de8ce484062f82a6747e95c7 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 11:17:09 -0500
+Subject: [PATCH 36/39] UCRT: _get_stream_buffer_pointers and strlen
+
+basic_filebuf<char> aliases its get/put area to the FILE's _base, _ptr and
+_cnt through _get_stream_buffer_pointers, which was fatal, so every
+narrow fstream stopped at construction. Guest FILEs are now 0x30 bytes
+with those fields at the UCRT's offsets, left null and 0: the buffer finds
+its area empty and goes through its virtual functions (fgetc, fputc...).
+strlen: newer compilers call the import.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ platforms/win32/src/win32/ucrt.cpp       |  1 +
+ platforms/win32/src/win32/ucrt_stdio.cpp | 18 ++++++++++++++++--
+ 2 files changed, 17 insertions(+), 2 deletions(-)
+
+diff --git a/platforms/win32/src/win32/ucrt.cpp b/platforms/win32/src/win32/ucrt.cpp
+index f00f140..7a3544f 100644
+--- a/platforms/win32/src/win32/ucrt.cpp
++++ b/platforms/win32/src/win32/ucrt.cpp
+@@ -456,6 +456,7 @@ int StrICmp(const char* a, const char* b, size_t n) {
+ }
+ }  // namespace
+ 
++HLE64("ucrtbase.dll", strlen, kCdecl) { return std::strlen(S(Arg(c, 0))); }
+ HLE64("ucrtbase.dll", strcmp, kCdecl) {
+   return uint32_t(Sign(std::strcmp(S(Arg(c, 0)), S(Arg(c, 1)))));
+ }
+diff --git a/platforms/win32/src/win32/ucrt_stdio.cpp b/platforms/win32/src/win32/ucrt_stdio.cpp
+index f9c3d48..2e69bbe 100644
+--- a/platforms/win32/src/win32/ucrt_stdio.cpp
++++ b/platforms/win32/src/win32/ucrt_stdio.cpp
+@@ -43,8 +43,15 @@ struct Stream {
+ std::recursive_mutex g_streams_mu;
+ std::map<gaddr, Stream> g_streams;  // by guest FILE*
+ 
++// The guest FILE is the UCRT's layout as far as guest code reads it: _ptr
++// (+0), _base (+8) and _cnt (+0x10), which _get_stream_buffer_pointers
++// hands out. The data stays in the host FILE, so they stay null and 0:
++// a buffer aliasing them (basic_filebuf<char>) finds them empty and asks
++// its virtual functions, which call fgetc, fputc and the rest.
++constexpr uint32_t kFileSize = 0x30;
++
+ gaddr NewStream(FILE* f, bool text, bool owned) {
+-  gaddr p = HeapAllocProcess(16, true);
++  gaddr p = HeapAllocProcess(kFileSize, true);
+   std::lock_guard<std::recursive_mutex> l(g_streams_mu);
+   g_streams[p] = {f, text, owned};
+   return p;
+@@ -1451,8 +1458,15 @@ HLE64("ucrtbase.dll", _popen, kCdecl) {
+ // EINVAL, -1.
+ HLE64("ucrtbase.dll", _pclose, kCdecl) { return Failed(22); }
+ 
++// _get_stream_buffer_pointers(file, &base, &ptr, &count): where the FILE
++// keeps its buffer pointers and count (see kFileSize).
+ HLE64("ucrtbase.dll", _get_stream_buffer_pointers, kCdecl) {
+-  FatalF("_get_stream_buffer_pointers: the host stdio buffers are not the guest's FILE buffers");
++  const gaddr fp = Arg(c, 0);
++  if (!fp || !Find(fp)) return 22;  // EINVAL
++  if (Arg(c, 1)) Wr64(Arg(c, 1), fp + 8);
++  if (Arg(c, 2)) Wr64(Arg(c, 2), fp);
++  if (Arg(c, 3)) Wr64(Arg(c, 3), fp + 0x10);
++  return 0;
+ }
+ 
+ // Wide characters on a stream. Text mode is the "C" locale's: one byte
+-- 
+2.51.0.windows.1
+

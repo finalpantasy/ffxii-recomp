@@ -1,0 +1,96 @@
+From 1dd682981c3fe449ac70368a5c1948da623f14e2 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 11:17:09 -0500
+Subject: [PATCH 35/39] PE reader: language handlers and throw metadata
+ functions are entries
+
+The dispatcher calls each .pdata language handler, often an import thunk
+(jmp [iat] to __C_specific_handler) that no code calls or jumps to, so a
+lift without a manifest `entry` line for it stopped at the first __try.
+The exception handler alone calls a thrown object's destructor
+(ThrowInfo.pmfnUnwind) and copy constructors (CatchableType.copyFunction);
+x64 images name them only by RVA, so the reader now finds ThrowInfos in
+.rdata/.data by shape (catchable types whose TypeDescriptor names start
+with '.') and makes those functions entries. Without it a caught
+exception's destructor ran into "indirect branch to unlifted address".
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ platforms/win32/lifter/pe_reader.cpp | 47 ++++++++++++++++++++++++++++
+ 1 file changed, 47 insertions(+)
+
+diff --git a/platforms/win32/lifter/pe_reader.cpp b/platforms/win32/lifter/pe_reader.cpp
+index ad3bc97..7634bde 100644
+--- a/platforms/win32/lifter/pe_reader.cpp
++++ b/platforms/win32/lifter/pe_reader.cpp
+@@ -78,6 +78,49 @@ void AddCxxEh3Entries(Program& p, const recomp::PeImage& img, uint64_t func_info
+   }
+ }
+ 
++// MSVC C++ throw metadata (x64, RVAs): ThrowInfo {attributes, pmfnUnwind,
++// pForwardCompat, pCatchableTypeArray}, CatchableTypeArray {count, RVAs},
++// CatchableType {properties, pType, PMD (12 bytes), size, copyFunction} and
++// TypeDescriptor {vftable, spare, ".?A..." name}. The exception handler calls
++// the thrown object's destructor (pmfnUnwind) and its copy constructors;
++// nothing else may: a class whose destructor is inlined everywhere else is
++// destroyed only there. The code names a ThrowInfo only as the address it
++// passes to _CxxThrowException, so the reader finds them in the data
++// sections by their shape: at most 64 catchable types, each with a
++// TypeDescriptor whose name is a decorated type name.
++void AddThrowInfoEntries(Program& p, const recomp::PeImage& img, uint64_t text_lo,
++                         uint64_t text_hi) {
++  const uint64_t lo = img.image_base, hi = img.image_base + img.image_size;
++  auto rd = [&](uint64_t va) { return p.mem.read<uint32_t>(va); };
++  auto in_text = [&](uint32_t rva) { return lo + rva >= text_lo && lo + rva < text_hi; };
++  auto in_image = [&](uint32_t rva, uint64_t size) { return rva && lo + rva + size <= hi; };
++  for (const auto& sec : img.sections) {
++    if (sec.name != ".rdata" && sec.name != ".data") continue;
++    for (uint64_t ti = sec.va; ti + 16 <= sec.va + sec.vsize; ti += 4) {
++      const uint32_t attributes = rd(ti), unwind = rd(ti + 4), cta = rd(ti + 12);
++      if (attributes > 0x1F || rd(ti + 8) || (unwind && !in_text(unwind)) || !in_image(cta, 8))
++        continue;
++      const uint32_t n = rd(lo + cta);
++      if (!n || n > 64 || !in_image(cta, 4 + 4ull * n)) continue;
++      std::vector<uint32_t> copies;
++      bool ok = true;
++      for (uint32_t i = 0; i < n && ok; i++) {
++        const uint32_t ct = rd(lo + cta + 4 + 4 * i);
++        ok = in_image(ct, 28) && rd(lo + ct) <= 0x1F;
++        const uint32_t td = ok ? rd(lo + ct + 4) : 0;
++        ok = ok && in_image(td, 20) && p.mem.read<uint8_t>(lo + td + 16) == '.' &&
++             p.mem.read<uint8_t>(lo + td + 17) != 0;
++        const uint32_t copy = ok ? rd(lo + ct + 24) : 0;
++        ok = ok && (!copy || in_text(copy));
++        if (ok && copy) copies.push_back(copy);
++      }
++      if (!ok) continue;
++      if (unwind) p.entries.insert(lo + unwind);
++      for (uint32_t copy : copies) p.entries.insert(lo + copy);
++    }
++  }
++}
++
+ // The start of the function a .pdata range belongs to: chained fragments
+ // (code the compiler moved out of line) lead to their parent, in short
+ // form (unwind RVA with bit 0 set) or through the UNWIND_INFO.
+@@ -116,6 +159,9 @@ bool Load(Program& p, Module& m, const std::string& path, uint64_t base, std::st
+     recomp::unwind::Info u = recomp::unwind::Read(p.mem, img.image_base, fn.unwind);
+     if (!(u.flags & (recomp::unwind::kEHandler | recomp::unwind::kUHandler))) continue;
+     p.eh_frames[fn.begin] = {fn.begin + u.prolog, u.frame_reg, u.frame_off};
++    // The dispatcher calls the language handler: often an import thunk
++    // (jmp [iat], __C_specific_handler) that no code calls or jumps to.
++    if (in_text(u.handler)) p.entries.insert(u.handler);
+     const uint64_t image_end = img.image_base + img.image_size;
+     if (!u.handler_data || u.handler_data + 4 > image_end) continue;
+     const uint32_t rva = p.mem.read<uint32_t>(u.handler_data);
+@@ -145,6 +191,7 @@ bool Load(Program& p, Module& m, const std::string& path, uint64_t base, std::st
+   }
+   for (const auto& [fi, users] : func_infos)
+     AddCxxEh3Entries(p, img, fi, users, m.text_lo, m.text_hi);
++  if (img.x64) AddThrowInfoEntries(p, img, m.text_lo, m.text_hi);
+ 
+   if (img.entry) {
+     p.entries.insert(img.entry);
+-- 
+2.51.0.windows.1
+
