@@ -191,6 +191,74 @@ and memory writes. This gives exact damage parity without lining up the RNG,
 needs no Steam and no game run, and runs in seconds. First step: find the
 damage function and its inputs by static reading.
 
+C2 result (2026-11-29). `tests/c2_func_test.cpp`, target `ffxii_c2_test`
+(Windows build only, not built by default: `ninja -C build ffxii_c2_test`).
+It links the same lifted objects as `ffxii_recomp` and maps the retail exe by
+hand twice: natively at 0x120000 and in a guest arena, the same bytes at the
+same addresses. Each trial fills a heap (0x3100000) and the stack (0x3500000)
+with random data in which most 8-byte words are heap pointers, runs the
+function natively, then lifted from the same registers, and compares all 16
+general registers, XMM0-15, MXCSR, DF and every page either side wrote (write
+watch). `.bss` gets the same kind of fill once per run. A trial that faults
+or runs over 200 ms natively is skipped; one that then faults, times out or
+differs lifted is a mismatch. Every import slot points at an int3 page, so
+trials that call an import (memcpy included) are skipped. `--seed S --trial K`
+reruns one trial, `--exact-sse-flags` turns lazy SSE flags off, `--coverage`
+single-steps the native runs and counts the instructions they executed, and
+`--sabotage VA` flips one input byte on the lifted side to show that a
+difference is caught.
+
+```
+ffxii_c2_test --exe <FFXII_TZA.exe> --trials 3200 [--exact-sse-flags] 3D8E50 2FEF30
+3D8E50: 3200 compared, 0 mismatches, 0 skipped (native fault or timeout), ...
+2FEF30: 2994 compared, 0 mismatches, 206 skipped (native fault or timeout), ...
+PASSED
+```
+
+Both SSE modes give the same counts. `--sabotage 1EF93E8` (the RNG state)
+gives 20 mismatches in 20 trials. In 1,000 trials the compared runs executed
+144 distinct instructions in 3 functions for 0x3D8E50 (with 0x36D930), and
+770 in 10 functions for 0x2FEF30.
+
+- 0x3D8E50, the RNG step: xmm0, the state 0x1EF93E8 (the boot seed 4537.0f,
+  small integers as floats, or random bits) and the enable flag 0x22D9138
+  set per trial. 0x36D930 runs on both sides; no stub was needed.
+- 0x2FEF30, the equipment and level stat recompute (`analysis/formats/save.md`):
+  the record (+8), `out` and `equip` arguments, the party table walked by
+  0x236820 (count 0x208E6A0, records from 0x208E688) and the seven data-table
+  headers it reads (globals 0x2EBF040 to 0x2EBF150, entry size at +8, offset
+  at +0xC from the base 0x1F83530) are set per trial. All 38 direct calls in
+  its lifted body use the dead-flags path (patch 0041). It has no XMM values
+  in locals, so patch 0040 is not exercised there.
+- The damage function was not found. A static scan finds 220 direct calls to
+  0x3D8E50 in 49 functions, all between 0x3D8190 and 0x54E040 (effects code,
+  per C3); none is a damage formula. Battle damage probably draws from
+  another RNG.
+
+Sweep: 431 functions sampled at random from `functions.tsv` (100 trials
+each) plus the 49 callers of 0x3D8E50 (300 each). 268 and 46 of them had
+compared trials (10,162 and 2,004); 19 and 17 of those have XMM-clean call
+sites in their lifted bodies (55 and 289 sites), so patch 0040 is exercised
+there. No lifter bug was found. The differences seen, none of them a lifter
+bug:
+
+- 0x7EF790 (vector normalization): last-bit differences in the stored
+  vectors and xmm1. It uses `rsqrtps`, which SwARc computes as the correctly
+  rounded 1/sqrt(x) on every host, by design (`x86/sse.h`), so retail's
+  hardware approximation differs. This is a real retail-vs-recomp difference
+  in the last bits of such results; the per-instruction oracle skips these
+  forms for the same reason.
+- 0x3333D0 and 0x3E4240: AF at return, left undefined by a final `shl`. Flags
+  are not preserved across a Win64 call, so only DF is compared; other flag
+  differences are counted.
+- 0x874C10, 0x86C000, 0x690110: gs-relative (TEB, TLS) reads. The native run
+  reads this host thread's TEB, which the lifted side cannot share, so those
+  trials are skipped as not comparable.
+
+Not covered: code reached only through imports, TLS, or data that the random
+fill does not reach (most trials of deep call trees fault natively and are
+skipped).
+
 C3. Before C1, read how 0x3D8E50 is seeded (static). If it is seeded from the
 clock at boot, C1 stays statistical. If battle damage draws from a separate
 stream seeded at battle start, exact live comparison becomes possible and C1

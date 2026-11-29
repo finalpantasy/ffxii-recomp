@@ -143,6 +143,17 @@ if(EXISTS "${FFXII_GENERATED_DIR}/table.cpp")
     endif()
     recomp_bundle(ffxii_recomp)
     recomp_whole_archive(ffxii_recomp)
+    # C2 (analysis/retail-compare.md): whole functions, retail machine code
+    # against the same lifted objects the game links. Needs the owner's exe.
+    if(WIN32)
+        add_executable(ffxii_c2_test EXCLUDE_FROM_ALL tests/c2_func_test.cpp src/native_mods.cpp ${FFXII_LAB_SOURCES})
+        target_include_directories(ffxii_c2_test PRIVATE include "${SWARC_DIR}/src")
+        target_link_libraries(ffxii_c2_test PRIVATE ffxii_lifted ZLIB::ZLIB recomp_win32 recomp_ucrt recomp_dinput8 recomp_xinput recomp_dbghelp recomp_steam recomp_dxgi recomp_d3d11 recomp_d3dcompiler ffxii_luau_mods ws2_32 shell32)
+        if(TARGET ffxii_wasm_mods)
+            target_link_libraries(ffxii_c2_test PRIVATE ffxii_wasm_mods)
+        endif()
+        recomp_whole_archive(ffxii_c2_test)
+    endif()
 endif()
 
 if(FFXII_EXE)
