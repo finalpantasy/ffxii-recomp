@@ -109,6 +109,30 @@ by finding the code that adds [obj+0x74] to [obj+0x70] and checking whether it
 multiplies by [0x1DFE0BC] or runs on `FrameAdvance60()`. If it does neither,
 hook that add (scale the increment by 60/R, or gate on `FrameAdvance60()`).
 
+Settled for 0x3E2F30 (2026-11-28, save 011, Luau probes `rampdur`/`rampsrc*` in
+`A:/AI/ffxii-win/lab/countmods8`). The consumer is 0x5131C0 (adds at 0x51324F and
+0x514685): `+0x70 += +0x74`, and when +0x3C is set it clears it and multiplies
+that first step by [0x1DFE0B8]. It runs 5 times per frame body at both 60 and
+120 fps (6,000 calls per 1,200 bodies). The only caller seen is 0x3E3340, which
+passes duration = max([0x1DFE0B8] x [obj+0x18], x), so the duration is in
+frames at the current rate (30 at 60 fps, 60 at 120) and the ramp takes the
+same wall time; the B8 first step matches too. The other max term x was not
+OK: it is w[rec+0x60], passed on by 0x2EC3F0 (tail jump from 0x2EBF7A) to
+0x2E79A0. A hardware watch found its only writer in this scene: 0x2EC380
+stores xmm2 / [0x1DFE0BC], called from the actor turn start 0x2690D0
+(0x2692C7, 0x2692FF) with xmm2 = max(1, |delta| / [rec+0x58] x [obj+0x98 or
+0x9C]). [rec+0x58] already carries the time scale (pi/40 at 60 fps, pi/80 at
+120), so xmm2 is in frames and the second division made the length grow with
+R^2: 15 frames at 60 fps, 63 at 120 (0.25 s against 0.53 s). Fix:
+`par_turn_2690d0` at 0x2692C4 and 0x2692FC passes max(1, xmm2 x 60/R); in
+`win-rturn2120.log` xmm2 is 7.95 at both rates, so the length is 31 frames at
+120 against 15 at 60. Also fixed in passing: actor init 0x265FF0 stores the
+default turn step pi/20 at rec+0x6C (0x26615B) without the time scale, while
+its setter 0x26AAD0 multiplies by [0x1DFE0BC]; `par_turn_266166` scales the
+default by 60/R. The 0x2EBF63 store (|delta| / [rec+0x6C]) did not run in this
+scene. The direct call 0x3E39C7 was never reached; 0x3E2FD0 and 0x3E3200 are
+still unreached.
+
 **0x253D8F.** In 0x253C70, the only references to the latch dword at 0x209E5B4
 are 0x253D82 (compare), 0x253D98 (clear), 0x253E45 and 0x253E5D (set) (all
 within this function, scanned over the whole text section, read). When the latch is
@@ -337,6 +361,7 @@ stand. I did not find their consumers; see "UNSURE sites" above.
 
 - 0x40ACF0 phases (0x40ADD2, 0x40AE5F): not a gap. Both adds multiply by [0x1DFE0BC] first (`movss xmm0, [0x1DFE0BC]` at 0x40ADCA and 0x40AE57), and the recomp sets that to 30/R, so the phase advances the same per second at any R. The follow-up misread the step as a fixed 1.0.
 - 0x3A7050 fade word (0x3A7089, 0x3A7139): gap, fixed. dt from 0x24BC16 is 2 x [0x1DFE0BC] = 60/R, so `cvttss2si` gave 0 above 60 fps and `sub [mgr+0x35A], ax` never moved; the fades under bits 0x1000/0x2000 of +0x368 could not end. Hooks at 0x3A708D and 0x3A713D (`par_fade_3a7050`) keep the fraction in one accumulator per site and pass whole steps. `ffxii_recomp-par4.exe`: no fatal at 60 and 120 fps, rates held. A Luau probe on 0x3A7050 saw neither bit set in `fight7-x.txt` (`win-pf120.log`, `win-pf60.log`), so the fix has not run in game yet.
+- 0x40ACF0 entry progress [rbx+0x20]: OK. The three stores the follow-up listed are setup copies, not per-call adds: 0x3F36AC stores a vector computed by 0x271140, and 0x41B303 and 0x41D1EF copy a default block from 0x2CA43D0..0x2CA43F8 field by field. So no 0x40ACF0 rate gap is left.
 - 0x24BE16 (UNSURE) and 0x3A7EE0 -> 0x4FF0D0 are open; a survey of float-to-int conversions of the time scale is in `analysis/dt-truncation-sites.md`.
 
 ## Flag-1 census (2026-11-28)

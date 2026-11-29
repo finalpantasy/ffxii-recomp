@@ -366,6 +366,9 @@ hook 003A708D par_fade_3a7050
 hook 003A713D par_fade_3a7050
 hook 0032E049 par_flag1_32e040
 hook 0032E052 par_flag1_32e040
+hook 00266166 par_turn_266166
+hook 002692C4 par_turn_2690d0
+hook 002692FC par_turn_2690d0
 hook 00425BDC par_bytectr_4256e0
 hook 00425C33 par_bytectr_4256e0
 hook 00425BFD par_bytectr_4256e0

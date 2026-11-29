@@ -774,6 +774,30 @@ bool ParityHook(recomp::Ctx& c, uint64_t va) {
       // keep it to 60 a second. Field frames (flag 0) take the 0x22A655 gate.
       if (Flag1Outside()) c.rax &= ~0xFFFFFFFFull;
       return true;
+    case 0x266166: {
+      // Actor init 0x265FF0 stores the default turn step pi/20 at record
+      // [r14+0xF0] +0x6C (r14+0x18C, `mov qword [r14+0x18C], 0x3E20D97C`)
+      // without the time scale; the setter 0x26AAD0 multiplies its step by
+      // [0x1DFE0BC] (30/R). Actors that keep the default turned R/60 times
+      // as fast, and their turn-ramp length (0x2EBF18: |delta| / step, into
+      // 0x2E79A0 -> 0x3E3340 -> 0x3E2F30) did not follow the rate (save 011:
+      // 15 frames at 60, 63 at 120). Use pi/20 x 60/R, the 60 fps step.
+      float f;
+      std::memcpy(&f, B + c.r14 + 0x18C, 4);
+      f = float(f * (60.0 / Rate()));
+      std::memcpy(B + c.r14 + 0x18C, &f, 4);
+      return true;
+    }
+    case 0x2692C4: case 0x2692FC:
+      // 0x2690D0 (actor turn start) passes xmm2 = max(1, |delta| /
+      // [rec+0x58] x [obj+0x98 or 0x9C]) to 0x2EC380, which stores
+      // w[rec+0x60] = xmm2 / [0x1DFE0BC]. [rec+0x58] already carries the
+      // time scale (pi/40 at 60 fps, pi/80 at 120), so xmm2 is in frames and
+      // the second division made the turn-ramp length grow with R^2 (save 011:
+      // 15 frames at 60 fps, 63 at 120 instead of 31). Pass the 60 fps value,
+      // max(1, xmm2 x 60/R): 0x2EC380 then stores R/60 x the 60 fps length.
+      SetXmmF(c, 2, std::max(1.0f, float(XmmF(c, 2) * (60.0 / Rate()))));
+      return true;
     case 0x393D0D:
       // 0x3939B0 passes edx = 10 x B4 (ebx, already scaled by fps_scale_ebx
       // at 0x393D05) as the 0x2EFA70 slot length. With the 0x3749A2 counter
