@@ -843,6 +843,24 @@ bool ParityHook(recomp::Ctx& c, uint64_t va) {
           uint8_t(std::min<long>(255, std::lround(uint8_t(300) * (Rate() / 60.0))));
       return true;
     }
+    case 0x3A708D:
+    case 0x3A713D: {
+      // 0x3A7050(dt) (from 0x24B9B0 at 0x24BC16, dt = 2 x [0x1DFE0BC] = 60/R)
+      // counts the fade word [[0x2F97348]+0x35A] down by `cvttss2si eax,
+      // xmm6` while flag 0x1000 or 0x2000 of +0x368 is set. Above 60 fps dt
+      // is below 1, truncates to 0, and the fade never ended. Keep the
+      // fraction: one accumulator per site, whole steps go to the `sub`.
+      static double acc[2] = {0, 0};
+      double& a = acc[va == 0x3A713D ? 1 : 0];
+      float dt;
+      std::memcpy(&dt, c.xmm[6].b, 4);
+      if (!(dt > 0) || dt > 1000.0f) return true;  // leave odd values to the game
+      a += dt;
+      const double whole = std::floor(a);
+      a -= whole;
+      c.rax = (c.rax & ~0xFFFFull) | (uint64_t(whole) & 0xFFFF);
+      return true;
+    }
     case 0x24BCF5:
       // 0x24B9B0 (7 calls per frame body, one per object list 0x1F710F0[1..7])
       // holds a list object in state 1 while its start delay w[rbx+0x364] is

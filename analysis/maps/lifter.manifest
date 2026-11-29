@@ -362,5 +362,7 @@ hook 0051D157 par_sqrt_51cde0
 hook 002F40B9 par_blink_2f4020
 hook 003399C4 par_byte44_3399b0
 hook 0024BCF5 par_delay_24b9b0
+hook 003A708D par_fade_3a7050
+hook 003A713D par_fade_3a7050
 # Config > Graphics Settings > Frame Rate Limit: 30/60/120/240 (src/fps_menu.h)
 hook 001D4965 fps_menu_limit

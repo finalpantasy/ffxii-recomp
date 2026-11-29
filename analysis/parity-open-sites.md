@@ -160,3 +160,181 @@ So every UNSURE site whose function was reached runs R times a second at R fps: 
 Fixed: 0x24BCE2's start delay `w[rbx+0x364] -= 2` (0x24BCF5), `par_delay_24b9b0`: it now subtracts only on bodies that start a 1/60 s frame (`ffxii_recomp-par3.exe`, no fatal at 60 and 120 fps, 120 fps presented).
 
 Gotcha: a mod hook on the frame body 0x22A580 (a `replace` function whose wrapper paces the game thread) broke 120 fps: the run presented 60 fps with two driver calls per frame, and callees of the field path were never reached (`win-pd120.log`, `win-pc120.log`). Not investigated; hook something else as a frame clock.
+
+## Per-body follow-up (2026-11-28, static reading)
+
+Basis: the runtime counts above (0x40ACF0, 0x253C70 and 0x377230 run on every
+frame body, so R times a second). Same method as before: capstone disassembly
+of the exe, plus scans of the whole text section for stores to a given field
+offset. "Read" is disassembly I looked at; "scan" is a search over all
+functions that I did not read line by line.
+
+### 1. 0x40ACF0: GAP (phase accumulators in its own body)
+
+0x40ACF0 is the per-object update that 0x3DFFE0 tail-jumps to (0x3E00A9) after
+0x40EE70. It is called twice per body, once per object. Two phases accumulate
+in the object itself, once per call, with no dt (all read):
+
+| Phase | Instructions | What it does per call |
+|---|---|---|
+| float [rdi+0x30] | 0x40ADCA `movss xmm0,1.0`, 0x40ADD2 `mulss xmm0,[rdi+0x34]`, 0x40ADD7 `addss xmm0,[rdi+0x30]`, store at 0x40ADDF | adds 1.0 x rate [rdi+0x34]; wraps at 2 pi (constant 6.28318 loaded at 0x40ADB7); gated by byte [rdi+0x3e] |
+| float [rdi+0x20] | 0x40AE57 `movss xmm0,1.0`, 0x40AE5F `mulss xmm0,[rdi+0x24]`, 0x40AE64 `addss xmm0,[rdi+0x20]`, store at 0x40AE6C | same, with rate [rdi+0x24]; gated by the global byte compared at 0x40AE4E |
+
+On each wrap the code sets bit 2 (or 1) of [rdi+0x3f] and re-rolls the rate with
+the random function 0x3D8E50 (0x40ADF3..0x40AE49, 0x40AE80..0x40AEBC). The two
+phases feed the geometry builders 0x40FF30 (reads [rdi+0x20] at 0x410038 and
+[rdi+0x30] at 0x410251), 0x413C80 and 0x411650. So an object's wobble or sway
+runs R/60 times as fast at R fps, and its random re-rolls come R/60 times as
+often. The constant is exactly 1.0 per call, so it is a 60 fps frame step, not
+a 30 Hz one (no 0x1EDDA0 test here).
+
+Fix, in the style of the existing hooks: scale the step by 60/R.
+- Hook 0x40ADD2: `xmm0 *= 60/R` (xmm0 holds the 1.0 loaded at 0x40ADCA).
+- Hook 0x40AE5F: the same (xmm0 holds the 1.0 loaded at 0x40AE57).
+Gating on `FrameAdvance60()` would also work, but the scale keeps the motion
+smooth. The wrap tests (`comiss` against 2 pi) already handle a fractional phase.
+
+Same pattern, found by searching for `addss [reg+0x20]` after `1.0 x [reg+0x24]`:
+0x40AA20 (hook at 0x40AA3A for the same scale), called from 0x54B339 and
+0x54B34E. It is not in the runtime counts, and I did not check how often it runs.
+
+Callees (0x40FF30, 0x413C80, 0x411650, 0x416FB0, plus 0x416AD0, 0x413340,
+0x415EE0, 0x40B780, 0x40DBB0, 0x46FAE0, 0x1ED0D0): no per-call counter found.
+- Scan of every store with an object or entry base register (not rsp, rbp, rip):
+  the only object-field writes are flag bits ([rdi+0x3e], [rdi+0x3f] in
+  0x40FF30 at 0x41023F/0x410243 and in 0x40DBB0) and vertex or snapshot data
+  (stores at 16-byte-aligned offsets). No `inc`, `add` or `sub` of a memory
+  field, and no float accumulate-to-memory, outside 0x40ACF0's two phases. The
+  scan is not an instruction-by-instruction read of those 2 KB functions.
+- 0x46FAE0 is a table lookup (index = progress x table size), stateless (read).
+- 0x416FB0 blends two vertex sets with a constant weight from 0x1ED0D0, which
+  returns 0 or a constant depending on an area-name lookup (read), not time.
+- 0x40EE70 (called by 0x3DFFE0 on every call) adds 0x10 to the high nibble of
+  [obj+0x3f], a 4-bit call counter. 0x40AFE3 tests its low bit (`test [rdi+0x3f],
+  0x10`). So on the 60 fps branch, outside areas that 0x1EDCD0 whitelists, the
+  mesh is rebuilt and snapshotted (0x415EE0) on even calls and blended
+  (0x416FB0) on odd calls. At R fps that alternation gives R/2 rebuilds a
+  second. The rebuild depends only on the phases above, so once they are scaled
+  this is visual only: OK (inferred from the control flow, not observed).
+- The per-entry progress [rbx+0x20] is only read in this loop (0x40B0B7). I did
+  not find which code advances it (a scan shows stores at 0x3F36AC, 0x41B303 and
+  0x41D1EF, not read). If it advances once per call it is a second gap of the
+  same kind. UNSURE until that writer is read.
+
+Verdict for 0x40AF1D: GAP in the containing function, via 0x40ADD2 and
+0x40AE5F. The 60 fps branch at 0x40AF1D itself only selects the mesh-update
+path and is not a rate error.
+
+### 2. 0x253C70 / 0x253D8F: OK
+
+Edge-triggered (read, plus a scan of the pad words). The words it tests are
+[0x2F97368] (ebp, button state) and [0x2F9736A] (r14, pressed mask). The combos
+compare both against the same value (0x253D61..0x253D6C and 0x253DEC..0x253DFE:
+`ebp == X and r14 == X`), so a held button alone does not fire. The pressed
+word is cleared inside the function at 0x253F70, 0x253FE9, 0x2540C5, 0x25415F
+and 0x2541BC (`mov word [0x2F9736A], 0`), so a press is consumed once, however
+many bodies pass.
+
+The latch 0x209E5B4 (0x253D82, 0x253D98, 0x253E45, 0x253E5D) is read and
+written only in this function (scan). On the 60 fps branch it makes the call
+after an action skip the combo tests once. With the press already consumed and
+edge-based, one skipped call behaves the same at 60 and R fps.
+
+Per-call counters in 0x253C70 (every `inc`, `dec`, `add`, `sub` in its 0x63E
+bytes): none on memory. The counter-like items are `dec al` at 0x253E8E (on a
+loaded byte, then compared) and the loop indexes at 0x25409C and 0x2540A3. Its
+callees (0x2B6260, 0x2E1B10, 0x3BFDF0 and others) were not read.
+
+### 3. 0x377230: OK (scan-based)
+
+Per entry it calls 0x2F3860 (stores the entry pointer, tail-jumps to 0x24ED80),
+0x24C060, 0x24D4E0 and 0x24D770, then dispatches on the entry type to 0x46EDD0,
+0x465690, 0x47BD30, 0x464BD0 or 0x4640A0, after setting a dirty bit in
+[rbx+0x232], [+0x238], [+0x23C] or [+0x248] (read, 0x3772D1..0x377336).
+- Scan of stores with a non-stack, non-rip base in the five handlers and the
+  four helpers: no integer or float counter. 0x47BD30 clears a word, 0x4640A0
+  initializes a transition record, and 0x464BD0 runs its body only when bit 0 of
+  [rcx+0x23C] is set and clears it first (0x464BEF..0x464C33): event-driven.
+- One multiply in place at 0x464D24 (`[rdi+0x2C] = [rdi+0x2C] x byte x 0.0078`)
+  sits inside that event-driven body, and 0x464E92 zeroes the field after it, so
+  it is a one-shot scale, not a decay per call (inferred).
+- 0x465690 (0x614 bytes) was only scanned, not read in full.
+
+Nothing found that runs R/60 times as fast beyond what the entries' own
+handlers do.
+
+### 4. 0x24B9B0: divider confirmed; one GAP and one unknown outside the 0x1EDDA0 tests
+
+**Divider (0x24BBC0..0x24BBDD, read).** With N = b[rbx+0x366] nonzero, each call
+increments b[rbx+0x367] and returns early (`jbe 0x24BE4B`) while the counter is
+<= N; on the next call it resets the counter and runs the timeline step. So the
+step runs every N+1 calls. The step passes dt = 2 x [0x1DFE0BC] = 60/R to
+0x3A7050 once per executed step, and skipped calls add nothing. The timeline
+therefore advances 60/R ticks per N+1 frames, which is 60/(N+1) ticks a second
+at every R: the same 1/(N+1) speed as at 60 fps. So the divider is correct,
+provided it means "slow down by N+1" (the arithmetic is read; the meaning is
+inferred). No code in the exe writes +0x366 or +0x367 except the divider's own
+counter (scan), so they come from object initialization or data. 0x258B90 reads
+both (0x258BFA, 0x258C05).
+
+**GAP: integer countdown by trunc(dt) in 0x3A7050.** 0x24BC16 and 0x24BE28 call
+0x3A7050 with dt in xmm0. At 0x3A7089 and again at 0x3A7139 it runs
+`cvttss2si eax, xmm6` and `sub word [rcx+0x35A], ax` (read). At 60 fps dt is 1.0,
+so the counter drops by 1 per call. At R > 60, dt = 60/R < 1 and `cvttss2si`
+gives 0, so the counter never decrements. The two blocks are guarded by bits
+0x1000 and 0x2000 of w[mgr+0x368]. When the counter reaches 0 they run the
+per-slot finish calls 0x3334B0 / 0x333740 and clear the bit. With the counter
+frozen those fades never finish and the flag stays set, which is worse than a
+speed error. It is the same family as the `2 / [0x1DFE0B4]` truncation fixed by
+the `fps_div` hooks. It runs on every call of 0x24B9B0, which is reached at both
+rates (4,200 per 600 bodies). I did not see bits 0x1000 or 0x2000 set in
+practice, so whether normal play sets them is unknown.
+Fix: hook 0x3A7089 and 0x3A7139 and set eax = `FrameAdvance60() ? 1 : 0` when
+the rate is above 60. That equals the unscaled 1 at 60 fps, where
+FrameAdvance60() is true on every body. Alternative: keep a float remainder and
+subtract the integer part.
+
+**Other state in 0x24B9B0 and its callees outside the 0x1EDDA0 tests:**
+- 0x24BCF5 `w[rbx+0x364] -= 2`: fixed by the lead (`par_delay_24b9b0`).
+- 0x24BDEA nibble decrement: one-shot per state entry (see the table above).
+- 0x3A71F2 `[mgr+0x84] += dt`: float accumulate with dt (read): OK.
+- 0x3A8390 (called from 0x3A71D3 with dt): `add [counter], 2 / [0x1DFE0B4]` at
+  0x3A83AE..0x3A83BB. That `div [0x1DFE0B4]` should already be covered by the
+  `fps_div` hook list (not re-checked here). Its `sub word [rdx+6], 1` at
+  0x3A8483 runs only when an object is retired (after 0x43EF40 returns 0), once
+  per retirement.
+- 0x43EF40 (per object, dt in xmm1): float accumulate `[rdi+0x2C] += dt`
+  (0x43EFF1), integer frame = trunc of that sum: OK. It has the same
+  pending-word early return as 0x33277F (word [rdi+0x1B0]) and two more 0x1EDDA0
+  calls (0x43EF7A, 0x43F1A8); the second was not read.
+- 0x332750 (called at 0x3A7213): float accumulate `[rdi+0x8C] += dt`: OK.
+- **Unknown dt at 0x24BE16 (UNSURE).** On the path through 0x24BE11 the code
+  computes `xmm6 = xmm7 + xmm7` and calls 0x3A7EE0 and 0x3A7050 without setting
+  xmm7 itself. xmm7 holds either the value set at 0x24BBF2 or 0x24BBFC earlier in
+  the same call, or the entry-time load `movss xmm7,[rsp+0x88]` (0x24BA2D), which
+  is the caller's second home slot (the callers pass only ecx and edx, so it is
+  not an argument). If it is the stale entry value, dt there is arbitrary. A
+  one-line log of xmm7 at 0x24BE16 would settle it. 0x24BD0D calls 0x3A7EE0 with
+  xmm0 = 0 (read), which is harmless.
+
+### The 0x3E2xxx ramp setters
+
+Not reached in the runtime script (0 counts), so the earlier UNSURE verdicts
+stand. I did not find their consumers; see "UNSURE sites" above.
+
+### Verdicts
+
+- 0x40AF1D / 0x40ACF0: GAP. Hook 0x40ADD2 and 0x40AE5F with `xmm0 *= 60/R`; sibling 0x40AA20 at 0x40AA3A. Unread: the writer of entry [rbx+0x20].
+- 0x253D8F / 0x253C70: OK (edge-triggered, no per-call counter).
+- 0x37726E / 0x377230: OK (no per-call counter found; 0x465690 only scanned).
+- 0x24B9B0 divider (0x24BBC0..0x24BBDD): OK, confirmed.
+- 0x24B9B0 via 0x3A7050 (0x3A7089, 0x3A7139): GAP, `cvttss2si` of dt truncates to 0 above 60 fps.
+- 0x24BE16 (dt source): UNSURE.
+- 0x3E286C, 0x3E2948, 0x3E2F9C, 0x3E3061, 0x3E32E6: UNSURE (not reached in the script).
+- GAP count: 2 (0x40ACF0 phases; 0x3A7050 counter), with 4 hook VAs plus the 0x40AA20 sibling.
+
+## Lead review of the per-body follow-up (2026-11-28)
+
+- 0x40ACF0 phases (0x40ADD2, 0x40AE5F): not a gap. Both adds multiply by [0x1DFE0BC] first (`movss xmm0, [0x1DFE0BC]` at 0x40ADCA and 0x40AE57), and the recomp sets that to 30/R, so the phase advances the same per second at any R. The follow-up misread the step as a fixed 1.0.
+- 0x3A7050 fade word (0x3A7089, 0x3A7139): gap, fixed. dt from 0x24BC16 is 2 x [0x1DFE0BC] = 60/R, so `cvttss2si` gave 0 above 60 fps and `sub [mgr+0x35A], ax` never moved; the fades under bits 0x1000/0x2000 of +0x368 could not end. Hooks at 0x3A708D and 0x3A713D (`par_fade_3a7050`) keep the fraction in one accumulator per site and pass whole steps. `ffxii_recomp-par4.exe`: no fatal at 60 and 120 fps, rates held. A Luau probe on 0x3A7050 saw neither bit set in `fight7-x.txt` (`win-pf120.log`, `win-pf60.log`), so the fix has not run in game yet.
+- 0x24BE16 (UNSURE) and 0x3A7EE0 -> 0x4FF0D0 are open; a survey of float-to-int conversions of the time scale is in `analysis/dt-truncation-sites.md`.

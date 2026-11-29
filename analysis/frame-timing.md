@@ -334,7 +334,7 @@ Uses of 0x1DFE0B4:
 | Other | 25 | add, sub, compare, register copies; read by hand |
 
 The two floats are only multiplied, divided and added. They can hold any
-value, so they need no per-site work.
+value, so they need no per-site work, except where a product is truncated to an integer (0x3A7050, 2026-11-28; `analysis/dt-truncation-sites.md`).
 
 **What this means for any frame rate.** If the game updates once per
 presented frame at a chosen rate R, 0x1DFE0B4 should be R/30.
@@ -546,6 +546,7 @@ Fixed (manifest `hook <VA> par_*`, `ParityHook` in `src/frame_rate.cpp`; all ina
 | 0x3749A2, 0x393D0D | 0x374950 slot counter [slot+0x6C] against [slot+0x24] | +1 per frame (2 per frame at 30 fps: the counter is in 1/60 s) | +1 per update; now once per 60 fps frame. 0x2EFA70 sets [slot+0x24] = 2 x edx (0x2EFAF3). Its callers pass constants (8, 0x18, 0x1E), except 0x3939B0, which passes 10 x B4; 0x393D0D sets that back to 20 |
 | 0x3399C4 | 0x3399B0 byte timer [r15+0xB4] (B4 x 150) | 300 wraps to 44: 0.73 s | was 2.2 s at 90, 1.4 s at 144, 0.35 s at 165; now 44 R/60, which keeps the 60 fps wrap on purpose |
 | 0x24BCF5 | 0x24B9B0 start delay w[rbx+0x364] (state 1, objects in lists 0x1F710F0[1..7]) | -2 per frame body | R/60 as fast (0x24B9B0 runs 7 times per body at any rate); now -2 only when FrameAdvance60() |
+| 0x3A708D, 0x3A713D | 0x3A7050 fade word [[0x2F97348]+0x35A] -= cvttss2si(dt) | dt 1.0: -1 per call | dt below 1 truncated to 0: the fade never ended; now a fraction accumulator per site (not yet seen running in game) |
 
 Flag-1 frames (`f_00250540`, `f_002507C0`): on 0x250540 frames with [0x1F82E18]+0x118 == 0, and on 0x2507C0 frames during a map jump in mode 1, the flag stays 1. Every 1EDDA0/1EDE80/1EDEC0 system then takes a whole 30 Hz step per update, which made them run R/60 times as fast as at 60. On those frames the driver now runs only on tick updates (60 a second). The 0x250582 tick add was already gated. `FFXII_NO_FLAG1_SKIP=1` turns this off. Code in the frame handlers outside the drivers still runs every body.
 
