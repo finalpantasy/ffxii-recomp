@@ -843,6 +843,32 @@ bool ParityHook(recomp::Ctx& c, uint64_t va) {
           uint8_t(std::min<long>(255, std::lround(uint8_t(300) * (Rate() / 60.0))));
       return true;
     }
+    // 0x4256E0 keeps two signed byte counters per object, +0x456 and +0x457:
+    // `inc` per call, capped at 90 x B4 (cmovb), +0x456 reset to 30 x B4,
+    // and compared against 3 x B4 (+0x456, 0x425C0D) and 30 x B4 (+0x457,
+    // 0x425C50 and 0x424154 in 0x424080). At 60 fps the cap, 180, does not
+    // fit the byte: the counters wrap every 256 updates (4.3 s) and read
+    // negative on the way, which the unsigned compares treat as large. At
+    // R fps the B4 products scale, but the byte still wraps every 256
+    // updates, R/60 times as often. Count in 1/60 s and use the 60 fps
+    // constants, so the bytes take the same values as at 60 fps.
+    case 0x425BDC:  // +0x456: eax = old value, ecx = cap, `inc eax` next
+    case 0x425C33:  // +0x457: same
+      if (!FrameAdvance60()) c.rax = (c.rax & ~0xFFFFFFFFull) | uint32_t(uint32_t(c.rax) - 1);
+      c.rcx = (c.rcx & ~0xFFFFFFFFull) | 180u;
+      return true;
+    case 0x425BFD:  // after the reset store (edx == 0): 30 x B4 at 60 fps is 60
+      if (uint32_t(c.rdx) == 0) B[c.rdi + 0x456] = 60;
+      return true;
+    case 0x425C0D:  // cmp eax, ecx: 3 x B4
+      c.rcx = (c.rcx & ~0xFFFFFFFFull) | 6u;
+      return true;
+    case 0x425C50:  // cmp eax, ecx: 30 x B4
+      c.rcx = (c.rcx & ~0xFFFFFFFFull) | 60u;
+      return true;
+    case 0x424154:  // cmp ecx, eax: 30 x B4
+      c.rax = (c.rax & ~0xFFFFFFFFull) | 60u;
+      return true;
     case 0x3A708D:
     case 0x3A713D: {
       // 0x3A7050(dt) (from 0x24B9B0 at 0x24BC16, dt = 2 x [0x1DFE0BC] = 60/R)
