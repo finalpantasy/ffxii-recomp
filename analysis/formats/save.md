@@ -71,6 +71,14 @@ the load copy) loads the party into that map: save 009 (map 0x36C) came up
 in the refinery with map 0x17C, entrance 7 (`win-warp1.log`). Entrance 0
 works for the first map of a region. `examples/luau-warp` is that mod.
 
+Finding a late area's map id is still open. `planmapname.bin` (1,312 offsets
+at 0x70) is indexed by place-name id, not map id: the refinery save's map
+0x17C is "Platform 1 - Refinery" at name 0x14C (offset 0x30), but Nalbina's
+0x276 is "Jajim Bazaar" at 0x247 (offset 0x2F), so there is no fixed offset.
+`map_ref.bin` matched neither sorted nor archive-order plan_map names. The
+map ids the owner's saves hold (header 0x4C equals record 0x1244 in all 50)
+reach story 1,660 only.
+
 ## Character table
 
 40 records of 0x1C8 bytes at save offset 0x2200 (VA 0x2166480), and a copy at
