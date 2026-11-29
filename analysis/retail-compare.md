@@ -264,8 +264,10 @@ clock at boot, C1 stays statistical. If battle damage draws from a separate
 stream seeded at battle start, exact live comparison becomes possible and C1
 should be redone that way.
 
-C3 result (static, 2026-11-29). The battle and effects RNG 0x3D8E50 (220
-direct call sites) is a shift register whose state is the float at 0x1EF93E8,
+C3 result (static, 2026-11-29). The effects RNG 0x3D8E50 (220
+direct call sites, all in effects code 0x3D8190-0x54E040 per the C2 sweep, so
+not the battle damage RNG, which is still to be found; LCG candidates with
+0x41C64E6D sit in 0x317ED0-0x328370) is a shift register whose state is the float at 0x1EF93E8,
 used while the flag 0x22D9138 is set. The init 0x259180 (called once from
 0x22A0B0, which the startup code 0x17D4C0 calls) sets the state, and a twin at
 0x22D92E0, to the constant 0x458DC800 (4537.0f), and sets the flag to 1. So the
