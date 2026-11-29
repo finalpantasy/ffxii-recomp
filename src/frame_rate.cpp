@@ -745,6 +745,7 @@ uint16_t ScaleLen(uint32_t len, double mult) {
 }
 thread_local uint64_t t_movie_obj = 0;  // 0x67ABF0: object whose +0x530 changed
 thread_local uint8_t t_movie_byte = 0;
+thread_local bool t_ramp_fallback = false;  // 0x3E2810/0x3E28F0 took the short-duration fallback
 
 bool ParityHook(recomp::Ctx& c, uint64_t va) {
   uint8_t* B = recomp::g_guest_base;
@@ -917,6 +918,26 @@ bool ParityHook(recomp::Ctx& c, uint64_t va) {
       // the ramp covers 60/R of its 60 fps travel and stops early (halfway at
       // 120). Count down by 60/R instead: the same travel in the same time.
       SetXmmF(c, 3, float(XmmF(c, 3) + 1.0 - 60.0 / Rate()));
+      return true;
+    case 0x51893F:
+      // The flip call's step factor K = 2.0 ([0x1CEBC08]). At 60 fps the
+      // ramp adds 1.0 x delta on the first call and 0.5 x delta on each of
+      // the other d-1, so it ends at (d + 1)/2 x delta. At R fps the step is
+      // 30/R x delta over d x R/60 calls; K = 1 + R/60 gives the same total
+      // and matches 60 fps at every 1/60 s point (integer d).
+      if (Path60()) SetXmmF(c, 2, float(1.0 + Rate() / 60.0));
+      return true;
+    case 0x3E2868: case 0x3E2944:
+      // Setters 0x3E2810/0x3E28F0: a duration below 1.0 falls back to
+      // [0x1DFE0B8], 2.0 at 60 fps but round(R/30) here, which the 60/R
+      // countdown above would stretch R/60 times. Use the 60 fps value.
+      // The jbe before the fallback (0x3E285E/0x3E293A) records whether it
+      // is taken: 1.0 > d (xmm7 > xmm6; false for NaN, as in comiss + jbe).
+      if (t_ramp_fallback && Path60()) SetXmmF(c, 6, 2.0f);
+      t_ramp_fallback = false;
+      return true;
+    case 0x3E285E: case 0x3E293A:
+      t_ramp_fallback = XmmF(c, 7) > XmmF(c, 6);
       return true;
     case 0x410BDA: case 0x4146BB: {
       // Pose oscillators in 0x40FF30 (phase [rbx-0xC] += step [rbx-0x4]) and
