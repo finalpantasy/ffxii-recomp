@@ -52,6 +52,20 @@ playthrough; offsets past the header differ there).
 
 0x584230 copies 0x1244-0x1254 to and from a backup at +0x80.
 
+**Story values in the scripts.** In EBP bytecode `48 00 00` loads the story
+variable, `4f <u16>` pushes a constant (`48 00 00 4f f6 04 0d` compares it
+with 1,270 in `ene_a01`), and `4f <u16> 49 00 00` stores it.
+`analysis/maps/story-writes.tsv` lists every stored value from 100 to 9,000
+with the scripts that store it (from the 1,115 English `.ebp` files). The main
+chain runs to about 7,250 (`evt_t0090`, after the `bhm_*` maps at 6,250-7,150);
+the values above that, and many in between, come only from `msg_z0001`. The
+Steam saves end at 1,660 (saves 011-030) and 1,270 (000-010). Map scripts
+also hold u32 tables of story ranges (for example 1,205, 1,240, 1,246 in
+`ene_a04`-`ene_a07`). A later-chapter checkpoint is then a save with the
+story value from this list and the warp to a map of that script's region;
+other script variables (party, items, side flags) stay as the base save had
+them, so event checks that read them may differ from a real playthrough.
+
 **Warp at load.** Writing the map id and entrance at 0x233C10 (right after
 the load copy) loads the party into that map: save 009 (map 0x36C) came up
 in the refinery with map 0x17C, entrance 7 (`win-warp1.log`). Entrance 0
