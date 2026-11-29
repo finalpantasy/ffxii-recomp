@@ -364,6 +364,8 @@ hook 003399C4 par_byte44_3399b0
 hook 0024BCF5 par_delay_24b9b0
 hook 003A708D par_fade_3a7050
 hook 003A713D par_fade_3a7050
+hook 0032E049 par_flag1_32e040
+hook 0032E052 par_flag1_32e040
 hook 00425BDC par_bytectr_4256e0
 hook 00425C33 par_bytectr_4256e0
 hook 00425BFD par_bytectr_4256e0

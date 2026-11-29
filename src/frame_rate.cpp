@@ -691,6 +691,16 @@ bool FrameAdvance60() {
   const uint64_t u = g_frame_no, R = uint64_t(Rate());
   return u == 0 || (u * 60) / R != ((u - 1) * 60) / R;
 }
+// Depth of the drivers 0x250540/0x2507C0 on the game thread. On flag-1
+// frames (step flag 0x1DFE0C0 set) the drivers run only on tick updates, so
+// helper sites inside them already run 60 times a second; the same sites
+// reached from the frame handlers outside a driver (the loading handler
+// 0x22B8C0 runs them on every body) need their own gate.
+int g_driver_depth = 0;
+bool Flag1Outside() {
+  return ::ffxii::guest::kStep30HzFlag.Get() != 0 && g_driver_depth == 0 &&
+         !FrameAdvance60();
+}
 float XmmF(const recomp::Ctx& c, int r) {
   float f;
   std::memcpy(&f, c.xmm[r].b, 4);
@@ -752,7 +762,17 @@ bool ParityHook(recomp::Ctx& c, uint64_t va) {
       // end when it passes [slot+0x24]; 0x2EFA70 sets that to 2 x edx, and
       // its callers pass constants (8, 0x18, 0x1E) except 0x3939B0 (10 x B4,
       // see 0x393D0D). Add once per 60 fps frame.
-      if (Path60() && !FrameAdvance60()) c.rax &= ~0xFFFFFFFFull;
+      // On flag-1 frames eax is 2 (a 30 Hz step); outside the drivers
+      // (0x22B952 in the loading handler, every body) add it 60 times a
+      // second, as at 60 fps (win-flag1-120.log: 600 calls per 600 bodies).
+      if ((Path60() || Flag1Outside()) && !FrameAdvance60()) c.rax &= ~0xFFFFFFFFull;
+      return true;
+    case 0x32E049: case 0x32E052:
+      // 0x32E040 calls 0x32E070(0) when 0x1EDE80 (0x32E049) or the map-jump
+      // test 0x17D930 (0x32E052) returns nonzero. On flag-1 frames outside
+      // the drivers that was every body (600 of 600 in the loading handler);
+      // keep it to 60 a second. Field frames (flag 0) take the 0x22A655 gate.
+      if (Flag1Outside()) c.rax &= ~0xFFFFFFFFull;
       return true;
     case 0x393D0D:
       // 0x3939B0 passes edx = 10 x B4 (ebx, already scaled by fps_scale_ebx
@@ -1282,7 +1302,9 @@ void f_00250540(::recomp::Ctx& c) {
   // takes a register, not 0x184950).
   const bool hold = HighRate() && !TickFrame();
   const uint32_t ticks = Ticks();
+  ++g_driver_depth;
   f_00250540_lifted(c);
+  --g_driver_depth;
   if (hold) SetTicks(ticks);
   CountUpdate(ticks);
 }
@@ -1314,7 +1336,9 @@ void f_002507C0(::recomp::Ctx& c) {
   const uint32_t arg = uint32_t(c.rcx);
   const bool hold = HighRate() && !TickFrame();
   const uint32_t ticks = Ticks();
+  ++g_driver_depth;
   f_002507C0_lifted(c);
+  --g_driver_depth;
   if (hold) SetTicks(ticks);
   CountUpdate(ticks);
   MaybeTickLog(arg);

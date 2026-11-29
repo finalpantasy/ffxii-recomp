@@ -338,3 +338,17 @@ stand. I did not find their consumers; see "UNSURE sites" above.
 - 0x40ACF0 phases (0x40ADD2, 0x40AE5F): not a gap. Both adds multiply by [0x1DFE0BC] first (`movss xmm0, [0x1DFE0BC]` at 0x40ADCA and 0x40AE57), and the recomp sets that to 30/R, so the phase advances the same per second at any R. The follow-up misread the step as a fixed 1.0.
 - 0x3A7050 fade word (0x3A7089, 0x3A7139): gap, fixed. dt from 0x24BC16 is 2 x [0x1DFE0BC] = 60/R, so `cvttss2si` gave 0 above 60 fps and `sub [mgr+0x35A], ax` never moved; the fades under bits 0x1000/0x2000 of +0x368 could not end. Hooks at 0x3A708D and 0x3A713D (`par_fade_3a7050`) keep the fraction in one accumulator per site and pass whole steps. `ffxii_recomp-par4.exe`: no fatal at 60 and 120 fps, rates held. A Luau probe on 0x3A7050 saw neither bit set in `fight7-x.txt` (`win-pf120.log`, `win-pf60.log`), so the fix has not run in game yet.
 - 0x24BE16 (UNSURE) and 0x3A7EE0 -> 0x4FF0D0 are open; a survey of float-to-int conversions of the time scale is in `analysis/dt-truncation-sites.md`.
+
+## Flag-1 census (2026-11-28)
+
+A Luau mod (`A:/AI/ffxii-win/lab/countmods4/flag1`) counted calls of 0x1EDDA0, 0x1EDE70, 0x1EDE80 and 0x1EDEC0 made while the step flag 0x1DFE0C0 was set and neither driver (0x250540, 0x2507C0) was running, by return address, per 600 frame bodies at 120 fps (`win-flag1-120.log`, `fight7-x.txt`). Flag-1 bodies occur only in the boot handler 0x22B6E0 (166 bodies) and the loading handler 0x22B8C0 (all its bodies); field bodies in 0x22A770 had the flag clear.
+
+| site | function | per 600 bodies in loading | verdict |
+|---|---|---|---|
+| 0x1868AE, 0x1868B7, 0x186852, 0x18685B | 0x1868A0, 0x186840 | 1,665 each | none: the helper result is discarded, both return a table pointer either way |
+| 0x32E049 | 0x32E040 (calls 0x32E070 on nonzero, or when map-jump test 0x17D930 is set) | 600 | gap: fixed (`par_flag1_32e040` at 0x32E049 and 0x32E052) |
+| 0x37498F | 0x374950 slot counter, from 0x22B952 | 600 | gap: the 0x3749A2 hook skipped flag-1 frames (`Path60()`); now also gated by `Flag1Outside()` |
+| 0x2F4050 | 0x2F4020 blink | 23 | open, low count |
+| 0x24674F, 0x2521E8, 0x2BE4B3, 0x248049, 0x32AE79, 0x184977 | 0x2465F0, 0x252030, 0x2BE490, the task runner 0x248030, 0x32AE70, 0x184960 | 1-166, boot handler mostly | open: the boot handler 0x22B6E0 runs for about 1.4 s and calls the mode-0 tick driver 0x250730, which has no flag-1 skip |
+
+Skipping whole handlers on in-between bodies does not work: 0x22B8C0 calls the main driver 0x250540 (0x22BA45) and 0x22B6E0 calls 0x250730, and both drivers predict tick updates from their own update count, so with the handler skipped every other body the driver lost its ticks and loading never finished (`win-flag1h-120.log`: 300 s in 0x22B8C0).
