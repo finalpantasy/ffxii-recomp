@@ -133,7 +133,11 @@ default by 60/R. The 0x2EBF63 store (|delta| / [rec+0x6C]) did not run in this
 scene. The other 13 callers of 0x2EC380 pass constants (0x263328, 0x263361),
 zero, or event-script arguments popped by 0x267DB0 (0x351800, 0x351D35,
 0x357B3A; 0x343FC5 an integer), which are in 30 Hz ticks, so one division is
-right there. The direct call 0x3E39C7 was never reached; 0x3E2FD0 and 0x3E3200 are
+right there. All 8 `divss x, [0x1DFE0BC]` sites in the exe were read for the
+same double scaling: 0x2EC3A4 is this one; 0x26C33B, 0x2E85F6, 0x2E8B96,
+0x2ED336, 0x3E9505 and 0x3E96C7 convert integer or argument times in 30 Hz
+ticks; 0x359016 divides a per-frame position change (0x3A1920 distance) by the
+time scale, which gives a rate-independent per-tick speed. The direct call 0x3E39C7 was never reached; 0x3E2FD0 and 0x3E3200 are
 still unreached.
 
 **0x253D8F.** In 0x253C70, the only references to the latch dword at 0x209E5B4
