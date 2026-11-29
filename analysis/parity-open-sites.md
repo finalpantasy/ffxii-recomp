@@ -130,7 +130,10 @@ R^2: 15 frames at 60 fps, 63 at 120 (0.25 s against 0.53 s). Fix:
 default turn step pi/20 at rec+0x6C (0x26615B) without the time scale, while
 its setter 0x26AAD0 multiplies by [0x1DFE0BC]; `par_turn_266166` scales the
 default by 60/R. The 0x2EBF63 store (|delta| / [rec+0x6C]) did not run in this
-scene. The direct call 0x3E39C7 was never reached; 0x3E2FD0 and 0x3E3200 are
+scene. The other 13 callers of 0x2EC380 pass constants (0x263328, 0x263361),
+zero, or event-script arguments popped by 0x267DB0 (0x351800, 0x351D35,
+0x357B3A; 0x343FC5 an integer), which are in 30 Hz ticks, so one division is
+right there. The direct call 0x3E39C7 was never reached; 0x3E2FD0 and 0x3E3200 are
 still unreached.
 
 **0x253D8F.** In 0x253C70, the only references to the latch dword at 0x209E5B4
