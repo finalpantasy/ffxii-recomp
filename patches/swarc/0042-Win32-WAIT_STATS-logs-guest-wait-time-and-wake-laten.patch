@@ -1,0 +1,166 @@
+From 9491d86e3f3bfc764dc001351e556b28893a2c86 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 09:16:35 -0500
+Subject: [PATCH] Win32: WAIT_STATS logs guest wait time and wake latency per
+ call site
+
+---
+ platforms/win32/src/win32/kernel32_sync.cpp | 90 +++++++++++++++++++--
+ 1 file changed, 85 insertions(+), 5 deletions(-)
+
+diff --git a/platforms/win32/src/win32/kernel32_sync.cpp b/platforms/win32/src/win32/kernel32_sync.cpp
+index ce58be9..2d2e640 100644
+--- a/platforms/win32/src/win32/kernel32_sync.cpp
++++ b/platforms/win32/src/win32/kernel32_sync.cpp
+@@ -18,15 +18,18 @@
+ #include <sys/stat.h>
+ #include <unistd.h>
+ 
++#include <algorithm>
+ #include <atomic>
+ #include <chrono>
+ #include <condition_variable>
++#include <cstdio>
+ #include <map>
+ #include <mutex>
+ #include <set>
+ #include <typeinfo>
+ #include <vector>
+ 
++#include "runtime/env.h"
+ #include "runtime/log.h"
+ #include "win32/hle.h"
+ #include "win32/kernel32_state.h"
+@@ -146,6 +149,62 @@ std::vector<std::weak_ptr<MutexObject>> g_mutexes;
+ constexpr uint32_t kWaitObject0 = 0, kWaitAbandoned0 = 0x80, kWaitTimeout = 0x102,
+                    kWaitFailed = 0xFFFFFFFF, kInfinite = 0xFFFFFFFF;
+ 
++// <ID>_WAIT_STATS=1: per guest call site (thread, return address) of
++// WaitForSingleObject/WaitForMultipleObjects, count waits, the time spent
++// blocked and the wake latency (last signal to waiter running again); every
++// 30 s log the 20 sites with the most blocked time since the last report.
++std::atomic<int64_t> g_last_signal_ns{0};
++int64_t NowNs() {
++  return std::chrono::duration_cast<std::chrono::nanoseconds>(
++             std::chrono::steady_clock::now().time_since_epoch()).count();
++}
++struct WaitSite {
++  uint64_t waits = 0, blocked = 0, blocked_ns = 0, wakes = 0, wake_ns = 0, wake_max = 0;
++};
++bool WaitStatsOn() {
++  static const bool on = Env("WAIT_STATS") != nullptr;
++  return on;
++}
++void WaitStats(uint32_t tid, uint64_t ret, bool blocked, int64_t blocked_ns,
++               int64_t wake_ns) {
++  static std::mutex mu;
++  static std::map<std::pair<uint32_t, uint64_t>, WaitSite> sites, last;
++  static int64_t next = 0;
++  std::lock_guard<std::mutex> l(mu);
++  WaitSite& w = sites[{tid, ret}];
++  w.waits++;
++  if (blocked) {
++    w.blocked++;
++    w.blocked_ns += uint64_t(blocked_ns);
++    if (wake_ns >= 0) {
++      w.wakes++;
++      w.wake_ns += uint64_t(wake_ns);
++      if (uint64_t(wake_ns) > w.wake_max) w.wake_max = uint64_t(wake_ns);
++    }
++  }
++  const int64_t now = NowNs();
++  if (next == 0) next = now + 30000000000LL;
++  if (now < next) return;
++  next = now + 30000000000LL;
++  std::vector<std::pair<uint64_t, std::pair<uint32_t, uint64_t>>> rows;
++  for (auto& [k, v] : sites) rows.push_back({v.blocked_ns - last[k].blocked_ns, k});
++  std::sort(rows.rbegin(), rows.rend());
++  std::fprintf(stderr, "[waits] per site over the last 30 s (tid ret: waits/s, blocked/s, "
++                       "blocked ms/s, mean and max wake latency us):\n");
++  for (size_t i = 0; i < rows.size() && i < 20; i++) {
++    const auto& k = rows[i].second;
++    const WaitSite& v = sites[k];
++    const WaitSite& o = last[k];
++    const uint64_t wakes = v.wakes - o.wakes;
++    std::fprintf(stderr, "[waits]   %5u %08llX: %8.1f %8.1f %7.1f  %7.1f %8.1f\n", k.first,
++                 (unsigned long long)k.second, (v.waits - o.waits) / 30.0,
++                 (v.blocked - o.blocked) / 30.0, (v.blocked_ns - o.blocked_ns) / 30e6,
++                 wakes ? (v.wake_ns - o.wake_ns) / 1e3 / wakes : 0.0, v.wake_max / 1e3);
++  }
++  for (auto& [k, v] : sites) v.wake_max = 0;
++  last = sites;
++}
++
+ std::shared_ptr<Waitable> AsWaitable(uint32_t h) {
+   return std::dynamic_pointer_cast<Waitable>(GetHandle(h));
+ }
+@@ -153,8 +212,9 @@ std::shared_ptr<Waitable> AsWaitable(uint32_t h) {
+ // Waits for one (wait_all=false) or all of `objs`. Returns WAIT_OBJECT_0+i,
+ // WAIT_ABANDONED_0+i when the object taken is an abandoned mutex (wait-all:
+ // WAIT_ABANDONED_0 when any is, as NT reports it), or WAIT_TIMEOUT.
+-uint32_t WaitObjects(const std::vector<std::shared_ptr<Waitable>>& objs,
+-                     bool wait_all, uint32_t timeout_ms) {
++uint32_t WaitObjectsImpl(const std::vector<std::shared_ptr<Waitable>>& objs,
++                         bool wait_all, uint32_t timeout_ms, int64_t* blocked_at,
++                         int64_t* woke_at) {
+   uint32_t tid = CurrentThread()->tid;
+   auto deadline = std::chrono::steady_clock::now() +
+                   std::chrono::milliseconds(timeout_ms);
+@@ -183,15 +243,35 @@ uint32_t WaitObjects(const std::vector<std::shared_ptr<Waitable>>& objs,
+           return (objs[i]->Acquire(tid) ? kWaitAbandoned0 : kWaitObject0) + uint32_t(i);
+     }
+     if (timeout_ms == 0) return kWaitTimeout;
++    if (blocked_at && !*blocked_at) *blocked_at = NowNs();
+     if (timeout_ms == kInfinite) {
+       g_wait_cv.wait(l);
+     } else if (g_wait_cv.wait_until(l, deadline) == std::cv_status::timeout) {
+       return kWaitTimeout;  // deadline passed: no re-check
+     }
++    if (woke_at) *woke_at = NowNs();
+   }
+ }
+ 
+-void SignalChanged() { g_wait_cv.notify_all(); }
++uint32_t WaitObjects(const std::vector<std::shared_ptr<Waitable>>& objs,
++                     bool wait_all, uint32_t timeout_ms, uint64_t ret = 0) {
++  if (!WaitStatsOn()) return WaitObjectsImpl(objs, wait_all, timeout_ms, nullptr, nullptr);
++  int64_t blocked_at = 0, woke_at = 0;
++  const uint32_t r = WaitObjectsImpl(objs, wait_all, timeout_ms, &blocked_at, &woke_at);
++  if (blocked_at) {
++    const int64_t done = NowNs(), sig = g_last_signal_ns.load(std::memory_order_relaxed);
++    const bool woke = r != kWaitTimeout && woke_at && sig >= blocked_at;
++    WaitStats(CurrentThread()->tid, ret, true, done - blocked_at, woke ? woke_at - sig : -1);
++  } else {
++    WaitStats(CurrentThread()->tid, ret, false, 0, -1);
++  }
++  return r;
++}
++
++void SignalChanged() {
++  if (WaitStatsOn()) g_last_signal_ns.store(NowNs(), std::memory_order_relaxed);
++  g_wait_cv.notify_all();
++}
+ 
+ }  // namespace
+ 
+@@ -398,7 +478,7 @@ uint64_t WaitOne(const Ctx& c) {
+     SetLastError(kErrorInvalidHandle);
+     return kWaitFailed;
+   }
+-  return WaitObjects({w}, false, uint32_t(Arg(c, 1)));
++  return WaitObjects({w}, false, uint32_t(Arg(c, 1)), g_proc->x64 ? Rd64(c.rsp) : Rd32(c.esp));
+ }
+ HLE64("kernel32.dll", WaitForSingleObject, 2) { return WaitOne(c); }
+ HLE64("kernel32.dll", WaitForSingleObjectEx, 3) { return WaitOne(c); }
+@@ -417,7 +497,7 @@ uint64_t WaitMultiple(const Ctx& c) {
+     }
+     objs.push_back(w);
+   }
+-  return WaitObjects(objs, Arg(c, 2) != 0, Arg(c, 3));
++  return WaitObjects(objs, Arg(c, 2) != 0, Arg(c, 3), g_proc->x64 ? Rd64(c.rsp) : Rd32(c.esp));
+ }
+ HLE64("kernel32.dll", WaitForMultipleObjects, 4) { return WaitMultiple(c); }
+ // bAlertable (argument 4) is ignored: no APCs or I/O completions are ever
+-- 
+2.51.0.windows.1
+
