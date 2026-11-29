@@ -373,6 +373,7 @@ hook 002F40C6 par_blink_2f4020
 hook 00410BDA par_osc_40ff30
 hook 005189C4 par_ramp_5188c0
 hook 0051893F par_ramp_5188c0
+hook 00518957 par_ramp_5188c0
 hook 003E285E par_ramp_3e2810
 hook 003E2868 par_ramp_3e2810
 hook 003E293A par_ramp_3e2810

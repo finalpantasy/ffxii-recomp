@@ -925,7 +925,21 @@ bool ParityHook(recomp::Ctx& c, uint64_t va) {
       // the other d-1, so it ends at (d + 1)/2 x delta. At R fps the step is
       // 30/R x delta over d x R/60 calls; K = 1 + R/60 gives the same total
       // and matches 60 fps at every 1/60 s point (integer d).
-      if (Path60()) SetXmmF(c, 2, float(1.0 + Rate() / 60.0));
+      // 60 fps runs ceil(d) calls, so start the countdown (xmm0 = -d here,
+      // flipped next) at -ceil(d).
+      if (Path60()) {
+        SetXmmF(c, 2, float(1.0 + Rate() / 60.0));
+        SetXmmF(c, 0, -std::ceil(-XmmF(c, 0) - 1e-4f));
+      }
+      return true;
+    case 0x518957:
+      // Last call: when less than one step h = 60/R of the countdown is left
+      // (xmm3), scale the step factor xmm2 by what is left, so d x R/60 need
+      // not be whole (2 x 165/60 = 5.5 calls) and float leftovers add nothing.
+      if (Path60()) {
+        const float h = float(60.0 / Rate()), left = XmmF(c, 3);
+        if (left < h) SetXmmF(c, 2, XmmF(c, 2) * (left / h));
+      }
       return true;
     case 0x3E2868: case 0x3E2944:
       // Setters 0x3E2810/0x3E28F0: a duration below 1.0 falls back to
