@@ -876,6 +876,15 @@ bool ParityHook(recomp::Ctx& c, uint64_t va) {
       c.rcx = (c.rcx & ~0xFFFFull) | cx;
       return true;
     }
+    case 0x5189C4:
+      // 0x5188C0 steps the two-value ramps the setters 0x3E2810/0x3E28F0
+      // start ([obj+0x2C] = duration, negated on the 60 fps branch; the
+      // first call flips it and doubles that step). Each call adds
+      // [0x1DFE0BC] x delta and counts [obj+0x2C] down by 1.0, so at R fps
+      // the ramp covers 60/R of its 60 fps travel and stops early (halfway at
+      // 120). Count down by 60/R instead: the same travel in the same time.
+      SetXmmF(c, 3, float(XmmF(c, 3) + 1.0 - 60.0 / Rate()));
+      return true;
     case 0x410BDA: case 0x4146BB: {
       // Pose oscillators in 0x40FF30 (phase [rbx-0xC] += step [rbx-0x4]) and
       // 0x413C80 (phase [rbx-0x34] += freq [rbx-0x30] x mult [rbx]): one
