@@ -26,6 +26,37 @@ so save offset `o` is VA `0x2164280 + o`.
 - 0x2EF4A0 copies 0x6000 bytes from 0x2166480 to 0x21B290C, the second
   character table below (both copies are in the save).
 
+## Header and map record (2026-11-28)
+
+From the 51 Steam saves (plaintext images from `RECOMP_CRYPT_DUMP`, inflated
+with `tools/save_images.py`). Two save layouts exist: saves 000-010 and
+180-199 inflate to 353,936 bytes, saves 011-030 to 321,168 (an older
+playthrough; offsets past the header differ there).
+
+| Offset | Type | Meaning |
+|---|---|---|
+| 0x08, 0x0C | u32 | unknown counters; one is probably gil (s000: 4,274 and 74,823) |
+| 0x10 | u32 | play time in 1/60 s frames (s000: 3,566,000 = 16:30) |
+| 0x44 | u32 | party size shown in the list (1-4) |
+| 0x48 | u32 | level shown in the list (party leader) |
+| 0x4C | u32 | current map id (copy of 0x1244) |
+| 0x54 | u32 | slot number |
+| 0x58 | u32 | 0x20050223, format version |
+| 0x5C | u32 | 0x1538, size of the script-variable block at 0x200 |
+| 0x200 | 0x1538 | script variables (0x2EF2B0 returns VA 0x2164480; the script VM reads bytes at +0x1000.., words at +0x1164..) |
+| 0x200 | u16 | first script variable, probably the story progress: steps in round values (160, 180, 200 ... 1,270) along one playthrough |
+| 0x1240 | u32 | entrance id inside the map |
+| 0x1244 | u32 | map id (index into `ps2data/image/ff12/in/common/map_ref.bin`, 1,315 entries of 4 u16; the second u16 is the region) |
+| 0x124C | u32 | previous map id |
+| 0x125C | u32 | map id of the last save point (0x4E664 holds a third copy) |
+
+0x584230 copies 0x1244-0x1254 to and from a backup at +0x80.
+
+**Warp at load.** Writing the map id and entrance at 0x233C10 (right after
+the load copy) loads the party into that map: save 009 (map 0x36C) came up
+in the refinery with map 0x17C, entrance 7 (`win-warp1.log`). Entrance 0
+works for the first map of a region. `examples/luau-warp` is that mod.
+
 ## Character table
 
 40 records of 0x1C8 bytes at save offset 0x2200 (VA 0x2166480), and a copy at
