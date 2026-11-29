@@ -78,6 +78,11 @@ at 0x70) is indexed by place-name id, not map id: the refinery save's map
 `map_ref.bin` matched neither sorted nor archive-order plan_map names. The
 map ids the owner's saves hold (header 0x4C equals record 0x1244 in all 50)
 reach story 1,660 only.
+Also checked (2026-11-29): the region `.ard` files (`ene_a.ard`, `rsn_d.ard`)
+hold no map id as a u16. A Luau hook on VfsOpen 0x59EE90 that logs each
+plan_map path with record +0x1244 shows which files a map id loads (one run per
+id); the area loads go through the async loader queue 0x1DADC0, so the
+id-to-name step sits earlier and is not found yet.
 
 ## Character table
 
