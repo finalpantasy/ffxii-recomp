@@ -1464,10 +1464,23 @@ void f_0060EC80(::recomp::Ctx& c) {
 void f_00250730(::recomp::Ctx& c) {
   ++g_calls_250730;
   BeginUpdate(kMode0);
+  // The boot handler 0x22B6E0 runs with the 30 Hz step flag set and calls
+  // this driver on every body, so its task runner (0x248030 at 0x248049) and
+  // 0x2BE490 ran R times a second: boot took 169 bodies at 120 fps (1.41 s)
+  // against 140 at 60 (2.33 s) (`win-boot120.log`). On those frames run it
+  // only on tick updates, as 0x250540 does.
+  if (HighRate() && !g_tick_now && !Flag1SkipOff() &&
+      ::ffxii::guest::kStep30HzFlag.Get() != 0) {
+    ++g_flag1_skips;
+    c.rsp += 8;  // ret
+    return;
+  }
   // This driver adds 2 / [0x1DFE0B4] ticks a frame: 1 at 60 fps, but 0 in
   // integer division at k*60. Add the tick on tick updates instead.
   const uint32_t ticks = Ticks();
+  ++g_driver_depth;
   f_00250730_lifted(c);
+  --g_driver_depth;
   if (HighRate()) SetTicks(ticks + (TickFrame() ? 1 : 0));
   CountUpdate(ticks);
 }
