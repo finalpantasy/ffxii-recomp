@@ -279,6 +279,14 @@ The game's own MT19937 at 0x1F7F600 is seeded from `_time64` and `clock`
 does not touch damage. The MT at 0x863BF0 uses the default seed 5489 and has
 one caller.
 
+A second RNG is a three-step LCG (x*0x41C64E6D+0x3039, 31-bit result) with
+its state at 0x22C256C. Its only seeder 0x328D80 is called from 0x2342F0 with
+a counter at 0x208E6B0 that 0x2342F0 increments on every call. It is drawn by
+0x328370 (23 call sites, all in 0x234AF0-0x236xxx) and inline in 0x317ED0,
+0x3183D0-0x318820 and 0x319530. This seed is not taken from the clock either.
+Which RNG the damage formula uses is still open; a hook that counts calls to
+0x328370 and 0x3D8E50 during one battle would settle it.
+
 Consequence: the RNG position is the number of draws since boot, and draws run
 every frame (45-52 a second on save 009), so two runs drift apart as soon as
 their frame counts differ. C1 stays statistical. It can be made exact: at the
