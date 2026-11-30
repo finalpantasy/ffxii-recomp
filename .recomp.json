@@ -1,0 +1,15 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Final Fantasy XII: The Zodiac Age",
+  "wikidata": "Q104818590",
+  "system": "PC (Windows)",
+  "type": "recomp",
+  "original": { "revision": "1.0.4.0", "serial": "595520" },
+  "project": "FFXII Recomp",
+  "status": "in-progress",
+  "targets": ["Windows"],
+  "toolchain": "SwARc",
+  "approach": "Ahead-of-time translation of the Steam executable to C++, built with clang; no emulator or JIT",
+  "maintainers": [{ "name": "finalpantasy", "link": "https://github.com/finalpantasy" }],
+  "notes": "Developer preview, no packaged release. Title, new and loaded games, field play, battles and cutscenes run, at 60 FPS and higher, with a mod platform. Next: a Vulkan renderer, a one-file release build and a full playthrough check."
+}
