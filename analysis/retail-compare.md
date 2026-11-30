@@ -361,3 +361,46 @@ C2 needs no retail run and can start at any time.
    Recommend option 2.
 3. Proxy DLLs next to the retail exe (XInput for input, DXGI for capture), only
    if posted keys or `PrintWindow` fail: allowed? Recommend: decide after run 1.
+
+## First retail run (2026-11-29, owner approved everything)
+
+Set up:
+- Steam was shut down, `userdata/<account>/config/localconfig.vdf` got a
+  `LaunchOptions` line for app 595520 pointing at
+  `build/run/retail-wrap.cmd %command%` (forward slashes; backslashes in a vdf
+  value need doubling and Steam cuts the value at the first bad escape) and
+  `OverlayAppEnable 0`, then Steam was started again. Backup of the old file:
+  `A:/AI/ffxii-win/run/retail/localconfig.vdf.bak`. Save folder backup:
+  `A:/AI/ffxii-win/run/retail/save-backup/`.
+- `build/run/retail-wrap.cmd` calls the ghost launcher; `build/run/mute_app.ps1
+  <pid>` mutes every audio session of the game process (COM, no extra
+  modules); `tools/retail_probe.py` lists the ghost desktop's windows, posts
+  keys, captures and reads retail memory.
+- A retail `GameSetting.ini` (the recomp run's values without DeviceID and
+  LUID, `FrameLimit=60`) is now in the retail save folder.
+
+Results:
+- `steam.exe -applaunch 595520` starts retail through the wrapper. The game
+  window (`PhyreFrameworkClass`, 548x437, not the 800x600 asked for) is on
+  EmberGhost, the process ran at BelowNormal and the mute helper reported 52
+  session mutes. Nothing appeared on the visible desktop in the run; the
+  Steam "launching" notice was not checked. Killed by PID afterwards, no save
+  files changed (`FFXII_000` still dated 2024-03-30).
+- Retail loads at its preferred base 0x120000, so recomp guest VAs read
+  directly with `ReadProcessMemory` (`retail_probe.py read <va> <len>`). The
+  frame-limit flag at 0x1F82E38 read 1, so the 60 fps setting was applied.
+- `PrintWindow` (flags 0, 1, 2, 3) returns a white client area with the title
+  bar only, so it does not capture the D3D11 swap chain on the hidden desktop.
+  Windows.Graphics.Capture is untried; the DXGI proxy is now the likely route.
+- Posted `WM_KEYDOWN` Return, Space and Escape (with and without activation
+  messages) did not visibly change anything: the save block stayed empty and
+  the flags at 0x215F1C0 did not change. Either retail ignores input while its
+  window is inactive, or it was not on a screen that reacts. This is unresolved
+  because there is no screen to look at; a memory word that shows the title
+  menu state would settle it (not found yet).
+- 0x2E0FA0 is a function (flags are ORed from 0x215F1C0..0x215F200), not a
+  data address.
+
+Next, in order: find a title/menu state word (static: read the title menu
+code), retry keys against it; if keys fail, build the XInput proxy; if
+capture is needed, the DXGI proxy.

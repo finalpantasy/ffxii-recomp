@@ -609,12 +609,27 @@ Outcome Trial(uint64_t va, recomp::GuestFn fn, uint64_t seed, uint64_t k, bool v
     // --sabotage VA: flip a byte of the lifted side's input, to show that a
     // difference is caught.
     if (g_sabotage) L(g_sabotage)[0] ^= 1;
+    if (std::getenv("C2_DUMP")) std::fprintf(stderr, "native done, running lifted\n");
     LiftArg a{&c, fn};
     Arm(2000);
     int lfault = c2_call_guarded(&RunLifted, &a);
     Disarm();
     if (recomp::sse::g_lazy_flags) recomp::sse::EnsureHostMxcsr();
     char why[256] = "";
+    if (std::getenv("C2_DUMP")) {
+      for (int i = 0; i < 2; i++) {
+        uint32_t a, l, n;
+        std::memcpy(&a, in.xmm[i], 4);
+        std::memcpy(&l, c.xmm[i].b, 4);
+        std::memcpy(&n, out.xmm[i], 4);
+        std::printf("xmm%d in %08X lifted %08X native %08X\n", i, a, l, n);
+      }
+      uint32_t ln, nn;
+      std::memcpy(&ln, L(in.r[1] + 0x100), 4);
+      std::memcpy(&nn, N(in.r[1] + 0x100), 4);
+      std::printf("[rcx+0x100] lifted %08X native %08X; rax in %llX\n", ln, nn,
+                  (unsigned long long)in.r[0]);
+    }
     if (lfault) {
       std::snprintf(why, sizeof why, "lifted %s at %llX (addr %llX)",
                     g_fault_code == 0xC0DE7135 ? "timeout" : "fault",
