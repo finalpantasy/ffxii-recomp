@@ -401,6 +401,21 @@ Results:
 - 0x2E0FA0 is a function (flags are ORed from 0x215F1C0..0x215F200), not a
   data address.
 
+Title menu input word (2026-11-30, recomp runs `tcur`, `tcur2`, `tcur3`, script
+`build/run/input/titlecursor.txt`, guest `.data` snapshots at 40, 46, 52 and 60 s):
+- The title menu ignores the keyboard arrows: with `key Down`/`key Up` the
+  cursor stayed on Load Game in every dumped frame. The pad D-pad moves it
+  (Load, Trial Mode, Credits, then three ups to New Game, seen in the frames).
+- The dword at 0x1FD36B4 read 0, 1, 2, 5 with the D-pad (one count per
+  accepted move: 1 + 1 + 3) and stayed 0 in both keyboard runs. It is the
+  check for whether input reaches retail, which loads at the same VAs.
+- No `.data` word holds the cursor index itself (no 1, 2, 3, 0 match), so the
+  menu object is on the heap. The qword at 0x1FD36A0 (next to the counter)
+  looks like a heap pointer, possibly to that object; not checked.
+- Consequence for the retail key test: posting arrow keys could never have
+  moved this menu, so it shows nothing about whether retail reads posted
+  messages. Retail input needs the pad, which means the XInput proxy.
+
 Next, in order: find a title/menu state word (static: read the title menu
 code), retry keys against it; if keys fail, build the XInput proxy; if
 capture is needed, the DXGI proxy.
