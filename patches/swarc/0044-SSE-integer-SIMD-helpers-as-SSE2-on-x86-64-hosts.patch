@@ -1,0 +1,150 @@
+From 4d9d19af0aa7a59112b85bd5575ce470b3493d6c Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 16:11:09 -0500
+Subject: [PATCH] SSE: integer SIMD helpers as SSE2 on x86-64 hosts
+
+Shift, Unpck, MulLo (words), Pack (packuswb/packsswb/packssdw), AddSat
+and MulHi16 ran as per-lane loops, which stay scalar because generated
+code builds with -fno-slp-vectorize. A lifted SIMD pixel filter (FFXII
+0x125850) ran past the C2 test's 2,000 ms limit; it now finishes and
+matches. Integer SIMD does not involve MXCSR, so results are unchanged;
+oracles 0 failed in plain, soft and lazy modes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/x86/sse.h | 75 +++++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 75 insertions(+)
+
+diff --git a/src/x86/sse.h b/src/x86/sse.h
+index 450b886..fbbf9ac 100644
+--- a/src/x86/sse.h
++++ b/src/x86/sse.h
+@@ -26,6 +26,15 @@
+ #include "x86/ctx.h"
+ #include "x86/sse_quiet.h"
+ 
++#if defined(__x86_64__)
++#include <emmintrin.h>
++// Integer SIMD (no MXCSR involved) runs as SSE2 on x86-64 hosts: generated
++// code builds with -fno-slp-vectorize, so the per-lane loops stayed scalar.
++#define RECOMP_SSE2_INT 1
++#else
++#define RECOMP_SSE2_INT 0
++#endif
++
+ namespace recomp::sse {
+ 
+ inline constexpr uint32_t kMxcsrDefault = 0x1F80;  // all masked, RN
+@@ -237,8 +246,33 @@ inline void Abs(Xmm& d, const Xmm& s) {
+ // immediate, or the low quadword of the register/memory operand). Counts
+ // past the lane width clear the lane (logical) or fill it with its sign.
+ enum ShiftKind : uint8_t { kShl, kShr, kSar };
++#if RECOMP_SSE2_INT
++[[gnu::always_inline]] inline __m128i I128Ld(const Xmm& x) {
++  return _mm_loadu_si128(reinterpret_cast<const __m128i*>(x.b));
++}
++[[gnu::always_inline]] inline void I128St(Xmm& x, __m128i v) {
++  _mm_storeu_si128(reinterpret_cast<__m128i*>(x.b), v);
++}
++#endif
+ template <typename T>
+ inline void Shift(Xmm& d, uint64_t count, ShiftKind k) {
++#if RECOMP_SSE2_INT
++  if constexpr (sizeof(T) >= 2) {
++    const __m128i v = I128Ld(d), n = _mm_cvtsi64_si128(static_cast<long long>(count));
++    if (k == kShl) {
++      if constexpr (sizeof(T) == 2) return I128St(d, _mm_sll_epi16(v, n));
++      if constexpr (sizeof(T) == 4) return I128St(d, _mm_sll_epi32(v, n));
++      if constexpr (sizeof(T) == 8) return I128St(d, _mm_sll_epi64(v, n));
++    } else if (k == kShr) {
++      if constexpr (sizeof(T) == 2) return I128St(d, _mm_srl_epi16(v, n));
++      if constexpr (sizeof(T) == 4) return I128St(d, _mm_srl_epi32(v, n));
++      if constexpr (sizeof(T) == 8) return I128St(d, _mm_srl_epi64(v, n));
++    } else {
++      if constexpr (sizeof(T) == 2) return I128St(d, _mm_sra_epi16(v, n));
++      if constexpr (sizeof(T) == 4) return I128St(d, _mm_sra_epi32(v, n));
++    }
++  }
++#endif
+   using S = std::make_signed_t<T>;
+   constexpr uint64_t kBits = sizeof(T) * 8;
+   for (int i = 0; i < int(16 / sizeof(T)); i++) {
+@@ -256,6 +290,19 @@ inline void Shift(Xmm& d, uint64_t count, ShiftKind k) {
+ // interleaved, d's lane first.
+ template <typename T>
+ inline void Unpck(Xmm& d, const Xmm& s, bool high) {
++#if RECOMP_SSE2_INT
++  {
++    const __m128i a = I128Ld(d), b = I128Ld(s);
++    if constexpr (sizeof(T) == 1)
++      return I128St(d, high ? _mm_unpackhi_epi8(a, b) : _mm_unpacklo_epi8(a, b));
++    if constexpr (sizeof(T) == 2)
++      return I128St(d, high ? _mm_unpackhi_epi16(a, b) : _mm_unpacklo_epi16(a, b));
++    if constexpr (sizeof(T) == 4)
++      return I128St(d, high ? _mm_unpackhi_epi32(a, b) : _mm_unpacklo_epi32(a, b));
++    if constexpr (sizeof(T) == 8)
++      return I128St(d, high ? _mm_unpackhi_epi64(a, b) : _mm_unpacklo_epi64(a, b));
++  }
++#endif
+   constexpr int n = int(16 / sizeof(T));
+   Xmm r;
+   int b = high ? n / 2 : 0;
+@@ -287,6 +334,9 @@ inline void MulDq(Xmm& d, const Xmm& s) {
+ // PMULLW / PMULLD (SSE4.1): the low half of each lane's product.
+ template <typename T>
+ inline void MulLo(Xmm& d, const Xmm& s) {
++#if RECOMP_SSE2_INT
++  if constexpr (sizeof(T) == 2) return I128St(d, _mm_mullo_epi16(I128Ld(d), I128Ld(s)));
++#endif
+   for (int i = 0; i < int(16 / sizeof(T)); i++)
+     SetLane<T>(d, i, T(uint64_t(Lane<T>(d, i)) * Lane<T>(s, i)));
+ }
+@@ -294,6 +344,14 @@ inline void MulLo(Xmm& d, const Xmm& s) {
+ // narrowed with saturation (signed From to To).
+ template <typename From, typename To>
+ inline void Pack(Xmm& d, const Xmm& s) {
++#if RECOMP_SSE2_INT
++  if constexpr (std::is_same_v<From, int16_t> && std::is_same_v<To, uint8_t>)
++    return I128St(d, _mm_packus_epi16(I128Ld(d), I128Ld(s)));
++  if constexpr (std::is_same_v<From, int16_t> && std::is_same_v<To, int8_t>)
++    return I128St(d, _mm_packs_epi16(I128Ld(d), I128Ld(s)));
++  if constexpr (std::is_same_v<From, int32_t> && std::is_same_v<To, int16_t>)
++    return I128St(d, _mm_packs_epi32(I128Ld(d), I128Ld(s)));
++#endif
+   constexpr int n = int(16 / sizeof(From));
+   auto sat = [](From v) {
+     constexpr From lo = From(std::numeric_limits<To>::min()),
+@@ -341,6 +399,19 @@ inline void BlendV(Xmm& d, const Xmm& s, const Xmm& mask) {
+ // PADDSB/SW, PADDUSB/USW, PSUBSB/SW, PSUBUSB/USW: lanes of T, saturated.
+ template <typename T>
+ inline void AddSat(Xmm& d, const Xmm& s, bool sub) {
++#if RECOMP_SSE2_INT
++  {
++    const __m128i a = I128Ld(d), b = I128Ld(s);
++    if constexpr (std::is_same_v<T, int8_t>)
++      return I128St(d, sub ? _mm_subs_epi8(a, b) : _mm_adds_epi8(a, b));
++    if constexpr (std::is_same_v<T, uint8_t>)
++      return I128St(d, sub ? _mm_subs_epu8(a, b) : _mm_adds_epu8(a, b));
++    if constexpr (std::is_same_v<T, int16_t>)
++      return I128St(d, sub ? _mm_subs_epi16(a, b) : _mm_adds_epi16(a, b));
++    if constexpr (std::is_same_v<T, uint16_t>)
++      return I128St(d, sub ? _mm_subs_epu16(a, b) : _mm_adds_epu16(a, b));
++  }
++#endif
+   for (int i = 0; i < int(16 / sizeof(T)); i++) {
+     int32_t v = sub ? int32_t(Lane<T>(d, i)) - int32_t(Lane<T>(s, i))
+                     : int32_t(Lane<T>(d, i)) + int32_t(Lane<T>(s, i));
+@@ -352,6 +423,10 @@ inline void AddSat(Xmm& d, const Xmm& s, bool sub) {
+ // multiply as uint32_t: 0xFFFF * 0xFFFF overflows int32_t).
+ template <typename T>
+ inline void MulHi16(Xmm& d, const Xmm& s) {
++#if RECOMP_SSE2_INT
++  if constexpr (std::is_signed_v<T>) return I128St(d, _mm_mulhi_epi16(I128Ld(d), I128Ld(s)));
++  else return I128St(d, _mm_mulhi_epu16(I128Ld(d), I128Ld(s)));
++#endif
+   using P = std::conditional_t<std::is_signed_v<T>, int32_t, uint32_t>;
+   for (int i = 0; i < 8; i++)
+     SetLane<uint16_t>(d, i, uint16_t((P(Lane<T>(d, i)) * P(Lane<T>(s, i))) >> 16));
+-- 
+2.51.0.windows.1
+

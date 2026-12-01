@@ -286,8 +286,12 @@ The remaining differences are by design or are test limits:
 - 0x36A850: two trials crash the test process during the native run, before
   the lifted side starts. This is a harness limit, not a lifted difference.
 - 0x125850, 0x12595A (a SIMD pixel filter, likely the movie decoder): the
-  lifted run is over 10x slower and hits the 2,000 ms limit. This is a speed
-  lead, not a correctness bug.
+  lifted run was over 10x slower and hit the 2,000 ms limit. The integer SIMD
+  helpers (`pmullw`, `paddsw`, `punpck*`, `pack*`, shifts, `pmulh*`) were
+  per-lane loops that stay scalar under `-fno-slp-vectorize`. SwARc patch
+  0044 runs them as SSE2 on x86-64 hosts. Both functions now finish and
+  match, a rerun of sweep chunk `aa` shows only the CPUID differences, and
+  the oracles pass in all three modes.
 
 C3. Before C1, read how 0x3D8E50 is seeded (static). If it is seeded from the
 clock at boot, C1 stays statistical. If battle damage draws from a separate
