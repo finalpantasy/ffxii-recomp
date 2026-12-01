@@ -416,6 +416,42 @@ Title menu input word (2026-11-30, recomp runs `tcur`, `tcur2`, `tcur3`, script
   moved this menu, so it shows nothing about whether retail reads posted
   messages. Retail input needs the pad, which means the XInput proxy.
 
-Next, in order: find a title/menu state word (static: read the title menu
-code), retry keys against it; if keys fail, build the XInput proxy; if
-capture is needed, the DXGI proxy.
+Retail pad input (2026-12-01): `tools/retail/xinput_proxy.c`, built as
+`XINPUT9_1_0.dll` and placed next to `FFXII_TZA.exe`.
+- Build: `clang -O2 -shared -o XINPUT9_1_0.dll tools/retail/xinput_proxy.c
+  -static-libgcc -Wl,--kill-at -lole32 -loleaut32 -luuid -ldxguid -luser32`
+  (MSYS2 UCRT64).
+- Without `ffxii_pad.txt` next to it, every call goes to the system
+  `xinput1_4.dll` and nothing else changes, so the owner's controller works.
+  Remove the script after each run.
+- With the script: pad 0 plays it (`<t> <button> <hold>`, `<t> lstick x y
+  <hold>`, `<t> peek <va> <len>`, times from DLL load), and `ffxii_pad.log`
+  logs each call, button change and peek. Peeks read guest VAs from inside
+  the process, which replaces `retail_probe.py read`.
+- The XInput DLL alone gave no polls. Retail builds its XInput pad object
+  (vtable 0x1CB2678, constructor 0x792CB0, poll at slot 5 = 0x7A2140) only
+  from its DirectInput `EnumDevices` callback 0x797690, and only when the
+  WMI check 0x797AD0 (the DirectX SDK's IsXInputDevice) finds a
+  Win32_PNPEntity DeviceID with `IG_` and the device's VID/PID. The proxy
+  redirects the exe's import slots for `DirectInput8Create` (the game asks
+  for IDirectInput8A, so the A `EnumDevices` is wrapped and lists one extra
+  Xbox 360 pad), `CoCreateInstance` (WbemLocator only) and
+  `CoSetProxyBlanket`; game code is unchanged. Retail then polls XInput
+  about 60 times a second from about 4 s.
+- Polled input was still dropped: after each poll, 0x7A2229 compares
+  `GetForegroundWindow` with the game window (0x2EA5248) and skips the pad
+  when they differ, which on the hidden desktop is always. Its
+  `GetForegroundWindow` returns the game's own top-level window when the real
+  foreground window belongs to another process.
+- Mute: the proxy mutes this process's audio sessions on every active output
+  device every 50 ms from DLL load (first session muted at 1.1 s), and the
+  launcher's `mute_app.ps1` loop starts as soon as `game.pid` appears.
+- Result (run 3, script `A:/AI/ffxii-win/run/retail/pad-titledown.txt`, log
+  `pad-titledown.log`): Down every 4 s from 20 s to 88 s; 0x1FD36B4 went
+  0 at 10 s, 1 at 22 s, and up by one per press to 0x12 (18 presses) at
+  90 s. Retail accepted every press, the first one 20 s after DLL load, so it
+  was on the title menu by then. The recomp needs about 40 s to the title.
+
+Next: script the same inputs on both sides from the title (closed-loop on
+0x1FD36B4 instead of fixed times), then a save load and the A-list
+comparisons above; the DXGI proxy if a frame capture is needed.

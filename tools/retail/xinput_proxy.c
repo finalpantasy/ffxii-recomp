@@ -1,0 +1,590 @@
+// XINPUT9_1_0.dll stand-in for driving the retail game in compare runs
+// (analysis/retail-compare.md). Placed next to FFXII_TZA.exe, it is loaded
+// instead of the system DLL.
+//
+// Without ffxii_pad.txt next to it, every call goes to the system
+// xinput1_4.dll and nothing else changes, so a real controller works as
+// usual. With the file:
+// - pad 0 plays the script and pads 1-3 are absent;
+// - the game is muted from inside its own process: every audio session of
+//   this process on every active output device, checked every 50 ms;
+// - DirectInput and WMI report one virtual Xbox 360 pad. The game builds
+//   its XInput pad object only for a DirectInput game controller whose
+//   WMI DeviceID has "IG_" (EnumDevices callback 0x797690, check
+//   0x797AD0), so without this it never polls XInput. Only the exe's
+//   import slots for DirectInput8Create, CoCreateInstance and
+//   CoSetProxyBlanket are redirected; game code is unchanged;
+// - GetForegroundWindow reports the game's window, because the game drops
+//   pad input when it is not in front, and on the hidden desktop it never is.
+//
+// Script lines, times in seconds since the DLL loaded, '#' starts a comment:
+//   <t> <button> <hold s>          button: a b x y up down left right start back lb rb ls rs
+//   <t> lstick <x> <y> <hold s>    x, y in -32768..32767
+//   <t> peek <va> <len>            log <len> bytes at guest VA <va> (hex)
+// ffxii_pad.log gets the script, patches, DirectInput/WMI calls, the first
+// poll, a poll count every 10 s, mutes and peeks.
+#define COBJMACROS
+#define CINTERFACE
+#define DIRECTINPUT_VERSION 0x0800
+#include <windows.h>
+#include <initguid.h>
+#include <audiopolicy.h>
+#include <dinput.h>
+#include <mmdeviceapi.h>
+#include <oleauto.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef struct {
+  WORD wButtons;
+  BYTE bLeftTrigger, bRightTrigger;
+  SHORT sThumbLX, sThumbLY, sThumbRX, sThumbRY;
+} Gamepad;
+typedef struct {
+  DWORD dwPacketNumber;
+  Gamepad Gamepad;
+} State;
+typedef struct {
+  WORD wLeftMotorSpeed, wRightMotorSpeed;
+} Vibration;
+
+typedef DWORD(WINAPI* GetStateFn)(DWORD, State*);
+typedef DWORD(WINAPI* SetStateFn)(DWORD, Vibration*);
+
+enum { kMaxEvents = 4096, kImageBase = 0x120000 };
+typedef struct {
+  double t, hold;
+  WORD buttons;
+  int stick, peek, done;
+  SHORT x, y;
+  ULONGLONG va;
+  int len;
+} Event;
+
+static Event g_ev[kMaxEvents];
+static int g_nev;
+static int g_scripted;
+static LARGE_INTEGER g_t0, g_freq;
+static GetStateFn g_get;
+static SetStateFn g_set;
+static FILE* g_log;
+static CRITICAL_SECTION g_log_cs;
+static DWORD g_packet;
+static LONG g_polls;
+static double g_next_report = 10.0;
+
+static const struct {
+  const char* name;
+  WORD bit;
+} kButtons[] = {
+    {"up", 0x0001},  {"down", 0x0002}, {"left", 0x0004},  {"right", 0x0008},
+    {"start", 0x0010}, {"back", 0x0020}, {"ls", 0x0040},    {"rs", 0x0080},
+    {"lb", 0x0100},  {"rb", 0x0200},   {"a", 0x1000},     {"b", 0x2000},
+    {"x", 0x4000},   {"y", 0x8000},
+};
+
+static double Now(void) {
+  LARGE_INTEGER t;
+  QueryPerformanceCounter(&t);
+  return (double)(t.QuadPart - g_t0.QuadPart) / (double)g_freq.QuadPart;
+}
+
+static void Log(const char* fmt, ...) {
+  if (!g_log) return;
+  EnterCriticalSection(&g_log_cs);
+  fprintf(g_log, "%8.2f ", Now());
+  va_list a;
+  va_start(a, fmt);
+  vfprintf(g_log, fmt, a);
+  va_end(a);
+  fputc('\n', g_log);
+  fflush(g_log);
+  LeaveCriticalSection(&g_log_cs);
+}
+
+static void DirOf(HMODULE m, char* out, size_t n) {
+  GetModuleFileNameA(m, out, (DWORD)n);
+  char* s = strrchr(out, '\\');
+  if (s) s[1] = 0;
+}
+
+static void LoadScript(HMODULE self) {
+  char dir[MAX_PATH], path[MAX_PATH];
+  DirOf(self, dir, sizeof dir);
+  snprintf(path, sizeof path, "%sffxii_pad.txt", dir);
+  FILE* f = fopen(path, "r");
+  if (!f) return;
+  snprintf(path, sizeof path, "%sffxii_pad.log", dir);
+  InitializeCriticalSection(&g_log_cs);
+  g_log = fopen(path, "w");
+  g_scripted = 1;
+  char line[256];
+  while (fgets(line, sizeof line, f) && g_nev < kMaxEvents) {
+    char* h = strchr(line, '#');
+    if (h) *h = 0;
+    Event e = {0};
+    char name[32];
+    int x, y;
+    if (sscanf(line, "%lf lstick %d %d %lf", &e.t, &x, &y, &e.hold) == 4) {
+      e.stick = 1;
+      e.x = (SHORT)x;
+      e.y = (SHORT)y;
+    } else if (sscanf(line, "%lf peek %llx %d", &e.t, &e.va, &e.len) == 3) {
+      e.peek = 1;
+      if (e.len < 1 || e.len > 256) continue;
+    } else if (sscanf(line, "%lf %31s %lf", &e.t, name, &e.hold) == 3) {
+      for (size_t i = 0; i < sizeof kButtons / sizeof kButtons[0]; i++)
+        if (!_stricmp(name, kButtons[i].name)) e.buttons = kButtons[i].bit;
+      if (!e.buttons) {
+        Log("unknown button: %s", name);
+        continue;
+      }
+    } else {
+      continue;
+    }
+    g_ev[g_nev++] = e;
+  }
+  fclose(f);
+  Log("script: %d events", g_nev);
+}
+
+static void LoadSystem(void) {
+  char sys[MAX_PATH], path[MAX_PATH];
+  GetSystemDirectoryA(sys, sizeof sys);
+  snprintf(path, sizeof path, "%s\\xinput1_4.dll", sys);
+  HMODULE m = LoadLibraryA(path);
+  if (!m) {
+    snprintf(path, sizeof path, "%s\\xinput9_1_0.dll", sys);
+    m = LoadLibraryA(path);
+  }
+  if (m) {
+    g_get = (GetStateFn)(void*)GetProcAddress(m, "XInputGetState");
+    g_set = (SetStateFn)(void*)GetProcAddress(m, "XInputSetState");
+  }
+}
+
+// ---- Mute and peeks (monitor thread) ----------------------------------------
+
+DEFINE_GUID(kCLSID_MMDeviceEnumerator, 0xBCDE0395, 0xE52F, 0x467C, 0x8E, 0x3D, 0xC4, 0x57, 0x92,
+            0x91, 0x69, 0x2E);
+DEFINE_GUID(kIID_IMMDeviceEnumerator, 0xA95664D2, 0x9614, 0x4F35, 0xA7, 0x46, 0xDE, 0x8D, 0xB6,
+            0x36, 0x17, 0xE6);
+DEFINE_GUID(kIID_IAudioSessionManager2, 0x77AA99A0, 0x1BD6, 0x484F, 0x8B, 0xC7, 0x2C, 0x65, 0x4C,
+            0x9A, 0x9B, 0x6F);
+DEFINE_GUID(kIID_IAudioSessionControl2, 0xBFB7FF88, 0x7239, 0x4FC9, 0x8F, 0xA2, 0x07, 0xC9, 0x50,
+            0xBE, 0x9C, 0x6D);
+DEFINE_GUID(kIID_ISimpleAudioVolume, 0x87CE5498, 0x68D6, 0x44E5, 0x92, 0x15, 0x6D, 0xA4, 0x7E,
+            0xF8, 0x83, 0xD8);
+
+static int MuteOwnSessions(IMMDeviceEnumerator* en) {
+  int muted = 0;
+  const DWORD pid = GetCurrentProcessId();
+  IMMDeviceCollection* devs = NULL;
+  if (FAILED(IMMDeviceEnumerator_EnumAudioEndpoints(en, eRender, DEVICE_STATE_ACTIVE, &devs)))
+    return 0;
+  UINT nd = 0;
+  IMMDeviceCollection_GetCount(devs, &nd);
+  for (UINT d = 0; d < nd; d++) {
+    IMMDevice* dev = NULL;
+    if (FAILED(IMMDeviceCollection_Item(devs, d, &dev))) continue;
+    IAudioSessionManager2* mgr = NULL;
+    if (SUCCEEDED(IMMDevice_Activate(dev, &kIID_IAudioSessionManager2, CLSCTX_ALL, NULL,
+                                     (void**)&mgr))) {
+      IAudioSessionEnumerator* se = NULL;
+      if (SUCCEEDED(IAudioSessionManager2_GetSessionEnumerator(mgr, &se))) {
+        int ns = 0;
+        IAudioSessionEnumerator_GetCount(se, &ns);
+        for (int i = 0; i < ns; i++) {
+          IAudioSessionControl* s = NULL;
+          if (FAILED(IAudioSessionEnumerator_GetSession(se, i, &s))) continue;
+          IAudioSessionControl2* s2 = NULL;
+          DWORD spid = 0;
+          if (SUCCEEDED(IAudioSessionControl_QueryInterface(s, &kIID_IAudioSessionControl2,
+                                                            (void**)&s2))) {
+            IAudioSessionControl2_GetProcessId(s2, &spid);
+            IAudioSessionControl2_Release(s2);
+          }
+          if (spid == pid) {
+            ISimpleAudioVolume* v = NULL;
+            if (SUCCEEDED(IAudioSessionControl_QueryInterface(s, &kIID_ISimpleAudioVolume,
+                                                              (void**)&v))) {
+              BOOL m = FALSE;
+              ISimpleAudioVolume_GetMute(v, &m);
+              if (!m) {
+                ISimpleAudioVolume_SetMute(v, TRUE, NULL);
+                muted++;
+              }
+              ISimpleAudioVolume_Release(v);
+            }
+          }
+          IAudioSessionControl_Release(s);
+        }
+        IAudioSessionEnumerator_Release(se);
+      }
+      IAudioSessionManager2_Release(mgr);
+    }
+    IMMDevice_Release(dev);
+  }
+  IMMDeviceCollection_Release(devs);
+  return muted;
+}
+
+static void DoPeek(Event* e) {
+  unsigned char buf[256];
+  const ULONGLONG base = (ULONGLONG)GetModuleHandleW(NULL);
+  const ULONGLONG at = base + e->va - kImageBase;
+  SIZE_T got = 0;
+  if (!ReadProcessMemory(GetCurrentProcess(), (void*)at, buf, (SIZE_T)e->len, &got) ||
+      got != (SIZE_T)e->len) {
+    Log("peek %llX: unreadable", e->va);
+    return;
+  }
+  char hex[3 * 256 + 1];
+  for (int i = 0; i < e->len; i++) snprintf(hex + 3 * i, 4, "%02X ", buf[i]);
+  Log("peek %llX: %s", e->va, hex);
+}
+
+static DWORD WINAPI Monitor(void* unused) {
+  (void)unused;
+  CoInitializeEx(NULL, COINIT_MULTITHREADED);
+  IMMDeviceEnumerator* en = NULL;
+  HRESULT hr = CoCreateInstance(&kCLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL,
+                                &kIID_IMMDeviceEnumerator, (void**)&en);
+  Log("mute: device enumerator %s (hr %08lX)", SUCCEEDED(hr) ? "ok" : "FAILED", hr);
+  for (;;) {
+    if (en) {
+      int n = MuteOwnSessions(en);
+      if (n) Log("mute: muted %d session(s)", n);
+    }
+    const double t = Now();
+    for (int i = 0; i < g_nev; i++)
+      if (g_ev[i].peek && !g_ev[i].done && t >= g_ev[i].t) {
+        g_ev[i].done = 1;
+        DoPeek(&g_ev[i]);
+      }
+    Sleep(50);
+  }
+}
+
+// ---- Import slot redirection -------------------------------------------------
+
+static void** FindImportSlot(const char* dll, const char* fn) {
+  unsigned char* base = (unsigned char*)GetModuleHandleW(NULL);
+  IMAGE_NT_HEADERS64* nt = (IMAGE_NT_HEADERS64*)(base + ((IMAGE_DOS_HEADER*)base)->e_lfanew);
+  IMAGE_DATA_DIRECTORY dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+  if (!dir.VirtualAddress) return NULL;
+  for (IMAGE_IMPORT_DESCRIPTOR* d = (IMAGE_IMPORT_DESCRIPTOR*)(base + dir.VirtualAddress);
+       d->Name; d++) {
+    if (_stricmp((const char*)(base + d->Name), dll)) continue;
+    IMAGE_THUNK_DATA64* names = (IMAGE_THUNK_DATA64*)(base + d->OriginalFirstThunk);
+    IMAGE_THUNK_DATA64* slots = (IMAGE_THUNK_DATA64*)(base + d->FirstThunk);
+    for (; names->u1.AddressOfData; names++, slots++) {
+      if (IMAGE_SNAP_BY_ORDINAL64(names->u1.Ordinal)) continue;
+      IMAGE_IMPORT_BY_NAME* ibn = (IMAGE_IMPORT_BY_NAME*)(base + names->u1.AddressOfData);
+      if (!strcmp((const char*)ibn->Name, fn)) return (void**)&slots->u1.Function;
+    }
+  }
+  return NULL;
+}
+
+static void* Redirect(const char* dll, const char* fn, void* repl) {
+  void** slot = FindImportSlot(dll, fn);
+  if (!slot) {
+    Log("patch %s!%s: no import slot", dll, fn);
+    return NULL;
+  }
+  void* old = *slot;
+  DWORD prot;
+  VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &prot);
+  *slot = repl;
+  VirtualProtect(slot, sizeof *slot, prot, &prot);
+  Log("patch %s!%s: slot %p redirected", dll, fn, (void*)slot);
+  return old;
+}
+
+// ---- DirectInput: one extra game controller ----------------------------------
+
+typedef HRESULT(WINAPI* DI8CreateFn)(HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN);
+typedef HRESULT(STDMETHODCALLTYPE* EnumDevicesAFn)(IDirectInput8A*, DWORD,
+                                                   LPDIENUMDEVICESCALLBACKA, LPVOID, DWORD);
+static DI8CreateFn g_di8_create;
+static EnumDevicesAFn g_enum_devices;
+static LPDIENUMDEVICESCALLBACKA g_user_cb;
+static BOOL g_user_cb_result;
+
+// The product GUID DirectInput gives an Xbox 360 pad: VID 045E, PID 028E.
+static const GUID kPadProduct = {0x028E045E, 0, 0, {0, 0, 'P', 'I', 'D', 'V', 'I', 'D'}};
+static const GUID kPadInstance = {0x9A6F1D20, 0xD5A0, 0x11CF,
+                                  {'X', 'I', 'N', 'P', 'U', 'T', 0, 0}};
+
+static BOOL CALLBACK PassCallback(LPCDIDEVICEINSTANCEA di, LPVOID ref) {
+  Log("dinput: device type %08lX product %08lX", di->dwDevType, di->guidProduct.Data1);
+  g_user_cb_result = g_user_cb(di, ref);
+  return g_user_cb_result;
+}
+
+// The game uses IDirectInput8A (its EnumDevices callback 0x797690 copies a
+// 0x244-byte DIDEVICEINSTANCEA).
+static HRESULT STDMETHODCALLTYPE EnumDevicesA(IDirectInput8A* self, DWORD type,
+                                              LPDIENUMDEVICESCALLBACKA cb, LPVOID ref,
+                                              DWORD flags) {
+  g_user_cb = cb;
+  g_user_cb_result = DIENUM_CONTINUE;
+  HRESULT hr = g_enum_devices(self, type, PassCallback, ref, flags);
+  const DWORD cls = type & 0xFF;
+  const int pads = cls == DI8DEVCLASS_ALL || cls == DI8DEVCLASS_GAMECTRL ||
+                   cls == DI8DEVTYPE_GAMEPAD;
+  Log("dinput: EnumDevices(type %lX, flags %lX) -> %08lX; virtual pad %s", type, flags, hr,
+      pads && g_user_cb_result != DIENUM_STOP ? "added" : "not added");
+  if (SUCCEEDED(hr) && pads && g_user_cb_result != DIENUM_STOP) {
+    DIDEVICEINSTANCEA di;
+    memset(&di, 0, sizeof di);
+    di.dwSize = sizeof di;
+    di.guidInstance = kPadInstance;
+    di.guidProduct = kPadProduct;
+    di.dwDevType = DI8DEVTYPE_GAMEPAD | (DI8DEVTYPEGAMEPAD_STANDARD << 8) | DIDEVTYPE_HID;
+    strcpy(di.tszInstanceName, "Controller (XBOX 360 For Windows)");
+    strcpy(di.tszProductName, "Controller (XBOX 360 For Windows)");
+    di.wUsagePage = 1;
+    di.wUsage = 5;
+    BOOL r = cb(&di, ref);
+    Log("dinput: virtual pad callback -> %d", r);
+  }
+  return hr;
+}
+
+static HRESULT WINAPI MyDirectInput8Create(HINSTANCE h, DWORD ver, REFIID riid, LPVOID* out,
+                                           LPUNKNOWN outer) {
+  HRESULT hr = g_di8_create(h, ver, riid, out, outer);
+  const int ansi = IsEqualGUID(riid, &IID_IDirectInput8A);
+  Log("dinput: DirectInput8Create(version %lX, %s) -> %08lX", ver, ansi ? "A" : "not A", hr);
+  if (SUCCEEDED(hr) && ansi && *out && !g_enum_devices) {
+    void** vt = *(void***)*out;  // slot 4: EnumDevices
+    g_enum_devices = (EnumDevicesAFn)vt[4];
+    DWORD prot;
+    VirtualProtect(&vt[4], sizeof vt[4], PAGE_READWRITE, &prot);
+    vt[4] = (void*)EnumDevicesA;
+    VirtualProtect(&vt[4], sizeof vt[4], prot, &prot);
+  }
+  return hr;
+}
+
+// ---- WMI: Win32_PNPEntity lists the virtual pad --------------------------------
+// Minimal objects for the DirectX SDK's IsXInputDevice: IWbemLocator::
+// ConnectServer, IWbemServices::CreateInstanceEnum, IEnumWbemClassObject::
+// Next and IWbemClassObject::Get("DeviceID"). Every other method fails.
+
+DEFINE_GUID(kCLSID_WbemLocator, 0x4590F811, 0x1D3A, 0x11D0, 0x89, 0x1F, 0x00, 0xAA, 0x00, 0x4B,
+            0x2E, 0x24);
+
+typedef struct {
+  void** vt;
+} FakeObj;
+
+static HRESULT STDMETHODCALLTYPE Fake_QI(FakeObj* self, REFIID iid, void** out) {
+  (void)iid;
+  *out = self;  // the SDK code asks only for the interface it already has
+  return S_OK;
+}
+static ULONG STDMETHODCALLTYPE Fake_AddRef(FakeObj* self) {
+  (void)self;
+  return 1;
+}
+static ULONG STDMETHODCALLTYPE Fake_Release(FakeObj* self) {
+  (void)self;
+  return 1;
+}
+static HRESULT STDMETHODCALLTYPE Fake_NotImpl(void) { return E_NOTIMPL; }
+
+static void* g_locator_vt[3 + 1];
+static void* g_services_vt[3 + 23];
+static void* g_enum_vt[3 + 5];
+static void* g_object_vt[3 + 24];
+static FakeObj g_locator = {g_locator_vt}, g_services = {g_services_vt}, g_enum = {g_enum_vt},
+               g_object = {g_object_vt};
+static int g_enum_left;
+
+static int IsFake(void* p) {
+  return p == &g_locator || p == &g_services || p == &g_enum || p == &g_object;
+}
+
+static HRESULT STDMETHODCALLTYPE Loc_ConnectServer(FakeObj* self, BSTR ns, BSTR user, BSTR pw,
+                                                   BSTR locale, long flags, BSTR auth,
+                                                   void* ctx, void** out) {
+  (void)self, (void)user, (void)pw, (void)locale, (void)flags, (void)auth, (void)ctx;
+  Log("wmi: ConnectServer(%ls)", ns ? ns : L"");
+  *out = &g_services;
+  return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE Svc_CreateInstanceEnum(FakeObj* self, BSTR cls, long flags,
+                                                        void* ctx, void** out) {
+  (void)self, (void)flags, (void)ctx;
+  Log("wmi: CreateInstanceEnum(%ls)", cls ? cls : L"");
+  g_enum_left = 1;
+  *out = &g_enum;
+  return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE Enum_Next(FakeObj* self, long timeout, ULONG count,
+                                           void** objs, ULONG* returned) {
+  (void)self, (void)timeout;
+  ULONG n = 0;
+  if (count && g_enum_left) {
+    g_enum_left = 0;
+    objs[n++] = &g_object;
+  }
+  *returned = n;
+  return n == count ? S_OK : 1;  // WBEM_S_FALSE
+}
+
+static HRESULT STDMETHODCALLTYPE Obj_Get(FakeObj* self, LPCWSTR name, long flags, VARIANT* v,
+                                         long* type, long* flavor) {
+  (void)self, (void)flags;
+  if (type) *type = 0;
+  if (flavor) *flavor = 0;
+  if (!name || _wcsicmp(name, L"DeviceID")) return 0x80041002;  // WBEM_E_NOT_FOUND
+  VariantInit(v);
+  v->vt = VT_BSTR;
+  v->bstrVal = SysAllocString(L"HID\\VID_045E&PID_028E&IG_00\\8&1&0&0000");
+  return S_OK;
+}
+
+static void InitWmi(void) {
+  void** tables[] = {g_locator_vt, g_services_vt, g_enum_vt, g_object_vt};
+  const size_t sizes[] = {sizeof g_locator_vt, sizeof g_services_vt, sizeof g_enum_vt,
+                          sizeof g_object_vt};
+  for (int t = 0; t < 4; t++) {
+    for (size_t i = 0; i < sizes[t] / sizeof(void*); i++) tables[t][i] = (void*)Fake_NotImpl;
+    tables[t][0] = (void*)Fake_QI;
+    tables[t][1] = (void*)Fake_AddRef;
+    tables[t][2] = (void*)Fake_Release;
+  }
+  g_locator_vt[3] = (void*)Loc_ConnectServer;
+  g_services_vt[18] = (void*)Svc_CreateInstanceEnum;
+  g_enum_vt[4] = (void*)Enum_Next;
+  g_object_vt[4] = (void*)Obj_Get;
+}
+
+typedef HRESULT(WINAPI* CoCreateFn)(REFCLSID, LPUNKNOWN, DWORD, REFIID, LPVOID*);
+typedef HRESULT(WINAPI* BlanketFn)(IUnknown*, DWORD, DWORD, OLECHAR*, DWORD, DWORD, void*,
+                                   DWORD);
+static CoCreateFn g_cocreate;
+static BlanketFn g_blanket;
+
+static HRESULT WINAPI MyCoCreateInstance(REFCLSID clsid, LPUNKNOWN outer, DWORD ctx, REFIID iid,
+                                         LPVOID* out) {
+  if (IsEqualGUID(clsid, &kCLSID_WbemLocator)) {
+    Log("wmi: CoCreateInstance(WbemLocator) -> virtual locator");
+    *out = &g_locator;
+    return S_OK;
+  }
+  return g_cocreate(clsid, outer, ctx, iid, out);
+}
+
+static HRESULT WINAPI MyCoSetProxyBlanket(IUnknown* p, DWORD a, DWORD b, OLECHAR* c, DWORD d,
+                                          DWORD e, void* f, DWORD g) {
+  if (IsFake(p)) return S_OK;
+  return g_blanket(p, a, b, c, d, e, f, g);
+}
+
+// ---- Focus: the game drops pad input unless it is the foreground window ------
+// (0x7A2229 compares GetForegroundWindow with its window at 0x2EA5248). On
+// the hidden desktop it never is, so when the real foreground window
+// belongs to another process, answer with this process's top-level window.
+
+typedef HWND(WINAPI* ForegroundFn)(void);
+static ForegroundFn g_foreground;
+static HWND g_own_window;
+
+static BOOL CALLBACK FindOwnWindow(HWND h, LPARAM unused) {
+  (void)unused;
+  DWORD pid = 0;
+  GetWindowThreadProcessId(h, &pid);
+  if (pid != GetCurrentProcessId() || GetWindow(h, GW_OWNER) || !IsWindowVisible(h)) return TRUE;
+  g_own_window = h;
+  return FALSE;
+}
+
+static HWND WINAPI MyGetForegroundWindow(void) {
+  HWND h = g_foreground();
+  DWORD pid = 0;
+  if (h) GetWindowThreadProcessId(h, &pid);
+  if (pid == GetCurrentProcessId()) return h;
+  if (!g_own_window || !IsWindow(g_own_window)) {
+    g_own_window = NULL;
+    EnumWindows(FindOwnWindow, 0);
+    if (g_own_window) Log("focus: reporting window %p as foreground", (void*)g_own_window);
+  }
+  return g_own_window ? g_own_window : h;
+}
+
+static void PatchImports(void) {
+  InitWmi();
+  g_di8_create = (DI8CreateFn)Redirect("dinput8.dll", "DirectInput8Create",
+                                       (void*)MyDirectInput8Create);
+  g_cocreate = (CoCreateFn)Redirect("ole32.dll", "CoCreateInstance", (void*)MyCoCreateInstance);
+  g_blanket = (BlanketFn)Redirect("ole32.dll", "CoSetProxyBlanket", (void*)MyCoSetProxyBlanket);
+  g_foreground =
+      (ForegroundFn)Redirect("user32.dll", "GetForegroundWindow", (void*)MyGetForegroundWindow);
+}
+
+// ---- Entry points -------------------------------------------------------------
+
+BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID unused) {
+  (void)unused;
+  if (reason == DLL_PROCESS_ATTACH) {
+    QueryPerformanceFrequency(&g_freq);
+    QueryPerformanceCounter(&g_t0);
+    LoadScript(self);
+    if (g_scripted) {
+      PatchImports();
+      HANDLE th = CreateThread(NULL, 0, Monitor, NULL, 0, NULL);
+      if (th) CloseHandle(th);
+    }
+  }
+  return TRUE;
+}
+
+__declspec(dllexport) DWORD WINAPI XInputGetState(DWORD user, State* st) {
+  if (!g_scripted) {
+    if (!g_get) LoadSystem();
+    return g_get ? g_get(user, st) : ERROR_DEVICE_NOT_CONNECTED;
+  }
+  if (user != 0 || !st) return ERROR_DEVICE_NOT_CONNECTED;
+  const double t = Now();
+  const LONG n = InterlockedIncrement(&g_polls);
+  if (n == 1) Log("xinput: first poll");
+  if (t >= g_next_report) {
+    Log("xinput: %ld polls", n);
+    g_next_report += 10.0;
+  }
+  Gamepad p = {0};
+  for (int i = 0; i < g_nev; i++) {
+    const Event* e = &g_ev[i];
+    if (e->peek || t < e->t || t >= e->t + e->hold) continue;
+    p.wButtons |= e->buttons;
+    if (e->stick) {
+      p.sThumbLX = e->x;
+      p.sThumbLY = e->y;
+    }
+  }
+  static Gamepad last;
+  if (memcmp(&p, &last, sizeof p)) {
+    g_packet++;
+    last = p;
+    Log("xinput: buttons %04X", p.wButtons);
+  }
+  st->dwPacketNumber = g_packet;
+  st->Gamepad = p;
+  return ERROR_SUCCESS;
+}
+
+__declspec(dllexport) DWORD WINAPI XInputSetState(DWORD user, Vibration* v) {
+  if (!g_scripted) {
+    if (!g_get) LoadSystem();
+    return g_set ? g_set(user, v) : ERROR_DEVICE_NOT_CONNECTED;
+  }
+  return user == 0 ? ERROR_SUCCESS : ERROR_DEVICE_NOT_CONNECTED;
+}
