@@ -1,0 +1,102 @@
+From 863d8e6b34d76753042447bcf0e8a99a77436fde Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 18:05:39 -0500
+Subject: [PATCH] SSE: RCPPS/RSQRTPS as the host instruction on x86-64 hosts
+
+Retail computes the CPU's own approximation, which differs between vendors;
+the correctly rounded result differed from retail in the last bits.
+RECOMP_EXACT_RCP=1 keeps the correctly rounded, host-independent result.
+The sse_rsqrt test runs in that mode.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/x86/sse.cpp          | 44 ++++++++++++++++++++++++++++++++++++++--
+ tests/x86/CMakeLists.txt |  3 ++-
+ 2 files changed, 44 insertions(+), 3 deletions(-)
+
+diff --git a/src/x86/sse.cpp b/src/x86/sse.cpp
+index e72d8eb..d608131 100644
+--- a/src/x86/sse.cpp
++++ b/src/x86/sse.cpp
+@@ -469,7 +469,7 @@ void DpOol(Ctx& c, bool dbl, Xmm& d, const Xmm& s, uint8_t imm, uint64_t va) {
+ 
+ // The float nearest to 1/x (SoftFloat's division is correctly rounded),
+ // results below the normal range flushed to zero as the SDM requires.
+-uint32_t RcpLane(uint32_t x) {
++static uint32_t RcpLaneExact(uint32_t x) {
+   const uint32_t exp = (x >> 23) & 0xFF, frac = x & 0x7FFFFF, sign = x & 0x80000000u;
+   if (exp == 0xFF && frac) return x | 0x00400000u;  // NaN: quieted
+   if (exp == 0) return sign | 0x7F800000u;           // ±0, denormal: ±inf
+@@ -568,7 +568,7 @@ void SqrtSlow(Ctx& c, bool dbl, int lanes, Xmm& d, const Xmm& s, uint64_t va) {
+ // lo^2 * x <= 1 <= hi^2 * x, evaluated in 128-bit integers. y is never a
+ // midpoint (it would be a dyadic rational with a 25-bit significand whose
+ // square's reciprocal is a float), so there are no ties.
+-uint32_t RsqrtLane(uint32_t x) {
++static uint32_t RsqrtLaneExact(uint32_t x) {
+   const uint32_t exp = (x >> 23) & 0xFF, frac = x & 0x7FFFFF;
+   if (exp == 0xFF && frac) return x | 0x00400000u;     // NaN: quieted
+   if (exp == 0) return (x & 0x80000000u) | 0x7F800000u;  // ±0, denormal: ±inf
+@@ -600,6 +600,46 @@ uint32_t RsqrtLane(uint32_t x) {
+   }
+ }
+ 
++// RCPPS/RSQRTPS approximations: by default on x86-64 hosts, the host CPU's
++// own instruction, which is what retail computes on the same machine (the
++// approximation differs between CPU vendors). RECOMP_EXACT_RCP=1 keeps the
++// correctly rounded results above, the same on every host (for cross-machine
++// determinism and the oracle's reference).
++static const bool g_host_rcp = [] {
++#if defined(__x86_64__)
++  const char* v = std::getenv("RECOMP_EXACT_RCP");
++  return !(v && *v && *v != '0');
++#else
++  return false;
++#endif
++}();
++uint32_t RcpLane(uint32_t x) {
++#if defined(__x86_64__)
++  if (g_host_rcp) {
++    float f;
++    std::memcpy(&f, &x, 4);
++    const float r = _mm_cvtss_f32(_mm_rcp_ss(_mm_set_ss(f)));
++    uint32_t u;
++    std::memcpy(&u, &r, 4);
++    return u;
++  }
++#endif
++  return RcpLaneExact(x);
++}
++uint32_t RsqrtLane(uint32_t x) {
++#if defined(__x86_64__)
++  if (g_host_rcp) {
++    float f;
++    std::memcpy(&f, &x, 4);
++    const float r = _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(f)));
++    uint32_t u;
++    std::memcpy(&u, &r, 4);
++    return u;
++  }
++#endif
++  return RsqrtLaneExact(x);
++}
++
+ void RsqrtOol(Xmm& d, const Xmm& s) {
+   Xmm r;
+   for (int i = 0; i < 4; i++) SetLane<uint32_t>(r, i, RsqrtLane(Lane<uint32_t>(s, i)));
+diff --git a/tests/x86/CMakeLists.txt b/tests/x86/CMakeLists.txt
+index bd73d74..a1a49e3 100644
+--- a/tests/x86/CMakeLists.txt
++++ b/tests/x86/CMakeLists.txt
+@@ -38,7 +38,8 @@ add_executable(sse_rsqrt_test sse_rsqrt_test.cpp)
+ target_link_libraries(sse_rsqrt_test PRIVATE recomp_x87)
+ target_compile_options(sse_rsqrt_test PRIVATE -O2)
+ add_test(NAME sse_rsqrt COMMAND sse_rsqrt_test)
+-set_tests_properties(sse_rsqrt PROPERTIES TIMEOUT 300)
++set_tests_properties(sse_rsqrt PROPERTIES TIMEOUT 300
++  ENVIRONMENT RECOMP_EXACT_RCP=1)
+ 
+ # sse_ftz_test: FTZ and DAZ against the host (x86-64 hosts only).
+ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+-- 
+2.51.0.windows.1
+

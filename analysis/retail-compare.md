@@ -282,9 +282,17 @@ The remaining differences are by design or are test limits:
   choices. The recomp reports its own CPU feature set, not the host's.
 - 0x80893C: the CRT `__isa_available` setup. The XGETBV/feature result
   differs for the same reason.
-- 0x7EF630, 0x7EF790: `rsqrtps` (see above).
+- 0x7EF630, 0x7EF790: `rsqrtps` (see above). SwARc patch 0045 now runs
+  `rcpps`/`rsqrtps` and their scalar forms as the host instruction on x86-64
+  hosts, so the result is what retail computes on the same CPU;
+  `RECOMP_EXACT_RCP=1` keeps the correctly rounded result (the same on every
+  host, which cross-machine determinism such as online co-op would need). Both
+  functions then match: 0 mismatches in 80 compared trials.
 - 0x36A850: two trials crash the test process during the native run, before
   the lifted side starts. This is a harness limit, not a lifted difference.
+- The full rerun with patches 0043 and 0044 (all 33,367 listed functions,
+  0x36A850 left out) showed only the CPUID/XGETBV functions above and one
+  `rsqrtps` trial each in 0x7EF630 and 0x7EF790.
 - 0x125850, 0x12595A (a SIMD pixel filter, likely the movie decoder): the
   lifted run was over 10x slower and hit the 2,000 ms limit. The integer SIMD
   helpers (`pmullw`, `paddsw`, `punpck*`, `pack*`, shifts, `pmulh*`) were
