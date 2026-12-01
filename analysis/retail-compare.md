@@ -259,6 +259,36 @@ Not covered: code reached only through imports, TLS, or data that the random
 fill does not reach (most trials of deep call trees fault natively and are
 skipped).
 
+Full sweep (2026-12-01): every non-thunk function in `functions.tsv` (34,368),
+20 trials each, in chunks of 1,000 (logs in `A:/AI/ffxii-win/run/c2sweep/`).
+33,037 functions ran, with 165,389 compared trials. **It found one lifter
+bug.** In lazy SSE mode (the game's default), `sse::Comi` wrote ZF/PF/CF
+through asm flag outputs (`"=@ccc"`). In large lifted functions MSYS2 clang
+23 scheduled a flag-clobbering `xor` between the `ucomiss` and the branch,
+so at 0x3F8156 (`comiss xmm0, [1.0]; jae`) the jump was always taken.
+4.5e-37 compared as not below 1.0, and the function returned early. Exact
+and soft SSE passed. SwARc patch 0043 computes the flags with plain C
+comparisons, which clang lowers to the same `ucomiss` plus branch (checked
+in the object code). After the fix, 0x3F8140 and 0x3AD830 match. The lifted
+side of 0x26E350, 0x3208C0 and 0x32CF50 no longer stops on a #DE fault at
+0x233086/0x2330A1, where a wrong branch had led to a divide. SSE oracles
+pass in all three modes (6,589 forms, 0 failed). The game exe needs a
+rebuild to pick the fix up; any lazy `comiss`/`ucomiss` branch could have
+been affected.
+
+The remaining differences are by design or are test limits:
+
+- 0x16F080, 0x172580, 0x172680, 0x809458: CPUID feature probes and dispatch
+  choices. The recomp reports its own CPU feature set, not the host's.
+- 0x80893C: the CRT `__isa_available` setup. The XGETBV/feature result
+  differs for the same reason.
+- 0x7EF630, 0x7EF790: `rsqrtps` (see above).
+- 0x36A850: two trials crash the test process during the native run, before
+  the lifted side starts. This is a harness limit, not a lifted difference.
+- 0x125850, 0x12595A (a SIMD pixel filter, likely the movie decoder): the
+  lifted run is over 10x slower and hits the 2,000 ms limit. This is a speed
+  lead, not a correctness bug.
+
 C3. Before C1, read how 0x3D8E50 is seeded (static). If it is seeded from the
 clock at boot, C1 stays statistical. If battle damage draws from a separate
 stream seeded at battle start, exact live comparison becomes possible and C1

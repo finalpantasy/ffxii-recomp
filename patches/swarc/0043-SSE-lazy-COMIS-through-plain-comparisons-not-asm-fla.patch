@@ -1,0 +1,57 @@
+From 39e0c3be8a32cb347413a5f1ad43585da6cffef7 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 14:52:31 -0500
+Subject: [PATCH] SSE: lazy COMIS through plain comparisons, not asm flag
+ outputs
+
+MSYS2 clang 23 scheduled a flag-clobbering xor between the UCOMIS and
+the branch on its "=@ccc" output in a large lifted function (FFXII
+0x3F8156), so jae was always taken. Plain comparisons lower to the same
+UCOMIS and branch. Found by the FFXII C2 whole-function sweep; oracles
+0 failed in plain, soft and lazy modes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/x86/sse.h | 15 +++++++++++----
+ 1 file changed, 11 insertions(+), 4 deletions(-)
+
+diff --git a/src/x86/sse.h b/src/x86/sse.h
+index 748a4f5..450b886 100644
+--- a/src/x86/sse.h
++++ b/src/x86/sse.h
+@@ -651,8 +651,11 @@ inline void ShufPd(Xmm& d, const Xmm& s, uint8_t imm) {
+ // COMIS/UCOMIS straight into the guest flags. Under lazy flags every SSE
+ // exception is masked, so COMIS and UCOMIS differ in nothing observable and
+ // the host's UCOMIS gives exactly the guest's ZF/PF/CF (greater 000, less
+-// 001, equal 100, unordered 111). The flag outputs let the compiler branch
+-// on them directly; the three bools are the lifted function's F.zf/pf/cf.
++// 001, equal 100, unordered 111). Plain comparisons, which clang lowers to
++// one UCOMIS and branches on: asm flag outputs ("=@ccc") were miscompiled by
++// MSYS2 clang 23 in large lifted functions (a flag-clobbering xor scheduled
++// between the UCOMIS and the jae at 0x3F8156). The three bools are the lifted
++// function's F.zf/pf/cf.
+ // The caller clears OF, SF and AF. Not lazy (or not x86-64): the exact path.
+ [[gnu::always_inline]] inline void Comi(bool lz, Ctx& c, bool dbl, bool ordered, const Xmm& a,
+                                         const Xmm& b, uint64_t va, bool& zf, bool& pf,
+@@ -663,12 +666,16 @@ inline void ShufPd(Xmm& d, const Xmm& s, uint8_t imm) {
+       double x, y;
+       std::memcpy(&x, a.b, 8);
+       std::memcpy(&y, b.b, 8);
+-      asm("ucomisd %[y], %[x]" : "=@ccz"(zf), "=@ccp"(pf), "=@ccc"(cf) : [x] "x"(x), [y] "x"(y));
++      zf = !(x < y || x > y);
++      pf = __builtin_isunordered(x, y);
++      cf = !(x >= y);
+     } else {
+       float x, y;
+       std::memcpy(&x, a.b, 4);
+       std::memcpy(&y, b.b, 4);
+-      asm("ucomiss %[y], %[x]" : "=@ccz"(zf), "=@ccp"(pf), "=@ccc"(cf) : [x] "x"(x), [y] "x"(y));
++      zf = !(x < y || x > y);
++      pf = __builtin_isunordered(x, y);
++      cf = !(x >= y);
+     }
+     return;
+   }
+-- 
+2.51.0.windows.1
+
