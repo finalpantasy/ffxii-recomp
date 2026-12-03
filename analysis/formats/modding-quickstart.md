@@ -25,6 +25,27 @@ The character set and file layout are in `text.md`.
 
 Menu, help and battle text works the same way with the files in `ps2data/image/ff12/test_battle/us/binaryfile/`. Battle messages and names (commands, items, abilities) come from `battle_pack.bin`: the game never opens the separate `battle_message.bin` or `word.bin`, so edit the pack.
 
+## mod.ini, ranking and compatibility patches
+
+A mod is a folder with a `mod.ini` under the mods folder:
+
+```
+id = better-swords          # unique; the folder name if left out
+name = Better Swords
+version = 1.2
+priority = 0                # higher ranks above
+requires = base-fixes>=1.0  # off when a required mod is missing, off or older
+conflicts = other-swords    # the lower-ranked side of the pair is turned off
+load_after = base-fixes     # rank this mod above base-fixes
+load_before = hard-mode     # rank this mod below hard-mode
+patches = a-mod, b-mod      # compatibility patch for these mods
+enabled = 1
+```
+
+**Ranking** decides every overlap: higher `priority` first, then the smaller id. `load_after` and `load_before` then override that order, including the priority numbers: the mod that declares the line moves next to the one it names, and the report notes the change (`order b above a (b load_after a), over priority 0 < 10`). A name that is not installed or is off is ignored. Lines that form a cycle are an error (`load order cycle: ...`): the lines between the mods of that cycle are ignored and `--mods-list` exits 1.
+
+**Compatibility patches.** A mod with `patches = a-mod, b-mod` is on only while every named mod is on, and it ranks above all of them, so it settles their overlaps. Being inactive for that reason is not an error (`patch inactive: b-mod is not installed`). In a data file it can also restore a value: its `=` to the original value counts as a change, and its `=` discards the relative operations and `=?` lines of the mods it patches on that field. A whole copy it ships that adds or removes strings covers those mods' changes to the file (`covered by compatibility patch`).
+
 ## Patches and merging
 
 A whole edited copy of a file blocks every other mod that edits the same file. A patch changes only the strings and data fields it names: `<mod>/patch/<archive path>.txt`, one line per change.
@@ -41,6 +62,7 @@ p 13 r 1 0x12 u16 = 500
 - Text uses the `ff12text.py` form: `{XX}` for a raw byte, `\n` for a line break and `\` for a backslash. Word entries start with `{00}{00}`, as in the dump.
 - Data keys: `r <i>` is record i of an st2e data table (`p <k> r <i>` in a pack). A data line is `<record> <byte offset> <type> <op> <value>`. Types are `u8 u16 u32 i8 i16 i32 f32`, little-endian. Offsets and integers may be hex (`0x1A`) or negative.
 - Operations: `=` sets the field. `=?` sets it only if no other mod changed it. `+=`, `-=` and `*=` add, subtract and multiply; integer results round and stop at the type's limits. `|=` and `&~=` set and clear bits.
+- `add` and `remove` lines change the record list of a data table (a table without strings); see "Adding and removing records".
 - Lines starting with `#` are comments. One space after `=` is dropped from text; any further spaces are kept.
 
 Example: section 13 of `battle_pack.bin` holds 557 equipment records of 52 bytes. Record 1 is the Broadsword (word table 1, entry 1); u16 0x12 looks like the price and u8 0x1A is attack (confirmed in game). Menus show an attack change at once, but battles use a copy of the stats kept in the save: a new game picks the change up, and on an old save the prologue battle still used the old value. The copy is byte +0x36 of each character record in the save (`save.md`); add `examples/luau-recompute-stats`, which recomputes it from the merged table when a save loads.
@@ -52,6 +74,32 @@ When the index is built, the recomp reads each patched or contested file from th
 - `=?` lines then apply where the field still holds the original value; otherwise the report says the line was not applied.
 - Relative operations (`+=`, `-=`, `*=`, `|=`, `&~=`) from every mod apply last, on top of the merged value, lowest-ranked mod first. Where several mods change one field this way, the report lists them in order ("operation"). Two mods that each multiply attack by 2 give 4 times the attack.
 - A whole copy that adds or removes strings cannot be merged: the best-ranked such copy is used as it is, and every other mod's change to that file is listed as "needs-patch".
+
+### Adding and removing records
+
+```
+add p 13 r mymod.sword = r 1          # a new record, copied from original record 1
+add p 27 r mymod.extra = 00 1a ff 03  # or every byte of the record, in hex
+p 13 r mymod.sword 0x1A u8 = 60       # field lines address it by name
+remove p 13 r 556                     # drop original record 556
+```
+
+- Records merge by key, not by position. An original record's key is its original number; an added record's key is the name after `r` (letters, digits, `_ . - :`, not starting with a digit). Prefix names with your mod id, because two mods that use one name mean the same record.
+- Additions and removals from every mod apply together. Two mods adding one name from the same starting bytes share the record; from different bytes, the higher-ranked mod's record is used ("priority"). Field lines from any mod apply to it.
+- A record that one mod removes and another changes goes by rank, in either direction ("priority").
+- Added records follow the kept original ones, lowest-ranked mod first. The report gives each its final number, which depends on the installed mods.
+- A whole copy with a different number of records is lined up with the original by content, so its added and removed records merge like patch lines. A copy that removes one record and adds another (same count) is still compared by position.
+- **The game refers to many records by number** (equipment id is 0x1000 plus the record number in section 13). Removing a record that others follow moves them down, and the report says so. Use `remove` only on the last records of a table, or on a table you know is walked as a list. Whether the game can use an added record at all has not been tested; see `mod-save-namespaces.md`.
+
+The report labels each overlap:
+
+| Label | Meaning |
+|---|---|
+| merged | both changes applied |
+| identical | the same change twice, counted once |
+| operation | relative operations from several mods, applied in rank order |
+| priority | the higher-ranked mod's change won |
+| needs-patch | the change could not be merged; write a compatibility patch |
 
 The report (`mods-report.txt`, `--mods-list`) has a `merge <path>` block for each merged file. A line naming a record that does not exist or a field past the record's end is skipped and reported. `--mods-list` exits 1 on a patch line it could not apply.
 
