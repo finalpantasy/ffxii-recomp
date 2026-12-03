@@ -813,6 +813,12 @@ The recomp decrypt runs ended by themselves after 38-70 s with exit 1, after
 the dump was written; with two at once under 100% machine load neither got
 past the title in 7 minutes, so run them one at a time.
 
-Steam: still running after r4, so the `retail-wrap` LaunchOptions line for
-595520 is still in `localconfig.vdf`; `retail-run/restore-launch-option.sh`
-removes only that line once Steam is closed.
+Steam launch option restored (2026-12-03, owner asked to close Steam):
+`steam.exe -shutdown` closed it (no game was running), but a new Steam
+started within minutes both times, with Explorer as its parent, not from
+this lane. Right after the second shutdown, `restore-launch-option.sh`
+removed only the `retail-wrap` LaunchOptions line (backup
+`localconfig.vdf.before-restore-20261203-142432`). The Steam that started
+7 s later read the edited file and rewrote it without the line, so app 595520
+is back to no LaunchOptions, as in the 11-29 backup. Retail compare runs now
+need the option set again.
