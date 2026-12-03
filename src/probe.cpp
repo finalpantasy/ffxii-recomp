@@ -6,6 +6,7 @@
 //   003A1BB0 facing-cone test (al)
 // Without FFXII_PROBE each wrapper only calls the lifted body.
 
+#include <cstdlib>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -96,6 +97,8 @@ void MaybeFlush() {
 //   wait busy                 an event or dialog holds the player
 //   wait advance              tap B until the player has control for 1 s
 //   skipto <t2> field           the field runs (talk search seen in 0.5 s)
+//   wait flags <hex>          the 2E0FA0 flags equal <hex> (title: 339f43)
+//   skipto <t2> notflags <hex>  they differ
 // Events and dialogs set bit 0x10000 of the 2E0FA0 flags (0x0013xxxx);
 // in free play the flags are 0x14x-0x17x.
 // The player's position comes from the talk-target search (field only).
@@ -301,6 +304,13 @@ bool CondField(const char*, double, float*, float*, uint16_t*) {
 bool CondFree(const char*, double, float*, float*, uint16_t*) { return Free(); }
 bool CondBusy(const char*, double, float*, float*, uint16_t*) { return !Free(); }
 
+// flags <hex>: the 2E0FA0 flags equal the value (the title menu holds
+// 0x00339f43 until a load starts); notflags <hex>: they differ.
+bool CondFlags(const char* arg, double, float*, float*, uint16_t*) {
+  return arg && g_flags.load(std::memory_order_relaxed) == uint32_t(std::strtoul(arg, nullptr, 16));
+}
+bool CondNotFlags(const char* arg, double w, float* x, float* y, uint16_t* b) { return !CondFlags(arg, w, x, y, b); }
+
 bool CondAdvance(const char*, double waited, float*, float*, uint16_t* buttons) {
   static double free_since = -1;
   if (waited == 0) free_since = -1;
@@ -337,6 +347,8 @@ struct RegisterConditions {
     recomp::RegisterTestCondition("free", CondFree);
     recomp::RegisterTestCondition("field", CondField);
     recomp::RegisterTestCondition("busy", CondBusy);
+    recomp::RegisterTestCondition("flags", CondFlags);
+    recomp::RegisterTestCondition("notflags", CondNotFlags);
     recomp::RegisterTestCondition("advance", CondAdvance);
     if (const char* e = recomp::Env("TEST_CLOCK"); e && std::strcmp(e, "game") == 0) recomp::SetTestClock(GameClock);
   }

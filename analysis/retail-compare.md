@@ -282,6 +282,18 @@ The remaining differences are by design or are test limits:
   choices. The recomp reports its own CPU feature set, not the host's.
 - 0x80893C: the CRT `__isa_available` setup. The XGETBV/feature result
   differs for the same reason.
+- What the CPUID difference changes (static reading, 2026-12-03): the recomp
+  reports an AMD family 16h CPU with SSE4.2 and no AVX (SwARc `Cpuid64`),
+  while retail on the owner's CPU sees AVX2. 0x172580 (with 0x16F080 and
+  0x172680, all called from one init at 0x16E136) picks function pointers for
+  the movie codec's integer DSP: 0x2F974F8 on SSSE3 (claimed, so the same
+  pick) and 0x2F974F0 on AVX2 (0x179320 SSE2 against 0x179360 AVX2, both an
+  integer variance `sse - sum*sum >> 8`), so the result is the same either
+  way. The CRT level `__isa_available` (0x1F44858) is 2 in the recomp (set at
+  0x80959E from the SSE4.2 bit) and at least 2 in retail; all 14 readers test
+  `isa >= 2` to choose the auto-vectorized loop, so both take the same loops.
+  None of them reaches FMA or AVX code. No game path depends on the
+  difference, so the CPUID answer stays fixed.
 - 0x7EF630, 0x7EF790: `rsqrtps` (see above). SwARc patch 0045 now runs
   `rcpps`/`rsqrtps` and their scalar forms as the host instruction on x86-64
   hosts, so the result is what retail computes on the same CPU;
@@ -497,3 +509,40 @@ Retail pad input (2026-12-01): `tools/retail/xinput_proxy.c`, built as
 Next: script the same inputs on both sides from the title (closed-loop on
 0x1FD36B4 instead of fixed times), then a save load and the A-list
 comparisons above; the DXGI proxy if a frame capture is needed.
+
+A2, derived stats after load (2026-12-03): the owner's Steam save `FFXII_000`
+(the only save in the retail folder) loaded in both. Retail took pad B every
+4 s from 20 s and 288 peeks at 100 s and 130 s (`A:/AI/ffxii-win/run/retail/pad-a2.txt`,
+log `pad-a2.log`); the recomp loaded it alone with `loadonly.txt` and its
+memory was read at 120 s and 150 s. Both 40-record character tables
+(0x2166480 and 0x21B290C, 18,240 bytes each) are byte-identical between retail
+and the recomp, and each side read the same at both times.
+
+Retail runs clip the owner's mouse (2026-12-03): while the retail run was up,
+the owner's cursor was clipped (`ClipCursor`) to a 533x400 box at the top left
+of his visible screen, about the size of the retail window, although the game
+was started on the hidden desktop through `retail-wrap.cmd` and ghost_launch.
+Another session released it. Do not start retail again until the owner says
+so; any retail tool must first stop the game from clipping the cursor (for
+example by redirecting `ClipCursor` in the XInput proxy) and be checked.
+
+B3, refinery cutscene at 60 and 120 fps (recomp only, 2026-12-03): save 030
+(the newest in `A:/AI/ffxii-win/run/data`) loaded with `cutmark.txt`, which
+waits for the title flags (`wait flags 339f43`) and presses Return only while
+they hold (`skipto ... notflags 339f43`, new conditions in `src/probe.cpp`), so
+no press lands in the scene. Ticks between 2E0FA0 flag changes after the load
+starts (`win-cutb60.log`, `win-cutc120.log`):
+
+| step | 60 fps | 120 fps |
+|---|---|---|
+| 0x139203 -> 0x139b43 (load) | 79 | 173 |
+| 0x139b43 -> 0x139203 | 243 | 392 |
+| 0x139203 -> 0x1bb203 | 25 | 24 |
+| 0x1bb203 -> 0x13b203 (the cutscene) | 6,894 | 6,924 |
+| 0x13b203 -> 0x339203 (field load, control) | 316 | 1,072 |
+
+The cutscene itself matches within 0.4%. The steps that load files differ, but
+the 120 fps run ran at 3-12 fps there because the machine was loaded, and those
+steps are bound by load speed. Rerun both at low machine load before treating
+the load-step gap as a parity bug.
+
