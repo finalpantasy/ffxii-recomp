@@ -262,6 +262,11 @@ LONGLONG g_qpf = 1;
 // --coverage: the native run single-steps (TF) and logs every instruction
 // address in .text; trials that complete add theirs to g_cov_seen.
 bool g_cov = false;
+// --bench: thread cycles (QueryThreadCycleTime) spent in the lifted calls of
+// compared trials, so two builds can be timed on identical inputs. Builds
+// whose lifted code is bit-identical in behavior run the same paths.
+bool g_bench = false;
+uint64_t g_bench_cycles = 0, g_bench_calls = 0;
 std::vector<uint32_t> g_cov_trial;  // this trial's addresses (preallocated)
 size_t g_cov_n = 0;
 std::vector<uint8_t> g_cov_seen;   // one byte per .text byte
@@ -612,7 +617,10 @@ Outcome Trial(uint64_t va, recomp::GuestFn fn, uint64_t seed, uint64_t k, bool v
     if (std::getenv("C2_DUMP")) std::fprintf(stderr, "native done, running lifted\n");
     LiftArg a{&c, fn};
     Arm(2000);
+    ULONG64 cy0 = 0, cy1 = 0;
+    if (g_bench) QueryThreadCycleTime(GetCurrentThread(), &cy0);
     int lfault = c2_call_guarded(&RunLifted, &a);
+    if (g_bench) QueryThreadCycleTime(GetCurrentThread(), &cy1);
     Disarm();
     if (recomp::sse::g_lazy_flags) recomp::sse::EnsureHostMxcsr();
     char why[256] = "";
@@ -629,6 +637,10 @@ Outcome Trial(uint64_t va, recomp::GuestFn fn, uint64_t seed, uint64_t k, bool v
       std::memcpy(&nn, N(in.r[1] + 0x100), 4);
       std::printf("[rcx+0x100] lifted %08X native %08X; rax in %llX\n", ln, nn,
                   (unsigned long long)in.r[0]);
+    }
+    if (g_bench && !lfault) {
+      g_bench_cycles += cy1 - cy0;
+      g_bench_calls++;
     }
     if (lfault) {
       std::snprintf(why, sizeof why, "lifted %s at %llX (addr %llX)",
@@ -721,6 +733,7 @@ int main(int argc, char** argv) {
     else if (a == "--trial") only = std::strtoull(val(), nullptr, 0);
     else if (a == "--verbose") verbose = true;
     else if (a == "--coverage") g_cov = true;
+    else if (a == "--bench") g_bench = true;
     else if (a == "--sabotage") g_sabotage = std::strtoull(val(), nullptr, 16);
     else if (a == "--exact-sse-flags") exact = true;
     else vas.push_back(std::strtoull(a.c_str(), nullptr, 16));
@@ -834,6 +847,11 @@ int main(int argc, char** argv) {
                 (unsigned long long)va, (unsigned long long)(n[kMatch] + n[kMismatch]),
                 (unsigned long long)n[kMismatch], (unsigned long long)(n[kSkipped] - g_teb_skips),
                 (unsigned long long)g_teb_skips, (unsigned long long)g_flag_diffs);
+    if (g_bench && g_bench_calls)
+      std::printf("%llX: bench %llu lifted calls, %llu cycles, %.0f cycles per call\n",
+                  (unsigned long long)va, (unsigned long long)g_bench_calls,
+                  (unsigned long long)g_bench_cycles, double(g_bench_cycles) / g_bench_calls);
+    g_bench_cycles = g_bench_calls = 0;
     if (n[kMismatch] || !(n[kMatch] + n[kMismatch])) bad++;
   }
   std::printf("%s\n", bad ? "FAILED" : "PASSED");

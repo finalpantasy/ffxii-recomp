@@ -1,0 +1,187 @@
+From d892b92e88b7df43af099e9df1f43d0e7335e5ff Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 10:49:29 -0500
+Subject: [PATCH] SSE: lazy ops inline only the host instruction; whole-vector
+ Ld/St
+
+The lz overloads of Arith, Sqrt and MinMax inlined the quiet path and the
+slow call at every site, although lifted code runs lazy by default: about
+40 host instructions per SSE operation that never run. The not-lazy half
+is now one cold out-of-line call (ArithNotLazy, SqrtNotLazy,
+MinMaxNotLazy). f_00217150 compiles to 2,643 instead of 11,130
+instructions. SWARC_SSE_INLINE_QUIET=1 at build time restores the old
+expansion.
+
+sse::Ld and St with 4 or 8 bytes copied byte ranges of the Xmm local, which
+split it into slices that clang kept in stack memory (the movss loop in
+f_00628B40 zeroed the upper 12 bytes in memory on every load). On x86-64
+they now go through a whole __m128i. SWARC_SSE_BYTE_LDST=1 restores the
+byte copies.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/x86/sse.cpp     | 26 ++++++++++++++++++++++++++
+ src/x86/sse.h       | 42 +++++++++++++++++++++++++++++++++++++++---
+ src/x86/sse_quiet.h | 34 ++++++++++++++++++++++++++++++++++
+ 3 files changed, 99 insertions(+), 3 deletions(-)
+
+diff --git a/src/x86/sse.cpp b/src/x86/sse.cpp
+index d608131..49d2832 100644
+--- a/src/x86/sse.cpp
++++ b/src/x86/sse.cpp
+@@ -786,4 +786,30 @@ void Ldmxcsr(Ctx& c, uint32_t v, uint64_t va) {
+   c.mxcsr = v;
+ }
+ 
++// The not-lazy halves of the inline lz overloads in sse_quiet.h.
++void ArithNotLazy(Ctx& c, Op op, bool dbl, int lanes, Xmm& d, const Xmm& s, uint64_t va) {
++#if defined(__x86_64__)
++  if (quiet::KnownLanes(dbl, lanes) && quiet::Ok(c, true) &&
++      (dbl ? quiet::Arith<true>(op, lanes == 1, d, s) : quiet::Arith<false>(op, lanes == 1, d, s)))
++    return;
++#endif
++  ArithSlow(c, op, dbl, lanes, d, s, va);
++}
++void SqrtNotLazy(Ctx& c, bool dbl, int lanes, Xmm& d, const Xmm& s, uint64_t va) {
++#if defined(__x86_64__)
++  if (quiet::KnownLanes(dbl, lanes) && quiet::Ok(c, true) &&
++      (dbl ? quiet::Sqrt<true>(lanes == 1, d, s) : quiet::Sqrt<false>(lanes == 1, d, s)))
++    return;
++#endif
++  SqrtSlow(c, dbl, lanes, d, s, va);
++}
++void MinMaxNotLazy(Ctx& c, bool max, bool dbl, int lanes, Xmm& d, const Xmm& s, uint64_t va) {
++#if defined(__x86_64__)
++  if (quiet::KnownLanes(dbl, lanes) && quiet::Ok(c, false) &&
++      (dbl ? quiet::MinMax<true>(max, lanes == 1, d, s) : quiet::MinMax<false>(max, lanes == 1, d, s)))
++    return;
++#endif
++  MinMaxSlow(c, max, dbl, lanes, d, s, va);
++}
++
+ }  // namespace recomp::sse
+diff --git a/src/x86/sse.h b/src/x86/sse.h
+index fbbf9ac..8d004a1 100644
+--- a/src/x86/sse.h
++++ b/src/x86/sse.h
+@@ -51,12 +51,48 @@ inline void SetLane(Xmm& x, int i, T v) {
+ }
+ 
+ // `bytes` of guest memory at a, zero-extended to a register.
+-inline Xmm Ld(const uint8_t* B, uint64_t a, int bytes) {
+-  Xmm x{};
++// On x86-64 hosts the 4- and 8-byte forms go through a whole 16-byte vector
++// value, so a lifted Xmm local is only ever accessed whole and clang keeps it
++// in a host register; byte-range copies split it into slices that stay in
++// stack memory (SWARC_SSE_BYTE_LDST=1 keeps the byte copies).
++[[gnu::always_inline]] inline Xmm Ld(const uint8_t* B, uint64_t a, int bytes) {
++  Xmm x;
++#if defined(__x86_64__) && !SWARC_SSE_BYTE_LDST
++  if (bytes == 4 || bytes == 8 || bytes == 16) {
++    __m128i v;
++    if (bytes == 4) {
++      int32_t t;
++      std::memcpy(&t, B + a, 4);
++      v = _mm_cvtsi32_si128(t);
++    } else if (bytes == 8) {
++      long long t;
++      std::memcpy(&t, B + a, 8);
++      v = _mm_cvtsi64_si128(t);
++    } else {
++      v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(B + a));
++    }
++    _mm_storeu_si128(reinterpret_cast<__m128i*>(x.b), v);
++    return x;
++  }
++#endif
++  x = Xmm{};
+   std::memcpy(x.b, B + a, bytes);
+   return x;
+ }
+-inline void St(uint8_t* B, uint64_t a, const Xmm& x, int bytes) {
++[[gnu::always_inline]] inline void St(uint8_t* B, uint64_t a, const Xmm& x, int bytes) {
++#if defined(__x86_64__) && !SWARC_SSE_BYTE_LDST
++  if (bytes == 4 || bytes == 8) {
++    const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(x.b));
++    if (bytes == 4) {
++      const int32_t t = _mm_cvtsi128_si32(v);
++      std::memcpy(B + a, &t, 4);
++    } else {
++      const long long t = _mm_cvtsi128_si64(v);
++      std::memcpy(B + a, &t, 8);
++    }
++    return;
++  }
++#endif
+   std::memcpy(B + a, x.b, bytes);
+ }
+ // Legacy-SSE m128 operands other than movups/movupd/movdqu must be 16-byte
+diff --git a/src/x86/sse_quiet.h b/src/x86/sse_quiet.h
+index 935ad4e..1a6cc51 100644
+--- a/src/x86/sse_quiet.h
++++ b/src/x86/sse_quiet.h
+@@ -194,6 +194,13 @@ template <bool D>
+ [[gnu::cold]] void ArithSlow(Ctx& c, Op op, bool dbl, int lanes, Xmm& d, const Xmm& s, uint64_t va);
+ [[gnu::cold]] void SqrtSlow(Ctx& c, bool dbl, int lanes, Xmm& d, const Xmm& s, uint64_t va);
+ [[gnu::cold]] void MinMaxSlow(Ctx& c, bool max, bool dbl, int lanes, Xmm& d, const Xmm& s, uint64_t va);
++// The not-lazy paths of the lz overloads below (quiet check, then the slow
++// path), out of line so each lifted SSE operation inlines only the lazy
++// instruction and a call. Defined in sse.cpp. SWARC_SSE_INLINE_QUIET=1 at
++// build time keeps the old fully inline expansion.
++[[gnu::cold]] void ArithNotLazy(Ctx& c, Op op, bool dbl, int lanes, Xmm& d, const Xmm& s, uint64_t va);
++[[gnu::cold]] void SqrtNotLazy(Ctx& c, bool dbl, int lanes, Xmm& d, const Xmm& s, uint64_t va);
++[[gnu::cold]] void MinMaxNotLazy(Ctx& c, bool max, bool dbl, int lanes, Xmm& d, const Xmm& s, uint64_t va);
+ 
+ // d = d op s, lane-wise: `lanes` lanes of double (dbl) or float. Scalar
+ // forms pass lanes = 1 and keep the upper lanes of d.
+@@ -204,6 +211,15 @@ template <bool D>
+     dbl ? quiet::Bare<true>(op, lanes == 1, d, s) : quiet::Bare<false>(op, lanes == 1, d, s);
+     return;
+   }
++#if !SWARC_SSE_INLINE_QUIET
++  {
++    Xmm td = d;
++    const Xmm ts = s;
++    ArithNotLazy(c, op, dbl, lanes, td, ts, va);
++    d = td;
++    return;
++  }
++#endif
+   if (quiet::KnownLanes(dbl, lanes) && quiet::Ok(c, true) &&
+       (dbl ? quiet::Arith<true>(op, lanes == 1, d, s) : quiet::Arith<false>(op, lanes == 1, d, s)))
+     return;
+@@ -225,6 +241,15 @@ template <bool D>
+     dbl ? quiet::Sqrt<true>(lanes == 1, d, s, false) : quiet::Sqrt<false>(lanes == 1, d, s, false);
+     return;
+   }
++#if !SWARC_SSE_INLINE_QUIET
++  {
++    Xmm td = d;
++    const Xmm ts = s;
++    SqrtNotLazy(c, dbl, lanes, td, ts, va);
++    d = td;
++    return;
++  }
++#endif
+   if (quiet::KnownLanes(dbl, lanes) && quiet::Ok(c, true) &&
+       (dbl ? quiet::Sqrt<true>(lanes == 1, d, s) : quiet::Sqrt<false>(lanes == 1, d, s)))
+     return;
+@@ -249,6 +274,15 @@ template <bool D>
+         : quiet::MinMax<false>(max, lanes == 1, d, s, false);
+     return;
+   }
++#if !SWARC_SSE_INLINE_QUIET
++  {
++    Xmm td = d;
++    const Xmm ts = s;
++    MinMaxNotLazy(c, max, dbl, lanes, td, ts, va);
++    d = td;
++    return;
++  }
++#endif
+   if (quiet::KnownLanes(dbl, lanes) && quiet::Ok(c, false) &&
+       (dbl ? quiet::MinMax<true>(max, lanes == 1, d, s)
+            : quiet::MinMax<false>(max, lanes == 1, d, s)))
+-- 
+2.51.0.windows.1
+
