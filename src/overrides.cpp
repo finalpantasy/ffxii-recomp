@@ -180,6 +180,35 @@ bool Body217150(Ctx& c, Sink& out) {
   return true;
 }
 
+// ---------------------------------------------------------------------
+// 0x1E25F0 (perf lane, lane/perf 7c85c10): AND of the box outcodes of 8
+// spheres (x, y, z, r); pointers in rcx, rdx, r8, r9 and the stack
+// arguments at rsp+0x28..0x40 (2.9% of the game thread). Per sphere: 1
+// x-r>0, 2 y-r>0, 4 z-r>0, 8 x+r<0, 0x10 y+r<0, 0x20 z+r<0. Retail is
+// branchless comiss + cmova/seta; comiss with a NaN is unordered, which no
+// `a` condition takes, and C++ `>` is false for NaN too. Result in eax,
+// zero-extended. No memory writes.
+inline uint32_t Outcode(uint64_t p) {
+  const float x = Rd<float>(p), y = Rd<float>(p + 4), z = Rd<float>(p + 8), w = Rd<float>(p + 12);
+  uint32_t m = 0;
+  m |= (x - w > 0.0f) ? 0x01u : 0u;
+  m |= (y - w > 0.0f) ? 0x02u : 0u;
+  m |= (z - w > 0.0f) ? 0x04u : 0u;
+  m |= (0.0f > x + w) ? 0x08u : 0u;
+  m |= (0.0f > y + w) ? 0x10u : 0u;
+  m |= (0.0f > z + w) ? 0x20u : 0u;
+  return m;
+}
+template <class Sink>
+bool Body1E25F0(Ctx& c, Sink&) {
+  if (!recomp::sse::quiet::Lazy(c)) return false;
+  uint32_t m = Outcode(c.rcx) & Outcode(c.rdx) & Outcode(c.r8) & Outcode(c.r9);
+  for (int i = 0; i < 4; i++) m &= Outcode(Rd<uint64_t>(c.rsp + 0x28 + 8 * i));
+  c.rax = m;
+  Ret(c);
+  return true;
+}
+
 // Each override: Body<Sink> above, then this wrapper. In verify mode the
 // override runs into a Record on a copy of the registers, the lifted body
 // (orig) runs for real, and every recorded byte, rax and rsp are compared.
@@ -234,6 +263,7 @@ struct Override {
 const Override kOverrides[] = {
     {0x628B40, Wrap<Body628B40<Direct>, Body628B40<Record>, 0, false>, "constant-buffer fill (matrix transposes)"},
     {0x217150, Wrap<Body217150<Direct>, Body217150<Record>, 1, true>, "4x4 matrix product"},
+    {0x1E25F0, Wrap<Body1E25F0<Direct>, Body1E25F0<Record>, 2, false>, "8-sphere outcode AND (cull test)"},
 };
 
 }  // namespace

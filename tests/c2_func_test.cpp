@@ -590,12 +590,38 @@ void SetupMat4(Rng& r, Regs& in) {
   in.r[8] = p[2];
 }
 
+// 0x1E25F0(s0..s7) (perf lane): AND of the box outcodes of 8 spheres (x,
+// y, z, r), the pointers in rcx, rdx, r8, r9 and the stack arguments.
+// Spheres cluster around an offset so the AND is often nonzero; some use
+// edge-case floats.
+void SetupCull8(Rng& r, Regs& in) {
+  float o[3];
+  for (float& v : o) v = float(int(r.Below(5)) - 2) * 1.5f;
+  uint64_t p[8];
+  for (uint64_t& q : p) {
+    q = kHeap + (r.Below(0x3FF000) & ~3u);
+    bool edge = r.Below(8) == 0;
+    for (int i = 0; i < 4; i++) {
+      float f = edge ? r.Float() : (float(r.Below(1u << 24)) / float(1u << 24) - 0.5f) * 2.0f;
+      if (!edge && i < 3) f += o[i];
+      if (!edge && i == 3) f = f * 0.75f + 0.25f;  // radius about -0.5 .. 1
+      SetBoth<float>(q + 4 * i, f);
+    }
+  }
+  in.r[1] = p[0];
+  in.r[2] = p[1];
+  in.r[8] = p[2];
+  in.r[9] = p[3];
+  for (int i = 0; i < 4; i++) SetBoth<uint64_t>(kStackEntry + 0x20 + 8 * i, p[4 + i]);
+}
+
 using Setup = void (*)(Rng&, Regs&);
 Setup SetupFor(uint64_t va) {
   if (va == 0x3D8E50) return SetupRng;
   if (va == 0x2FEF30) return SetupStats;
   if (va == 0x628B40) return SetupCbFill;
   if (va == 0x217150) return SetupMat4;
+  if (va == 0x1E25F0) return SetupCull8;
   return nullptr;
 }
 

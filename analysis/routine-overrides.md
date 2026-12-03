@@ -156,3 +156,32 @@ NaNs):
 In-game verify run with both overrides (`win-ovverify2.log`, `fight7.txt` at `--fps 120`,
 300 s): 1,048,576 calls each, 0 mismatches, no fatal. That build's summary line did not yet
 count the calls passed to the lifted body (NaN input or a non-default MXCSR).
+
+### 0x1E25F0: 8-sphere outcode AND (perf lane)
+
+This function returns the AND of the box outcodes of 8 spheres, 2.9% of the game thread.
+The perf lane wrote it (lane/perf 7c85c10); it sits in slot 2. Per sphere (x, y, z, r) the
+bits are:
+
+| Bit | Test |
+| --- | --- |
+| 1 | x - r > 0 |
+| 2 | y - r > 0 |
+| 4 | z - r > 0 |
+| 8 | x + r < 0 |
+| 0x10 | y + r < 0 |
+| 0x20 | z + r < 0 |
+
+A NaN compares unordered, which sets no bit either way. The pointers come in rcx, rdx, r8,
+r9 and the stack arguments.
+
+C2 (`SetupCull8`):
+- lifted body: 5,000 compared, 0 mismatches, 349 retail instructions;
+- override, `--abi --int-return --overrides`: seeds 1 and 7, 5,000 each, 0 mismatches.
+
+In-game checks:
+- Verify run with all three overrides (`win-ovverify3.log`): 0x628B40 4,194,304 calls,
+  0x217150 4,194,304, 0x1E25F0 1,048,576, all 0 mismatches, no fatal. 0x217150 passed
+  1,926 calls to the lifted body: the game does pass NaN matrices.
+- Plain 120 fps run with all three (`win-ov120.log`, 300 s): no fatal. The frame rate (3-7
+  fps) is not valid, because a full native build was using every core at the same time.
