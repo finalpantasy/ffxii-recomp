@@ -152,6 +152,17 @@ if(EXISTS "${FFXII_GENERATED_DIR}/table.cpp")
     endif()
     recomp_bundle(ffxii_recomp)
     recomp_whole_archive(ffxii_recomp)
+    # --renderer vulkan (SwARc dxvk.cpp HostD3d) loads DXVK's D3D11-on-Vulkan
+    # DLLs from <exe dir>/dxvk at run time; the exe imports no DXVK DLL.
+    # FFXII_DXVK_WIN_DIR: the bin folder of tools/build_dxvk_windows.sh.
+    set(FFXII_DXVK_WIN_DIR "" CACHE PATH "folder with dxvk_d3d11.dll and dxvk_dxgi.dll (copied to <exe dir>/dxvk)")
+    if(WIN32 AND FFXII_DXVK_WIN_DIR)
+        add_custom_command(TARGET ffxii_recomp POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:ffxii_recomp>/dxvk"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${FFXII_DXVK_WIN_DIR}/dxvk_d3d11.dll" "${FFXII_DXVK_WIN_DIR}/dxvk_dxgi.dll"
+                "$<TARGET_FILE_DIR:ffxii_recomp>/dxvk")
+    endif()
     # C2 (analysis/retail-compare.md): whole functions, retail machine code
     # against the same lifted objects the game links. Needs the owner's exe.
     if(WIN32)
