@@ -497,3 +497,40 @@ Retail pad input (2026-12-01): `tools/retail/xinput_proxy.c`, built as
 Next: script the same inputs on both sides from the title (closed-loop on
 0x1FD36B4 instead of fixed times), then a save load and the A-list
 comparisons above; the DXGI proxy if a frame capture is needed.
+
+A2, derived stats after load (2026-12-03): the owner's Steam save `FFXII_000`
+(the only save in the retail folder) loaded in both. Retail took pad B every
+4 s from 20 s and 288 peeks at 100 s and 130 s (`A:/AI/ffxii-win/run/retail/pad-a2.txt`,
+log `pad-a2.log`); the recomp loaded it alone with `loadonly.txt` and its
+memory was read at 120 s and 150 s. Both 40-record character tables
+(0x2166480 and 0x21B290C, 18,240 bytes each) are byte-identical between retail
+and the recomp, and each side read the same at both times.
+
+Retail runs clip the owner's mouse (2026-12-03): while the retail run was up,
+the owner's cursor was clipped (`ClipCursor`) to a 533x400 box at the top left
+of his visible screen, about the size of the retail window, although the game
+was started on the hidden desktop through `retail-wrap.cmd` and ghost_launch.
+Another session released it. Do not start retail again until the owner says
+so; any retail tool must first stop the game from clipping the cursor (for
+example by redirecting `ClipCursor` in the XInput proxy) and be checked.
+
+B3, refinery cutscene at 60 and 120 fps (recomp only, 2026-12-03): save 030
+(the newest in `A:/AI/ffxii-win/run/data`) loaded with `cutmark.txt`, which
+waits for the title flags (`wait flags 339f43`) and presses Return only while
+they hold (`skipto ... notflags 339f43`, new conditions in `src/probe.cpp`), so
+no press lands in the scene. Ticks between 2E0FA0 flag changes after the load
+starts (`win-cutb60.log`, `win-cutc120.log`):
+
+| step | 60 fps | 120 fps |
+|---|---|---|
+| 0x139203 -> 0x139b43 (load) | 79 | 173 |
+| 0x139b43 -> 0x139203 | 243 | 392 |
+| 0x139203 -> 0x1bb203 | 25 | 24 |
+| 0x1bb203 -> 0x13b203 (the cutscene) | 6,894 | 6,924 |
+| 0x13b203 -> 0x339203 (field load, control) | 316 | 1,072 |
+
+The cutscene itself matches within 0.4%. The steps that load files differ, but
+the 120 fps run ran at 3-12 fps there because the machine was loaded, and those
+steps are bound by load speed. Rerun both at low machine load before treating
+the load-step gap as a parity bug.
+
