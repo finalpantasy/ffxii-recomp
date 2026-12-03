@@ -1,0 +1,63 @@
+# Title input then save load, one launch (closed loop).
+# 18 D-pad Down then 18 Up on the title menu, each step until the title input
+# counter 0x1FD36B4 reaches its count; the menu wraps, so the cursor ends back
+# on Load Game. Then B until the save block's story value (0x2164480) is set,
+# and the same dumps as load.txt.
+> idle 300
+> mark title-wait
+> until down 1FD36B4 4 ge 1 9 90 200
+> mark title-first-accepted
+> peek 1FD3680 128
+> until down 1FD36B4 4 ge 2
+> until down 1FD36B4 4 ge 3
+> until down 1FD36B4 4 ge 4
+> until down 1FD36B4 4 ge 5
+> until down 1FD36B4 4 ge 6
+> until down 1FD36B4 4 ge 7
+> until down 1FD36B4 4 ge 8
+> until down 1FD36B4 4 ge 9
+> until down 1FD36B4 4 ge 10
+> until down 1FD36B4 4 ge 11
+> until down 1FD36B4 4 ge 12
+> until down 1FD36B4 4 ge 13
+> until down 1FD36B4 4 ge 14
+> until down 1FD36B4 4 ge 15
+> until down 1FD36B4 4 ge 16
+> until down 1FD36B4 4 ge 17
+> until down 1FD36B4 4 ge 18
+> until up 1FD36B4 4 ge 19
+> until up 1FD36B4 4 ge 20
+> until up 1FD36B4 4 ge 21
+> until up 1FD36B4 4 ge 22
+> until up 1FD36B4 4 ge 23
+> until up 1FD36B4 4 ge 24
+> until up 1FD36B4 4 ge 25
+> until up 1FD36B4 4 ge 26
+> until up 1FD36B4 4 ge 27
+> until up 1FD36B4 4 ge 28
+> until up 1FD36B4 4 ge 29
+> until up 1FD36B4 4 ge 30
+> until up 1FD36B4 4 ge 31
+> until up 1FD36B4 4 ge 32
+> until up 1FD36B4 4 ge 33
+> until up 1FD36B4 4 ge 34
+> until up 1FD36B4 4 ge 35
+> until up 1FD36B4 4 ge 36
+> idle 60
+> mark title-end
+> peek 1FD3680 128
+> mark load-wait
+> until b 2164480 2 ne 0 9 150 40
+> mark loaded
+> peek 2164480 4
+> peek 21654C4 4
+> idle 1200
+> mark snap1
+> peek 2164280 353936
+> peek 1FD36A0 32
+> idle 600
+> mark snap2
+> peek 2166480 18240
+> peek 21B290C 18240
+> peek 2164480 4
+> peek 21654C4 4

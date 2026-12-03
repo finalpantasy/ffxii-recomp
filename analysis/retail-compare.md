@@ -593,23 +593,6 @@ in all 36,480 bytes of both tables (`peekdiff`, retail log copied to
 `A:/AI/ffxii-win/lanes/retail-run/logs/rt-a2-otherchat.log`), the same result
 as the A2 paragraph above, now through the closed-loop queue.
 
-Not run: the retail side of `title.txt` and `load.txt` (retail was in use
-by another chat, then retail runs were stopped after the cursor clip below),
-so the title counter and the full save-block compare have only the recomp
-half. Commands, once the owner allows retail runs again:
-
-```
-bash tools/retail/run_retail.sh title1 tools/retail/queues/title.txt 300
-bash tools/retail/run_retail.sh load1 tools/retail/queues/load.txt 400
-A:/AI/ffxii-win/lanes/retail-run/peekdiff.exe logs/rt-title1.log logs/rc-title2.log
-A:/AI/ffxii-win/lanes/retail-run/peekdiff.exe logs/rt-load1.log logs/rc-load1.log
-```
-
-Expected differences in the save-block snapshot: playtime and clock fields
-(`analysis/formats/save.md`). The XInput proxy in the game folder is still the
-12-01 build; `run_retail.sh` copies the new one (it still plays the old timed
-scripts).
-
 Owner input blocked in compare runs (2026-12-03, after the cursor clip): when
 `ffxii_pad.txt` is present the proxy also redirects the exe's `ClipCursor`
 (slot 0x8C28A8) and `SetCursorPos` (0x8C28B8) to no-ops that return TRUE, and
@@ -625,9 +608,51 @@ checks that the four slots point into the proxy before calling them; the real
 clip rectangle and cursor position did not change. Not covered: a clip set by
 another module in the process (Steam overlay is off; DXGI does not clip). The
 built DLL (SHA-256 3e37ec16...aafb2) is in `A:/AI/ffxii-win/lanes/retail-run`;
-the game folder still holds the 12-01 build until `run_retail.sh` copies it.
-No retail run has used it yet: retail runs wait for the owner's OK.
+`run_retail.sh` copies it into the game folder, where it stays (without
+`ffxii_pad.txt` it passes everything to the system XInput).
 
-Next: the two retail runs above, once the owner allows retail again; then A1 (save round trip to a spare slot)
-with the same queue tools, and A2 on 2-3 more saves (pick them by moving the
-Load list cursor with `until down` on a list counter, still to be found).
+### Retail run `tl1` (2026-12-03, one run, owner approved)
+
+Queue `tools/retail/queues/title_load.txt`: the title half (first Down until
+0x1FD36B4 moves, 17 more Downs, then 18 Ups, each until the counter reaches its
+count) and then `load.txt` in the same launch. Retail started through Steam and
+`retail-wrap` (ghost_launch, hidden desktop), muted by the proxy, PID 210000,
+killed by PID after `q done` at 57 s of queue time.
+
+Mouse safety:
+- `tools/retail/clip_watch.c` (built as `clip_watch.exe` in the run folder)
+  ran alongside: every 250 ms it compares `GetClipCursor` with the virtual
+  screen (-2560,0 to 5120,1440) and would kill the game by PID and release the
+  clip on any difference. Result: 286 polls over 76 s, never clipped (exit 0,
+  `logs/rt-tl1-clipwatch.log`). A check after the run: unclipped.
+- Proxy log: 10 `cursor:` lines in the first 1.7 s, the game's
+  `ClipCursor(rect)` and `SetCursorPos(411, 328)` five times each, all blocked
+  (the proxy logs the first five of each). No `hook:` line: the game did not
+  call `SetWindowsHookExW` in this run.
+- After the run: `ffxii_pad.txt` gone, no FFXII_TZA.exe running.
+
+Comparison (`peekdiff logs/rt-tl1.log logs/rc-tl1.log`, recomp exe
+`ffxii_recomp-hostrcp.exe`, same 51 saves and `GameSetting.ini`):
+- Title input: **37 of 37 step results equal, at the same polls.** Both took
+  the first Down on the 4th press at poll 612; every later step took one press,
+  15 polls apart, up to counter 36 at poll 1137. The load took 2 B presses on
+  both and set story 1270 (0x4F6), map 0x17C at poll 1371.
+- Save block: at poll 2571 (`snap1`, 1,200 polls after the load) **all 353,936
+  bytes of 0x2164280 are identical**, playtime included (it counts frames, and
+  both sides ran the same polls). The only differences in that snapshot are two
+  heap pointers at 0x1FD36A0 and 0x1FD36A8 (low dwords differ, expected).
+- Character tables: retail `snap2` (poll 3171) against recomp `rc-load1`
+  `snap2` (poll 2592, same save and same relative time): 36,488 bytes, 0 differ.
+  The recomp `tl1` run did not reach its own `snap2`: after `snap1` its game
+  ran only 382 more polls in 300 s (load1 ran 600 in about 10 s), with no
+  fatal; cause not found (other lanes loaded the machine; the 354 KB peek
+  runs inside the XInput hook on both runs).
+- One open mismatch: at `title-end` (poll 1197) the recomp has 0x1FD3680 = 1,
+  0x1FD3684 = 2 and a heap pointer at 0x1FD3688, while retail still has zeros
+  there; at `title-first-accepted` (poll 612) both were zero. These words sit
+  next to the title counter; what writes them is not known yet.
+
+Next: find what writes 0x1FD3680..0x1FD368B on the recomp title (a watch from
+poll 612 to 1197), and find why the recomp slowed after `snap1`. Then A1 (save
+round trip to a spare slot) and A2 on 2-3 more saves, each needing a new
+retail OK from the owner.

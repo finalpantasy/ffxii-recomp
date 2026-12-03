@@ -14,11 +14,19 @@ PIDF=/a/AI/ffxii-win/run/retail/game.pid
 if powershell -NoProfile -Command "if (Get-Process -Name FFXII_TZA -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }"; then
   echo "retail is already running (another chat?); not starting" >&2; exit 3
 fi
-cleanup() { rm -f "$X64/ffxii_pad.txt"; }
+cleanup() { rm -f "$X64/ffxii_pad.txt"; touch "$PIDF.stop"; }
 trap cleanup EXIT
+mkdir -p "$R/logs"; wlog=$R/logs/rt-$tag-clipwatch.log
+rm -f "$PIDF" "$PIDF.stop"
+# Clip watchdog (tools/retail/clip_watch.c): kills the game if the cursor is
+# ever confined, whatever the route; refuses to start if it already is.
+"$R/clip_watch.exe" "$(cygpath -w "$PIDF")" "$(cygpath -w "$wlog")" $((secs + 120)) &
+wpid=$!
+sleep 1
+if ! kill -0 $wpid 2>/dev/null; then echo "clip watcher did not start (cursor already clipped?)" >&2; cat "$wlog"; exit 4; fi
 cp "$R/XINPUT9_1_0.dll" "$X64/XINPUT9_1_0.dll" || exit 1
 tr -d '\r' < "$queue" > "$X64/ffxii_pad.txt"
-rm -f "$PIDF" "$X64/ffxii_pad.log"
+rm -f "$X64/ffxii_pad.log"
 /f/steam/steam.exe -applaunch 595520 &
 for _ in $(seq 600); do [ -s "$PIDF" ] && break; sleep 0.1; done
 pid=$(tr -dc 0-9 < "$PIDF" 2>/dev/null)
@@ -31,6 +39,7 @@ while [ $SECONDS -lt $end ] && alive; do
   sleep 1
 done
 taskkill //PID "$pid" //T //F >/dev/null 2>&1
-mkdir -p "$R/logs"; cp "$X64/ffxii_pad.log" "$R/logs/rt-$tag.log" 2>/dev/null
+touch "$PIDF.stop"; wait $wpid; echo "clip watcher exit $? (0 never clipped, 2 clipped and killed)"; cat "$wlog"
+cp "$X64/ffxii_pad.log" "$R/logs/rt-$tag.log" 2>/dev/null
 echo "[run] stopped after $SECONDS s" >> "$R/logs/rt-$tag.log"
 grep -E 'q [0-9]+ poll|q done|mute' "$R/logs/rt-$tag.log" | grep -v ' press ' | tail -30
