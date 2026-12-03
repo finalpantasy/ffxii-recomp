@@ -5,7 +5,8 @@
 // memory either side wrote. Windows x64 hosts only; dev-time.
 //
 //   ffxii_c2_test --exe <FFXII_TZA.exe> [--trials N] [--seed S]
-//                 [--trial K] [--exact-sse-flags] [--verbose] VA...
+//                 [--trial K] [--exact-sse-flags] [--verbose]
+//                 [--abi [--int-return]] [--overrides] [--coverage] VA...
 //
 // Layout (the same addresses natively and in the guest arena, so pointers
 // stored in data mean the same thing on both sides):
@@ -264,6 +265,7 @@ LONGLONG g_qpf = 1;
 // address in .text; trials that complete add theirs to g_cov_seen.
 bool g_cov = false;
 bool g_abi = false;  // --abi: compare only what a Win64 caller sees
+bool g_int_ret = false;  // --int-return: with --abi, xmm0 is not a return value (scratch)
 std::vector<uint32_t> g_cov_trial;  // this trial's addresses (preallocated)
 size_t g_cov_n = 0;
 std::vector<uint8_t> g_cov_seen;   // one byte per .text byte
@@ -526,10 +528,74 @@ void SetupStats(Rng& r, Regs& in) {
   }
 }
 
+// 0x628B40(obj, desc, slot, entries, count): the render thread's
+// constant-buffer fill (analysis/routine-overrides.md). Builds a valid
+// object, descriptor and entry list so trials reach the transpose loops:
+// random inputs alone stop at the early exits. Entries are type '0' (4x3
+// matrices) or '1' (4x4); a few matrices start with the 0xFFFFFFFF end
+// mark, a few destination offsets pass the object's limit, and about one
+// entry in 16 is a plain copy, which calls the memcpy import and so is
+// skipped natively (the in-game verify mode covers that path).
+void SetupCbFill(Rng& r, Regs& in) {
+  const uint64_t obj = kHeap + 0x100000, desc = kHeap + 0x110000;
+  const uint64_t ents = kHeap + 0x120000, dstbuf = kHeap + 0x200000;
+  const uint64_t srcbase = kHeap + 0x300000;
+  in.r[1] = obj;
+  in.r[2] = desc;
+  in.r[8] = r.Below(4);
+  in.r[9] = ents;
+  SetBoth<uint64_t>(obj + 0x10, dstbuf);
+  SetBoth<uint32_t>(obj + 0x28, 0x6000 + r.Below(0x2000));
+  SetBoth<uint64_t>(desc + 0x28, r.Below(16) ? 1 + r.Below(1000) : 0);
+  SetBoth<uint64_t>(desc + 0x38 + in.r[8] * 8, srcbase);
+  const uint32_t n = 1 + r.Below(8);
+  SetBoth<uint16_t>(kStackEntry + 0x20, uint16_t(n));  // 5th argument
+  for (uint32_t i = 0; i < n; i++) {
+    const uint64_t e = ents + i * 16;
+    const uint32_t kind = r.Below(16);
+    const uint8_t type = kind == 0 ? uint8_t('A' + r.Below(8)) : kind < 8 ? 0x30 : 0x31;
+    const uint32_t stride = type == 0x30 ? 48 : 64;
+    const uint32_t m = r.Below(10);
+    const uint32_t srcoff = (r.Below(0x6000)) & ~3u;
+    SetBoth<uint16_t>(e + 0, uint16_t(srcoff));
+    SetBoth<uint32_t>(e + 4, (r.Below(0x7000)) & ~15u);
+    SetBoth<uint32_t>(e + 8, type == 0x30 || type == 0x31 ? m * stride + r.Below(r.Below(4) ? 1 : stride)
+                                                         : 4 * (1 + r.Below(32)));
+    SetBoth<uint8_t>(e + 12, type);
+    for (uint32_t j = 0; j < m; j++)
+      SetBoth<uint32_t>(srcbase + srcoff + j * stride,
+                        r.Below(12) ? uint32_t(r.Word(0)) : 0xFFFFFFFFu);
+  }
+}
+
+// 0x217150(out, b, a): 4x4 float matrix product. Valid pointers, sometimes
+// aliased (out == a or out == b), with ordinary values, zeros, infinities
+// and an occasional NaN (the override passes those to the lifted body).
+void SetupMat4(Rng& r, Regs& in) {
+  uint64_t p[3];
+  for (uint64_t& v : p) v = kHeap + 0x100000 + (r.Below(0x10000) & ~3u);
+  const uint32_t alias = r.Below(8);
+  if (alias == 0) p[0] = p[1];
+  if (alias == 1) p[0] = p[2];
+  for (int m = 1; m < 3; m++)
+    for (int i = 0; i < 16; i++) {
+      float f = r.Float();
+      const uint32_t k = r.Below(64);
+      if (k == 0) f = __builtin_inff();
+      if (k == 1) f = -__builtin_inff();
+      SetBoth<float>(p[m] + 4 * i, f);
+    }
+  in.r[1] = p[0];
+  in.r[2] = p[1];
+  in.r[8] = p[2];
+}
+
 using Setup = void (*)(Rng&, Regs&);
 Setup SetupFor(uint64_t va) {
   if (va == 0x3D8E50) return SetupRng;
   if (va == 0x2FEF30) return SetupStats;
+  if (va == 0x628B40) return SetupCbFill;
+  if (va == 0x217150) return SetupMat4;
   return nullptr;
 }
 
@@ -646,7 +712,7 @@ Outcome Trial(uint64_t va, recomp::GuestFn fn, uint64_t seed, uint64_t k, bool v
           std::snprintf(why, sizeof why, "%s lifted %llX native %llX", kRegName[i],
                         (unsigned long long)*cr[i], (unsigned long long)out.r[i]);
       for (int i = 0; i < 16 && !*why; i++)
-        if ((!g_abi || i == 0 || i >= 6) && std::memcmp(c.xmm[i].b, out.xmm[i], 16)) {
+        if ((!g_abi || (i == 0 && !g_int_ret) || i >= 6) && std::memcmp(c.xmm[i].b, out.xmm[i], 16)) {
           uint64_t l[2], n[2];
           std::memcpy(l, c.xmm[i].b, 16);
           std::memcpy(n, out.xmm[i], 16);
@@ -737,6 +803,7 @@ int main(int argc, char** argv) {
     else if (a == "--sabotage") g_sabotage = std::strtoull(val(), nullptr, 16);
     else if (a == "--exact-sse-flags") exact = true;
     else if (a == "--abi") g_abi = true;
+    else if (a == "--int-return") g_int_ret = true;
     else if (a == "--overrides") overrides = true;
     else vas.push_back(std::strtoull(a.c_str(), nullptr, 16));
   }

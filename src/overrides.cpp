@@ -20,8 +20,15 @@
 #include <mutex>
 #include <vector>
 
+#include <immintrin.h>
+
 #define RECOMP_LIFT_X64 1
 #include "x86/lifted.h"
+#include "x86/sse_quiet.h"
+
+// Float overrides must round exactly like the retail mulss/addss sequence:
+// no fused multiply-add, whatever -march allows.
+#pragma clang fp contract(off)
 
 namespace ffxii::overrides {
 namespace {
@@ -81,7 +88,7 @@ bool g_verify = false;
 // bits (movss), so the copies are integer moves. rax follows the retail
 // register flow (see the asm at 0x628BB0-0x6294F7): low byte 1 at the end.
 template <class Sink>
-void Body628B40(Ctx& c, Sink& out) {
+bool Body628B40(Ctx& c, Sink& out) {
   uint64_t rax = c.rax;
   if (Rd<uint64_t>(c.rdx + 0x28) != 0) {
     const uint64_t r14 = Rd<uint64_t>(c.rdx + 0x38 + int64_t(int32_t(uint32_t(c.r8))) * 8);
@@ -130,30 +137,77 @@ void Body628B40(Ctx& c, Sink& out) {
   }
   c.rax = (rax & ~0xFFull) | 1;
   Ret(c);
+  return true;
+}
+
+// ---------------------------------------------------------------------
+// 0x217150: 4x4 float matrix product on the game thread (hotprof fight
+// run 2026-12-03: the second-busiest game-thread function).
+//   void f(float out[16] /*rcx*/, const float b[16] /*rdx*/, const float a[16] /*r8*/)
+//   out[i][j] = ((a[i][0]*b[0][j] + a[i][1]*b[1][j]) + a[i][2]*b[2][j]) + a[i][3]*b[3][j]
+// Retail reads every input before the first store, so out may alias a or
+// b. Each element is rounded exactly as the scalar retail code rounds it,
+// so four lanes at a time give the same bits, with two exceptions that go
+// to the lifted body instead: a NaN input (retail's operand order picks
+// which NaN payload survives) and a guest MXCSR other than the default
+// with lazy flags (the lifted code then keeps exact exception flags).
+// Left behind like retail: xmm0 = row 3 of out, rax = rsp at entry,
+// r11 = rax - 8.
+template <class Sink>
+bool Body217150(Ctx& c, Sink& out) {
+  if (!recomp::sse::quiet::Lazy(c)) return false;
+  __m128 a[4], b[4];
+  __m128 nan = _mm_setzero_ps();
+  for (int i = 0; i < 4; i++) {
+    a[i] = _mm_loadu_ps(reinterpret_cast<const float*>(G(c.r8 + 16 * i)));
+    b[i] = _mm_loadu_ps(reinterpret_cast<const float*>(G(c.rdx + 16 * i)));
+    nan = _mm_or_ps(nan, _mm_cmpunord_ps(a[i], b[i]));
+  }
+  if (_mm_movemask_ps(nan)) return false;
+  alignas(16) float r[16];
+  for (int i = 0; i < 4; i++) {
+    const float* ai = reinterpret_cast<const float*>(&a[i]);
+    __m128 s = _mm_add_ps(_mm_mul_ps(_mm_set1_ps(ai[0]), b[0]), _mm_mul_ps(_mm_set1_ps(ai[1]), b[1]));
+    s = _mm_add_ps(s, _mm_mul_ps(_mm_set1_ps(ai[2]), b[2]));
+    s = _mm_add_ps(s, _mm_mul_ps(_mm_set1_ps(ai[3]), b[3]));
+    _mm_store_ps(r + 4 * i, s);
+  }
+  out.Write(c.rcx, r, sizeof r);
+  std::memcpy(c.xmm[0].b, r + 12, 16);
+  c.rax = c.rsp;
+  c.r11 = c.rsp - 8;
+  Ret(c);
+  return true;
 }
 
 // Each override: Body<Sink> above, then this wrapper. In verify mode the
 // override runs into a Record on a copy of the registers, the lifted body
 // (orig) runs for real, and every recorded byte, rax and rsp are compared.
-template <void (*Body)(Ctx&, Direct&), void (*BodyRec)(Ctx&, Record&), int kSlot>
+template <bool (*Body)(Ctx&, Direct&), bool (*BodyRec)(Ctx&, Record&), int kSlot, bool kXmm0>
 void Wrap(Ctx& c);
 
 recomp::GuestFn g_orig[8];
 VerifyStats g_vstats[8];
+std::atomic<uint64_t> g_declined[8];
 const char* g_vname[8];
 
-template <void (*Body)(Ctx&, Direct&), void (*BodyRec)(Ctx&, Record&), int kSlot>
+template <bool (*Body)(Ctx&, Direct&), bool (*BodyRec)(Ctx&, Record&), int kSlot, bool kXmm0>
 void Wrap(Ctx& c) {
   if (!g_verify) {
     Direct d;
-    Body(c, d);
+    if (!Body(c, d)) g_orig[kSlot](c);
     return;
   }
   Ctx mine = c;
   Record rec;
-  BodyRec(mine, rec);
+  if (!BodyRec(mine, rec)) {
+    g_declined[kSlot]++;
+    g_orig[kSlot](c);
+    return;
+  }
   g_orig[kSlot](c);
-  bool ok = mine.rax == c.rax && mine.rsp == c.rsp;
+  bool ok = mine.rax == c.rax && mine.rsp == c.rsp &&
+            (!kXmm0 || std::memcmp(mine.xmm[0].b, c.xmm[0].b, 16) == 0);
   for (const Record::W& w : rec.w)
     if (std::memcmp(G(w.va), w.b.data(), w.b.size())) ok = false;
   const uint64_t n = ++g_vstats[kSlot].calls;
@@ -165,8 +219,9 @@ void Wrap(Ctx& c) {
                    (unsigned long long)c.rax, rec.w.size());
   }
   if ((n & (n - 1)) == 0 && n >= 1024)
-    std::fprintf(stderr, "[overrides] verify %s: %llu calls, %llu mismatches\n", g_vname[kSlot],
-                 (unsigned long long)n, (unsigned long long)g_vstats[kSlot].bad.load());
+    std::fprintf(stderr, "[overrides] verify %s: %llu calls, %llu mismatches, %llu passed to the lifted body\n",
+                 g_vname[kSlot], (unsigned long long)n, (unsigned long long)g_vstats[kSlot].bad.load(),
+                 (unsigned long long)g_declined[kSlot].load());
 }
 
 struct Override {
@@ -177,7 +232,8 @@ struct Override {
 
 // Filled in from hotprof rankings; one row per verified override.
 const Override kOverrides[] = {
-    {0x628B40, Wrap<Body628B40<Direct>, Body628B40<Record>, 0>, "constant-buffer fill (matrix transposes)"},
+    {0x628B40, Wrap<Body628B40<Direct>, Body628B40<Record>, 0, false>, "constant-buffer fill (matrix transposes)"},
+    {0x217150, Wrap<Body217150<Direct>, Body217150<Record>, 1, true>, "4x4 matrix product"},
 };
 
 }  // namespace

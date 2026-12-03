@@ -101,6 +101,16 @@ Checks:
 - C2 `--abi --overrides`: 344 compared, 0 mismatches, for seed 1 and seed 7. Random inputs
   only reach the early exits (56 retail instructions), so C2 alone does not cover the copy
   paths.
+- C2 with a built input (`SetupCbFill` in `tests/c2_func_test.cpp`): a valid object,
+  descriptor and 1-8 entries of types '0' and '1', with end marks, destination offsets past
+  the limit and a few plain copies. The plain copies call the memcpy import, so those trials
+  are skipped natively; the in-game verify mode covers that path. Results:
+  - lifted body: 1,538 compared, 0 mismatches, 476 distinct retail instructions run;
+  - override, `--abi --int-return --overrides`: seed 1 1,538 and seed 7 3,889 compared, 0
+    mismatches.
+
+  `--int-return` leaves xmm0 out of the `--abi` compare. A Win64 function that returns an
+  integer leaves xmm0 as scratch, and retail leaves its last loaded float there.
 - In-game verify run (`FFXII_OVERRIDE_VERIFY=1`, `fight7.txt` at `--fps 120`, 300 s,
   `win-ovverify.log`): 4,194,304 calls, 0 mismatches, no fatal.
 - A/B profile (`prof-abon` with the override, `prof-aboff` with `--no-overrides`; same
@@ -117,3 +127,32 @@ Checks:
   The override halves the function's own code. Part of the time moves into `memmove`, which
   the override calls for plain copies where the lifted body inlines them. Measure the
   per-frame render-thread time again at low machine load before counting this as a gain.
+
+### 0x217150: 4x4 matrix product
+
+This is the second-busiest game-thread function in the fight profile (3.0% of the thread).
+It is straight-line scalar SSE:
+
+`out[i][j] = ((a[i][0]*b[0][j] + a[i][1]*b[1][j]) + a[i][2]*b[2][j]) + a[i][3]*b[3][j]`
+
+Here out is rcx, b is rdx and a is r8. Retail reads every input before its first store, so
+out may alias a or b.
+
+The override computes each row four lanes at a time with the same products and the same
+addition order. With no NaN input, IEEE rounding gives the same bits whatever the operand
+order, so the results match. Two cases go to the lifted body instead:
+- a NaN input, because retail's operand order decides which NaN payload survives;
+- a guest MXCSR other than the default with lazy flags (`sse::quiet::Lazy`).
+
+`overrides.cpp` turns off FP contraction, so `-march` with FMA cannot fuse the products.
+Like retail, the override leaves xmm0 = row 3 of out, rax = rsp at entry and r11 = rax - 8.
+
+C2 (`SetupMat4`: valid and sometimes aliased pointers, with zeros, infinities and occasional
+NaNs):
+- lifted body: 5,000 compared, 0 mismatches;
+- override, `--abi --overrides` with xmm0 compared: seed 1 and seed 7, 5,000 each, 0
+  mismatches.
+
+In-game verify run with both overrides (`win-ovverify2.log`, `fight7.txt` at `--fps 120`,
+300 s): 1,048,576 calls each, 0 mismatches, no fatal. That build's summary line did not yet
+count the calls passed to the lifted body (NaN input or a non-default MXCSR).
