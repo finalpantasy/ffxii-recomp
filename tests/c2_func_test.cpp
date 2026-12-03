@@ -40,6 +40,7 @@
 #include "x86/lifted.h"
 #include "x86/runtime.h"
 #include "x86/sse_quiet.h"
+#include "../src/overrides.h"
 
 namespace {
 
@@ -262,6 +263,7 @@ LONGLONG g_qpf = 1;
 // --coverage: the native run single-steps (TF) and logs every instruction
 // address in .text; trials that complete add theirs to g_cov_seen.
 bool g_cov = false;
+bool g_abi = false;  // --abi: compare only what a Win64 caller sees
 std::vector<uint32_t> g_cov_trial;  // this trial's addresses (preallocated)
 size_t g_cov_n = 0;
 std::vector<uint8_t> g_cov_seen;   // one byte per .text byte
@@ -635,12 +637,16 @@ Outcome Trial(uint64_t va, recomp::GuestFn fn, uint64_t seed, uint64_t k, bool v
                     g_fault_code == 0xC0DE7135 ? "timeout" : "fault",
                     (unsigned long long)g_fault_rip, (unsigned long long)g_fault_addr);
     } else {
+      // --abi (routine overrides, src/overrides.cpp): only what a Win64
+      // caller can see is compared: rax, the nonvolatile registers, xmm0
+      // and xmm6-15. Volatile registers hold leftovers of the body.
+      constexpr uint32_t kAbiRegs = 0xF0F9;  // rax rbx rsp rbp rsi rdi r12-r15
       for (int i = 0; i < 16 && !*why; i++)
-        if (*cr[i] != out.r[i])
+        if ((!g_abi || (kAbiRegs >> i & 1)) && *cr[i] != out.r[i])
           std::snprintf(why, sizeof why, "%s lifted %llX native %llX", kRegName[i],
                         (unsigned long long)*cr[i], (unsigned long long)out.r[i]);
       for (int i = 0; i < 16 && !*why; i++)
-        if (std::memcmp(c.xmm[i].b, out.xmm[i], 16)) {
+        if ((!g_abi || i == 0 || i >= 6) && std::memcmp(c.xmm[i].b, out.xmm[i], 16)) {
           uint64_t l[2], n[2];
           std::memcpy(l, c.xmm[i].b, 16);
           std::memcpy(n, out.xmm[i], 16);
@@ -677,8 +683,15 @@ Outcome Trial(uint64_t va, recomp::GuestFn fn, uint64_t seed, uint64_t k, bool v
         // below rsp: --coverage leaves that range out.
         if (!(g_cov && p >= kStack && p < kStackEntry) &&
             std::memcmp(N(p), L(p), kPage)) {
+          // --abi: the callee's own frame below the return address and its
+          // 32-byte home space above it are dead after the return.
+          auto dead = [&](uint64_t a) {
+            return g_abi && a >= kStack && a < kStackEntry + 0x20 &&
+                   !(a >= kStackEntry - 8 && a < kStackEntry);
+          };
           uint64_t o = 0;
-          while (N(p)[o] == L(p)[o]) o++;
+          while (o < kPage && (N(p)[o] == L(p)[o] || dead(p + o))) o++;
+          if (o == kPage) continue;
           std::snprintf(why, sizeof why, "memory at %llX: lifted %02X native %02X",
                         (unsigned long long)(p + o), L(p)[o], N(p)[o]);
           break;
@@ -710,7 +723,7 @@ int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   const char* exe = nullptr;
   uint64_t trials = 3000, seed = 1, only = ~0ull;
-  bool verbose = false, exact = false;
+  bool verbose = false, exact = false, overrides = false;
   std::vector<uint64_t> vas;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
@@ -723,6 +736,8 @@ int main(int argc, char** argv) {
     else if (a == "--coverage") g_cov = true;
     else if (a == "--sabotage") g_sabotage = std::strtoull(val(), nullptr, 16);
     else if (a == "--exact-sse-flags") exact = true;
+    else if (a == "--abi") g_abi = true;
+    else if (a == "--overrides") overrides = true;
     else vas.push_back(std::strtoull(a.c_str(), nullptr, 16));
   }
   if (!exe || vas.empty()) {
@@ -780,6 +795,7 @@ int main(int argc, char** argv) {
     g_lifted[recomp::kLiftedFunctions[i].va] = recomp::kLiftedFunctions[i].fn;
   recomp::sse::g_lazy_flags = !exact && recomp::sse::kNativeSse;
   if (recomp::sse::g_lazy_flags) recomp::sse::EnsureHostMxcsr();
+  if (overrides) ffxii::overrides::Install();
   std::printf("lifted functions: %zu; SSE flags %s; seed %llu\n", g_lifted.size(),
               recomp::sse::g_lazy_flags ? "lazy (game default)" : "exact",
               (unsigned long long)seed);

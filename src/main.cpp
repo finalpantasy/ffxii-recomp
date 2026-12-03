@@ -6,6 +6,7 @@
 #include "mod_index.h"
 #include "mod_lab.h"
 #include "native_mods.h"
+#include "overrides.h"
 #include "text_mods.h"
 #include "runtime/platform.h"
 #include "win32/process.h"
@@ -83,6 +84,8 @@ int main(int argc, char** argv) {
       SetSwitch("FFXII_MODS_LOG", "1");
     } else if (arg == "--mods-list") {
       mods_list = true;
+    } else if (arg == "--no-overrides") {
+      SetSwitch("FFXII_NO_OVERRIDES", "1");
     } else if (arg == "--no-native-mods") {
       SetSwitch("FFXII_MODS_NO_NATIVE", "1");
     } else if (arg == "--luau-interp") {
@@ -162,6 +165,9 @@ int main(int argc, char** argv) {
   game.exe_name = "FFXII_TZA.exe";
   // The game opens its archive as "../FFXII_TZA.vbf", relative to x64.
   game.exe_dir = "x64";
-  game.before_entry = ffxii::LoadNativeModules;
+  game.before_entry = [] {
+    ffxii::overrides::Install();
+    ffxii::LoadNativeModules();
+  };
   return recomp::RunProcess(game, exe.string(), game_dir.string(), game_args);
 }

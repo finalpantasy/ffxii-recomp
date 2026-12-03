@@ -1,0 +1,104 @@
+# Routine overrides and the profiling loop
+
+Started 2026-12-03. The loop has three steps: profile a scripted run, replace the hottest lifted
+functions with hand-written C++, then check each replacement against retail and the lifted body.
+
+## Profiling: tools/hotprof
+
+`tools/hotprof` is a Rust sampling profiler; build it with
+`cargo build --release`, target dir `A:/AI/ffxii-win/cargo-target`. It replaces the
+scratch `ripsample.py`, which was lost with an old scratchpad, so the two could not be
+timed on the same capture.
+
+- Each second it reads every thread's CPU time with `GetThreadTimes` and samples only the
+  threads that used over 2% of a core. Suspending an idle BelowNormal thread on a loaded
+  machine waits for that thread's next time slice: the first version sampled all ~90 threads
+  and managed one tick every 4.6 s.
+- It suspends the thread, reads its context and walks the host stack with its own x64
+  unwinder (`src/unwind.rs`). The unwinder reads each module's `.pdata` once and names system
+  addresses from the module export tables. It does not use dbghelp.
+- Per thread it ranks:
+  - `leaf`: the function executing.
+  - `owner`: the innermost lifted `f_XXXXXXXX` on the stack, so runtime helpers and
+    D3D calls count toward their game caller.
+  - `incl`: every lifted function on the stack.
+- Wait samples (`Nt*Wait*`, `Delay`, `Remove`) count as idle.
+
+`tools/profile_run.sh <tag> <script> <delay> <secs> [run-secs] [ENV=..]` runs the recomp
+through `build/run/run-win.sh` (hidden desktop, muted, BelowNormal) and samples it. It writes
+`A:/AI/ffxii-win/run/prof-<tag>.txt` (demangled) and `.tsv`, with the machine load at the start
+and end of sampling.
+
+### First profile (2026-12-03, `prof-fight1`, `fight7.txt` from the Inner Ward save, `--fps 120`)
+
+The machine was at 100% load from other sessions, so CPU % and fps from this run are not
+valid. The rankings within each thread are what count.
+
+- Sampling: 180 Hz, 10,794 ticks over 60 s, 31.6% of one core.
+- Game thread: 60% of a core. The profile is flat: the top owner is `f_001E2AF0` at 3.0%, then
+  `f_005FD5F0` 2.6% and `f_00217150` 2.3%. No single override there gains much.
+- Render thread: 45% of a core.
+
+| Owner | Share | What it is |
+| --- | --- | --- |
+| `f_00629E50` | 12.0% | mostly D3D calls (its own code is 1.5%) |
+| `f_00628B40` | 9.6% | 7.0% its own code |
+| `f_005CD650` | 5.2% | |
+| `f_0062CB40` | 4.5% | |
+
+Top leaves on the render thread:
+
+| Leaf | Share |
+| --- | --- |
+| `recomp::com::LookupRaw` | 7.1% |
+| `f_00628B40` | 7.0% |
+| NVIDIA driver | 6.3% |
+| `D3DKMTQueryResourceInfo` | 5.7% |
+| `__dynamic_cast` | 3.0% |
+| `hle::CallThunk` | 3.0% |
+
+The SwARc COM forwarding layer (`LookupRaw` plus `__dynamic_cast` plus `CallThunk`) is about
+13% of the render thread, more than any single lifted function.
+
+## Overrides: src/overrides.cpp
+
+Each override is installed with SwARc `SetEntryHook`. Every lifted function starts with an
+entry-hook check (manifest `entry_hooks`), so this needs no relift: direct calls, indirect
+calls and the dispatcher all reach the override. Install runs before native mods load, so mod
+hooks on the same function wrap it.
+
+Switches:
+- `--no-overrides` (`FFXII_NO_OVERRIDES=1`) goes back to every lifted body.
+- `FFXII_OVERRIDE_VERIFY=1` runs each override into a write record. Then the lifted body runs
+  for real, and the override's recorded bytes, rax and rsp are compared with what the lifted
+  body produced. That checks the override on live game data. Mismatches are logged, and a
+  summary prints at every power-of-two call count from 1,024 up.
+
+An override must match retail on everything a Win64 caller can observe:
+- rax (or xmm0);
+- the nonvolatile registers rbx, rbp, rsi, rdi, r12-r15 and xmm6-15;
+- rsp after the `ret`;
+- memory, except the callee's dead stack frame and home space.
+
+`ffxii_c2_test --abi --overrides VA` checks exactly that against the retail machine code. Do
+not override XMM-clean functions: a hook on one turns off the XMM-clean call fast path for the
+whole game.
+
+### 0x628B40: constant-buffer fill
+
+This fills one constant buffer from a descriptor table on the render thread. Each 16-byte
+entry gives a u16 source offset, a u32 destination offset, a u32 size and a type byte:
+
+- type '0': transposes size/48 matrices from 4x3 to 3x4.
+- type '1': transposes size/64 4x4 matrices.
+- any other type: memcpy.
+
+A matrix whose first dword is 0xFFFFFFFF ends its entry. The floats move as bits, so the
+override uses integer copies. rax follows the retail register flow exactly. It returns al = 1,
+and the upper bits come from the last `mul`, memcpy or unrolled-loop counter.
+
+Checks:
+- C2 `--abi --overrides`: 344 compared, 0 mismatches, for seed 1 and seed 7. Random inputs
+  only reach the early exits (56 retail instructions), so C2 alone does not cover the copy
+  paths.
+- In-game verify run: see the results below.

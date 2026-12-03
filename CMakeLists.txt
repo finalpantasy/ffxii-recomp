@@ -8,6 +8,15 @@ set(FFXII_SYMBOLS "${CMAKE_CURRENT_SOURCE_DIR}/analysis/maps" CACHE PATH "FFXII 
 # Lifter output to build from (a second tree allows A/B builds of lifter options).
 set(FFXII_GENERATED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/generated/full" CACHE PATH "Generated lifted code directory")
 set(CMAKE_LINK_DEPENDS_NO_SHARED ON)
+# Host CPU target for every C/C++ file, SwARc runtime and lifted code alike.
+# Empty (the default, and what releases use) keeps the compiler's baseline
+# x86-64 so the exe runs on any 64-bit PC. "native" tunes a local build to
+# this machine (-march=native); x86-64-v3 and similar levels also work. The
+# guest CPU the game sees (SwARc Cpuid64) does not change with this.
+set(FFXII_HOST_ARCH "" CACHE STRING "Host -march for local builds (empty = portable baseline)")
+if(FFXII_HOST_ARCH)
+    add_compile_options("-march=${FFXII_HOST_ARCH}")
+endif()
 add_subdirectory("${SWARC_DIR}" swarc)
 
 # Host test for mod discovery and ordering (no game files needed).
@@ -123,7 +132,7 @@ if(TARGET ffxii_wasm_mods AND CMAKE_C_COMPILER_ID MATCHES "Clang")
 endif()
 
 if(EXISTS "${FFXII_GENERATED_DIR}/table.cpp")
-    recomp_add_lifted(ffxii_lifted "${FFXII_GENERATED_DIR}" src/mods.cpp src/fps_menu.cpp src/mod_index.cpp ${FFXII_TEXT_SOURCES} src/probe.cpp src/frame_rate.cpp src/watch.cpp src/cbscan.cpp src/direct_hooks.cpp)
+    recomp_add_lifted(ffxii_lifted "${FFXII_GENERATED_DIR}" src/mods.cpp src/fps_menu.cpp src/mod_index.cpp ${FFXII_TEXT_SOURCES} src/probe.cpp src/frame_rate.cpp src/watch.cpp src/cbscan.cpp src/direct_hooks.cpp src/overrides.cpp)
     # MSYS2 clang 23's SLP vectorizer crashes (access violation) on many
     # lifted functions once XMM registers live in locals (2026-11-26:
     # f_007422F0, f_007AF740, f_007651F0 and others), so generated files
