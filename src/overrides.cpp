@@ -22,6 +22,10 @@
 
 #define RECOMP_LIFT_X64 1
 #include "x86/lifted.h"
+#include "x86/sse_quiet.h"
+
+// Float overrides must round exactly like the retail mulss/addss: no FMA.
+#pragma clang fp contract(off)
 
 namespace ffxii::overrides {
 namespace {
@@ -81,7 +85,7 @@ bool g_verify = false;
 // bits (movss), so the copies are integer moves. rax follows the retail
 // register flow (see the asm at 0x628BB0-0x6294F7): low byte 1 at the end.
 template <class Sink>
-void Body628B40(Ctx& c, Sink& out) {
+bool Body628B40(Ctx& c, Sink& out) {
   uint64_t rax = c.rax;
   if (Rd<uint64_t>(c.rdx + 0x28) != 0) {
     const uint64_t r14 = Rd<uint64_t>(c.rdx + 0x38 + int64_t(int32_t(uint32_t(c.r8))) * 8);
@@ -130,28 +134,65 @@ void Body628B40(Ctx& c, Sink& out) {
   }
   c.rax = (rax & ~0xFFull) | 1;
   Ret(c);
+  return true;
+}
+
+// ---------------------------------------------------------------------
+// Float overrides below need the default guest MXCSR (masked, round to
+// nearest, no DAZ/FTZ) and lazy SSE flags; otherwise (or on --exact-sse-flags)
+// they return false and the lifted body runs, since it keeps sticky flags.
+inline bool FloatOk(const Ctx& c) { return recomp::sse::quiet::Lazy(c); }
+
+// 0x1E25F0: AND of the box outcodes of 8 spheres (x, y, z, r); pointers in
+// rcx, rdx, r8, r9 and the stack arguments at rsp+0x28..0x40 (2.9% of the
+// game thread). Per sphere: 1 x-r>0, 2 y-r>0, 4 z-r>0, 8 x+r<0, 0x10 y+r<0,
+// 0x20 z+r<0. Retail is branchless comiss + cmova/seta; comiss with a NaN is
+// unordered, which no `a` condition takes, and C++ `>` is false for NaN too.
+// Result in eax, zero-extended. No memory writes.
+inline uint32_t Outcode(uint64_t p) {
+  const float x = Rd<float>(p), y = Rd<float>(p + 4), z = Rd<float>(p + 8), w = Rd<float>(p + 12);
+  uint32_t m = 0;
+  m |= (x - w > 0.0f) ? 0x01u : 0u;
+  m |= (y - w > 0.0f) ? 0x02u : 0u;
+  m |= (z - w > 0.0f) ? 0x04u : 0u;
+  m |= (0.0f > x + w) ? 0x08u : 0u;
+  m |= (0.0f > y + w) ? 0x10u : 0u;
+  m |= (0.0f > z + w) ? 0x20u : 0u;
+  return m;
+}
+template <class Sink>
+bool Body1E25F0(Ctx& c, Sink&) {
+  if (!FloatOk(c)) return false;
+  uint32_t m = Outcode(c.rcx) & Outcode(c.rdx) & Outcode(c.r8) & Outcode(c.r9);
+  for (int i = 0; i < 4; i++) m &= Outcode(Rd<uint64_t>(c.rsp + 0x28 + 8 * i));
+  c.rax = m;
+  Ret(c);
+  return true;
 }
 
 // Each override: Body<Sink> above, then this wrapper. In verify mode the
 // override runs into a Record on a copy of the registers, the lifted body
 // (orig) runs for real, and every recorded byte, rax and rsp are compared.
-template <void (*Body)(Ctx&, Direct&), void (*BodyRec)(Ctx&, Record&), int kSlot>
+template <bool (*Body)(Ctx&, Direct&), bool (*BodyRec)(Ctx&, Record&), int kSlot>
 void Wrap(Ctx& c);
 
 recomp::GuestFn g_orig[8];
 VerifyStats g_vstats[8];
 const char* g_vname[8];
 
-template <void (*Body)(Ctx&, Direct&), void (*BodyRec)(Ctx&, Record&), int kSlot>
+template <bool (*Body)(Ctx&, Direct&), bool (*BodyRec)(Ctx&, Record&), int kSlot>
 void Wrap(Ctx& c) {
   if (!g_verify) {
     Direct d;
-    Body(c, d);
+    if (!Body(c, d)) g_orig[kSlot](c);  // declined: the lifted body runs
     return;
   }
   Ctx mine = c;
   Record rec;
-  BodyRec(mine, rec);
+  if (!BodyRec(mine, rec)) {
+    g_orig[kSlot](c);
+    return;
+  }
   g_orig[kSlot](c);
   bool ok = mine.rax == c.rax && mine.rsp == c.rsp;
   for (const Record::W& w : rec.w)
@@ -178,6 +219,7 @@ struct Override {
 // Filled in from hotprof rankings; one row per verified override.
 const Override kOverrides[] = {
     {0x628B40, Wrap<Body628B40<Direct>, Body628B40<Record>, 0>, "constant-buffer fill (matrix transposes)"},
+    {0x1E25F0, Wrap<Body1E25F0<Direct>, Body1E25F0<Record>, 1>, "8-sphere outcode AND (cull test)"},
 };
 
 }  // namespace

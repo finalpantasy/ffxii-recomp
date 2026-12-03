@@ -5,7 +5,8 @@
 // memory either side wrote. Windows x64 hosts only; dev-time.
 //
 //   ffxii_c2_test --exe <FFXII_TZA.exe> [--trials N] [--seed S]
-//                 [--trial K] [--exact-sse-flags] [--verbose] VA...
+//                 [--trial K] [--exact-sse-flags] [--verbose]
+//                 [--abi [--int-ret]] [--overrides] VA...
 //
 // Layout (the same addresses natively and in the guest arena, so pointers
 // stored in data mean the same thing on both sides):
@@ -264,6 +265,7 @@ LONGLONG g_qpf = 1;
 // address in .text; trials that complete add theirs to g_cov_seen.
 bool g_cov = false;
 bool g_abi = false;  // --abi: compare only what a Win64 caller sees
+bool g_abi_xmm0 = true;  // --int-ret: the function returns no float, so xmm0 is scratch
 std::vector<uint32_t> g_cov_trial;  // this trial's addresses (preallocated)
 size_t g_cov_n = 0;
 std::vector<uint8_t> g_cov_seen;   // one byte per .text byte
@@ -526,10 +528,37 @@ void SetupStats(Rng& r, Regs& in) {
   }
 }
 
+// Routine overrides (src/overrides.cpp), perf lane.
+// 0x1E25F0(s0..s7): AND of the box outcodes of 8 spheres (x, y, z, r), the
+// pointers in rcx, rdx, r8, r9 and the stack arguments. Spheres cluster
+// around an offset so the AND is often nonzero; some use edge-case floats.
+void SetupCull8(Rng& r, Regs& in) {
+  float o[3];
+  for (float& v : o) v = float(int(r.Below(5)) - 2) * 1.5f;
+  uint64_t p[8];
+  for (uint64_t& q : p) {
+    q = kHeap + (r.Below(0x3FF000) & ~3u);
+    bool edge = r.Below(8) == 0;
+    for (int i = 0; i < 4; i++) {
+      float f = edge ? r.Float()
+                     : (float(r.Below(1u << 24)) / float(1u << 24) - 0.5f) * 2.0f;
+      if (!edge && i < 3) f += o[i];
+      if (!edge && i == 3) f = f * 0.75f + 0.25f;  // radius about -0.5 .. 1
+      SetBoth<float>(q + 4 * i, f);
+    }
+  }
+  in.r[1] = p[0];
+  in.r[2] = p[1];
+  in.r[8] = p[2];
+  in.r[9] = p[3];
+  for (int i = 0; i < 4; i++) SetBoth<uint64_t>(kStackEntry + 0x20 + 8 * i, p[4 + i]);
+}
+
 using Setup = void (*)(Rng&, Regs&);
 Setup SetupFor(uint64_t va) {
   if (va == 0x3D8E50) return SetupRng;
   if (va == 0x2FEF30) return SetupStats;
+  if (va == 0x1E25F0) return SetupCull8;
   return nullptr;
 }
 
@@ -646,7 +675,7 @@ Outcome Trial(uint64_t va, recomp::GuestFn fn, uint64_t seed, uint64_t k, bool v
           std::snprintf(why, sizeof why, "%s lifted %llX native %llX", kRegName[i],
                         (unsigned long long)*cr[i], (unsigned long long)out.r[i]);
       for (int i = 0; i < 16 && !*why; i++)
-        if ((!g_abi || i == 0 || i >= 6) && std::memcmp(c.xmm[i].b, out.xmm[i], 16)) {
+        if ((!g_abi || (i == 0 && g_abi_xmm0) || i >= 6) && std::memcmp(c.xmm[i].b, out.xmm[i], 16)) {
           uint64_t l[2], n[2];
           std::memcpy(l, c.xmm[i].b, 16);
           std::memcpy(n, out.xmm[i], 16);
@@ -738,6 +767,7 @@ int main(int argc, char** argv) {
     else if (a == "--exact-sse-flags") exact = true;
     else if (a == "--abi") g_abi = true;
     else if (a == "--overrides") overrides = true;
+    else if (a == "--int-ret") g_abi_xmm0 = false;
     else vas.push_back(std::strtoull(a.c_str(), nullptr, 16));
   }
   if (!exe || vas.empty()) {
