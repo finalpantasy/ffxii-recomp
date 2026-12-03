@@ -4,3 +4,4 @@
 *.patch text eol=lf
 *.cmake text eol=lf
 CMakeLists.txt text eol=lf
+analysis/maps/lifter.manifest text eol=lf
