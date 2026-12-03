@@ -1,0 +1,224 @@
+From 1016afdf5a0441fd0db0dfc8bccf05fcb908de3e Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 11:50:55 -0500
+Subject: [PATCH] Win32: runtime renderer switch, D3D11 through DXVK on Windows
+
+HostD3d() resolves D3D11CreateDevice(AndSwapChain) and
+CreateDXGIFactory(1) from the system DLLs (default, <ID>_RENDERER=d3d11)
+or from the renamed Windows DXVK build dxvk_d3d11.dll/dxvk_dxgi.dll
+(<ID>_RENDERER=vulkan), loaded from <ID>_DXVK_DIR, <exe dir>/dxvk or the
+exe dir. No fallback: a missing DXVK is fatal. With DXVK it sets
+DXVK_WSI_DRIVER=Win32 and, unless DXVK_CONFIG is set,
+dxgi.hideNvidiaGpu = False so NVIDIA adapters keep their vendor id.
+
+<ID>_D3D_RTLOG=1 logs every render-target and depth texture the guest
+creates (size, format, samples, mips, array, bind flags, caller).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ platforms/win32/src/win32/d3d11.cpp | 13 ++++-
+ platforms/win32/src/win32/dxgi.cpp  |  4 +-
+ platforms/win32/src/win32/dxvk.cpp  | 80 +++++++++++++++++++++++++++++
+ platforms/win32/src/win32/dxvk.h    | 19 +++++++
+ 4 files changed, 112 insertions(+), 4 deletions(-)
+
+diff --git a/platforms/win32/src/win32/d3d11.cpp b/platforms/win32/src/win32/d3d11.cpp
+index 91c2d14..78c8a2c 100644
+--- a/platforms/win32/src/win32/d3d11.cpp
++++ b/platforms/win32/src/win32/d3d11.cpp
+@@ -775,6 +775,15 @@ uint32_t CreateTexture2D(Ctx& c) {
+   HRESULT hr = DxvkHost<ID3D11Device>(Arg(c, 0))->CreateTexture2D(
+       desc, initial.empty() ? nullptr : initial.data(), &host);
+   Wr64(Arg(c, 3), SUCCEEDED(hr) ? WrapOut(host) : 0);
++  // <ID>_D3D_RTLOG=1: one line per render-target or depth texture (size,
++  // format, samples, bind flags, guest caller), the inventory a renderer
++  // needs to scale the game's buffers independently of its settings.
++  static const bool rtlog = Env("D3D_RTLOG") != nullptr;
++  if (rtlog && (desc->BindFlags & (D3D11_BIND_RENDER_TARGET | D3D11_BIND_DEPTH_STENCIL)))
++    std::fprintf(stderr, "[d3d11] rt %ux%u fmt %u x%u mips %u arr %u bind 0x%X caller %llX\n",
++                 desc->Width, desc->Height, uint32_t(desc->Format), desc->SampleDesc.Count,
++                 desc->MipLevels, desc->ArraySize, desc->BindFlags,
++                 (unsigned long long)Rd64(c.rsp));
+   return uint32_t(hr);
+ }
+ 
+@@ -1233,7 +1242,7 @@ HLE64(kDll, D3D11CreateDevice, kCdecl) {
+   D3D_FEATURE_LEVEL level{};
+   if (Arg(c, 7)) Wr64(Arg(c, 7), 0);
+   if (Arg(c, 9)) Wr64(Arg(c, 9), 0);
+-  HRESULT hr = ::D3D11CreateDevice(adapter, D3D_DRIVER_TYPE(uint32_t(Arg(c, 1))), nullptr,
++  HRESULT hr = HostD3d().create_device(adapter, D3D_DRIVER_TYPE(uint32_t(Arg(c, 1))), nullptr,
+       DeviceFlags(uint32_t(Arg(c, 3))), reinterpret_cast<const D3D_FEATURE_LEVEL*>(Ptr(Arg(c, 4))),
+       uint32_t(Arg(c, 5)), uint32_t(Arg(c, 6)), &device, &level, &context);
+   if (SUCCEEDED(hr)) {
+@@ -1261,7 +1270,7 @@ HLE64(kDll, D3D11CreateDeviceAndSwapChain, kCdecl) {
+   if (Arg(c, 8)) Wr64(Arg(c, 8), 0);
+   if (Arg(c, 9)) Wr64(Arg(c, 9), 0);
+   if (Arg(c, 11)) Wr64(Arg(c, 11), 0);
+-  HRESULT hr = ::D3D11CreateDeviceAndSwapChain(DxvkHost<IDXGIAdapter>(Arg(c, 0)),
++  HRESULT hr = HostD3d().create_device_and_swap_chain(DxvkHost<IDXGIAdapter>(Arg(c, 0)),
+       D3D_DRIVER_TYPE(uint32_t(Arg(c, 1))), nullptr, DeviceFlags(uint32_t(Arg(c, 3))),
+       reinterpret_cast<const D3D_FEATURE_LEVEL*>(Ptr(Arg(c, 4))), uint32_t(Arg(c, 5)),
+       uint32_t(Arg(c, 6)), desc_ptr, &swap, &device, &level, &context);
+diff --git a/platforms/win32/src/win32/dxgi.cpp b/platforms/win32/src/win32/dxgi.cpp
+index 29c801c..0e6167f 100644
+--- a/platforms/win32/src/win32/dxgi.cpp
++++ b/platforms/win32/src/win32/dxgi.cpp
+@@ -153,7 +153,7 @@ HLE64(kDll, CreateDXGIFactory, kCdecl) {
+   setenv("DXVK_WSI_DRIVER", "SDL3", 0);
+   GUID iid = DxvkGuid(Arg(c, 0));
+   IUnknown* host = nullptr;
+-  HRESULT hr = ::CreateDXGIFactory(iid, reinterpret_cast<void**>(&host));
++  HRESULT hr = HostD3d().create_factory(iid, reinterpret_cast<void**>(&host));
+   if (SUCCEEDED(hr)) {
+     gaddr guest = WrapDxvkKnown(host, iid);
+     if (!guest) return com::kE_NOINTERFACE;
+@@ -167,7 +167,7 @@ HLE64(kDll, CreateDXGIFactory1, kCdecl) {
+   setenv("DXVK_WSI_DRIVER", "SDL3", 0);
+   GUID iid = DxvkGuid(Arg(c, 0));
+   IUnknown* host = nullptr;
+-  HRESULT hr = ::CreateDXGIFactory1(iid, reinterpret_cast<void**>(&host));
++  HRESULT hr = HostD3d().create_factory1(iid, reinterpret_cast<void**>(&host));
+   if (SUCCEEDED(hr)) {
+     gaddr guest = WrapDxvkKnown(host, iid);
+     if (!guest) return com::kE_NOINTERFACE;
+diff --git a/platforms/win32/src/win32/dxvk.cpp b/platforms/win32/src/win32/dxvk.cpp
+index 4a808d4..08abbbd 100644
+--- a/platforms/win32/src/win32/dxvk.cpp
++++ b/platforms/win32/src/win32/dxvk.cpp
+@@ -1,8 +1,13 @@
+ #include "win32/dxvk.h"
+ 
++#include <cstdio>
+ #include <cstring>
+ #include <mutex>
++#include <string>
+ 
++#include "runtime/env.h"
++#include "runtime/log.h"
++#include "runtime/platform.h"
+ #include "win32/d3d11.h"
+ #include "win32/kernel32_state.h"
+ #include "win32/user32_window.h"
+@@ -109,6 +114,81 @@ GUID DxvkGuid(gaddr guest) {
+   return result;
+ }
+ 
++const HostD3dEntries& HostD3d() {
++  static const HostD3dEntries entries = [] {
++    HostD3dEntries e;
++    e.create_device = &::D3D11CreateDevice;
++    e.create_device_and_swap_chain = &::D3D11CreateDeviceAndSwapChain;
++    e.create_factory = &::CreateDXGIFactory;
++    e.create_factory1 = &::CreateDXGIFactory1;
++#if defined(_WIN32)
++    const char* renderer = Env("RENDERER");
++    if (!renderer || !*renderer || std::strcmp(renderer, "d3d11") == 0) {
++      std::fprintf(stderr, "[renderer] d3d11 (system d3d11.dll/dxgi.dll)\n");
++      return e;
++    }
++    if (std::strcmp(renderer, "vulkan") != 0)
++      FatalF("unknown renderer '%s' (d3d11 or vulkan)", renderer);
++    // DXVK reports NVIDIA GPUs as AMD by default (dxgi.hideNvidiaGpu); the
++    // game must see the same adapter on both renderers. A DXVK_CONFIG the
++    // user sets wins.
++    if (!std::getenv("DXVK_CONFIG")) _putenv_s("DXVK_CONFIG", "dxgi.hideNvidiaGpu = False");
++    std::vector<std::string> dirs;
++    if (const char* dir = Env("DXVK_DIR"); dir && *dir) dirs.push_back(dir);
++    dirs.push_back(platform::ExeDir() + "/dxvk");
++    dirs.push_back(platform::ExeDir());
++    HMODULE dxgi = nullptr, d3d11 = nullptr;
++    std::string from;
++    for (const std::string& dir : dirs) {
++      std::string base = dir;
++      for (char& ch : base) if (ch == '/') ch = '\\';
++      // dxvk_d3d11.dll imports dxvk_dxgi.dll; the altered search path finds
++      // it in the same folder.
++      const std::string dxgi_path = base + "\\dxvk_dxgi.dll";
++      const std::string d3d11_path = base + "\\dxvk_d3d11.dll";
++      if (GetFileAttributesA(dxgi_path.c_str()) == INVALID_FILE_ATTRIBUTES ||
++          GetFileAttributesA(d3d11_path.c_str()) == INVALID_FILE_ATTRIBUTES)
++        continue;
++      dxgi = LoadLibraryExA(dxgi_path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
++      d3d11 = LoadLibraryExA(d3d11_path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
++      if (!dxgi || !d3d11)
++        FatalF("renderer vulkan: cannot load DXVK from %s (error %lu)", base.c_str(),
++               GetLastError());
++      from = base;
++      break;
++    }
++    if (!dxgi || !d3d11) {
++      std::string tried;
++      for (const std::string& dir : dirs) tried += "\n  " + dir;
++      FatalF("renderer vulkan: dxvk_d3d11.dll and dxvk_dxgi.dll not found in:%s",
++             tried.c_str());
++    }
++    auto get = [](HMODULE module, const char* name) {
++      FARPROC proc = GetProcAddress(module, name);
++      if (!proc) FatalF("renderer vulkan: DXVK has no %s", name);
++      return proc;
++    };
++    e.create_device = reinterpret_cast<PFN_D3D11_CREATE_DEVICE>(get(d3d11, "D3D11CreateDevice"));
++    e.create_device_and_swap_chain = reinterpret_cast<PFN_D3D11_CREATE_DEVICE_AND_SWAP_CHAIN>(
++        get(d3d11, "D3D11CreateDeviceAndSwapChain"));
++    e.create_factory = reinterpret_cast<HRESULT(WINAPI*)(REFIID, void**)>(
++        get(dxgi, "CreateDXGIFactory"));
++    e.create_factory1 = reinterpret_cast<HRESULT(WINAPI*)(REFIID, void**)>(
++        get(dxgi, "CreateDXGIFactory1"));
++    // The forwarders set DXVK_WSI_DRIVER=SDL3 for DXVK native on Linux; the
++    // Windows DXVK build has only the Win32 backend and fails to start with
++    // any other value ("Failed to initialize WSI").
++    _putenv_s("DXVK_WSI_DRIVER", "Win32");
++    e.vulkan = true;
++    std::fprintf(stderr, "[renderer] vulkan (DXVK D3D11-on-Vulkan from %s)\n", from.c_str());
++#else
++    e.vulkan = true;
++#endif
++    return e;
++  }();
++  return entries;
++}
++
+ HWND HostSwapWindow(uint32_t hwnd) {
+   SDL_Window* window = hwnd ? SdlWindowFor(hwnd) : nullptr;
+   if (!window) return nullptr;
+diff --git a/platforms/win32/src/win32/dxvk.h b/platforms/win32/src/win32/dxvk.h
+index 77f0966..7988ca3 100644
+--- a/platforms/win32/src/win32/dxvk.h
++++ b/platforms/win32/src/win32/dxvk.h
+@@ -4,6 +4,8 @@
+ #include <vector>
+ 
+ #include <windows.h>
++#include <d3d11.h>
++#include <dxgi.h>
+ 
+ #include "runtime/guest_memory.h"
+ #include "win32/com.h"
+@@ -44,6 +46,23 @@ T* DxvkHost(gaddr guest) {
+   return object ? reinterpret_cast<T*>(object->host) : nullptr;
+ }
+ 
++// Host D3D11/DXGI entry points. The Windows host build calls the system
++// d3d11.dll/dxgi.dll by default (<ID>_RENDERER unset or "d3d11").
++// <ID>_RENDERER=vulkan loads DXVK's D3D11-on-Vulkan build instead:
++// dxvk_d3d11.dll and dxvk_dxgi.dll, named so they never clash with the
++// system DLLs the exe imports, from <ID>_DXVK_DIR, else <exe dir>/dxvk, else
++// the exe dir. A missing DLL is fatal: there is no silent fallback, so a
++// run never measures the wrong renderer. Linux builds link DXVK native and
++// always report vulkan.
++struct HostD3dEntries {
++  PFN_D3D11_CREATE_DEVICE create_device = nullptr;
++  PFN_D3D11_CREATE_DEVICE_AND_SWAP_CHAIN create_device_and_swap_chain = nullptr;
++  HRESULT(WINAPI* create_factory)(REFIID, void**) = nullptr;
++  HRESULT(WINAPI* create_factory1)(REFIID, void**) = nullptr;
++  bool vulkan = false;
++};
++const HostD3dEntries& HostD3d();
++
+ // The host window a swap chain presents to for guest window hwnd.
+ HWND HostSwapWindow(uint32_t hwnd);
+ void RememberDxvkWindow(gaddr guest, HWND host);
+-- 
+2.51.0.windows.1
+

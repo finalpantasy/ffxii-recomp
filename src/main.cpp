@@ -37,6 +37,11 @@ void Usage() {
                "  --fps-overlay     show frame rate, slowest frame and game ticks per second\n"
                "  --interp-no-pace  present the blended and real frame together (testing)\n"
                "  --interp-t T      blend point between the frames, 0..1 (default 0.5)\n"
+               "         [--renderer d3d11|vulkan] [--dxvk-dir PATH]\n"
+               "  --renderer R      d3d11: the system D3D11 (default, the reference);\n"
+               "                    vulkan: the same game through DXVK (D3D11 on Vulkan)\n"
+               "  --dxvk-dir PATH   folder with dxvk_d3d11.dll and dxvk_dxgi.dll\n"
+               "                    (default <exe dir>/dxvk, then the exe dir)\n"
                "         [--fps N]\n"
                "  --fps N           native frame rate, 60 or more (90, 120, 144, 165, 240):\n"
                "                    the game updates N times a second at unchanged speed;\n"
@@ -104,6 +109,16 @@ int main(int argc, char** argv) {
       SetSwitch("FFXII_D3D_PACE", "0");
     } else if (arg == "--interp-t" && i + 1 < argc) {
       SetSwitch("FFXII_D3D_INTERP_T", argv[++i]);
+    } else if (arg == "--renderer" && i + 1 < argc) {
+      // SwARc dxvk.cpp HostD3d(): which host D3D11 the forwarders call.
+      const std::string renderer = argv[++i];
+      if (renderer != "d3d11" && renderer != "vulkan") {
+        std::cerr << "--renderer takes d3d11 or vulkan\n";
+        return 2;
+      }
+      SetSwitch("FFXII_RENDERER", renderer);
+    } else if (arg == "--dxvk-dir" && i + 1 < argc) {
+      SetSwitch("FFXII_DXVK_DIR", argv[++i]);
     } else if (arg == "--fps" && i + 1 < argc) {
       // src/frame_rate.cpp reads FFXII_FPS: updates per second.
       const int fps = std::atoi(argv[++i]);
