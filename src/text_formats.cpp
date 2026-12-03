@@ -563,7 +563,85 @@ void UnitsKind(Kind kind, const Bytes& d, const std::string& prefix, std::map<st
   }
 }
 
+// --- record lists -------------------------------------------------------------
+
+bool IsDataTable(const Bytes& d) {
+  size_t count, size;
+  return St2Records(d, count, size) && U32(d, 0x14) == 0;
+}
+
+bool SetSt2Records(const Bytes& d, const std::vector<Bytes>& records, Bytes& result, std::string& err) {
+  size_t count = 0, size = 0;
+  if (!IsDataTable(d) || !St2Records(d, count, size)) return err = "not a data table", false;
+  if (records.empty()) return err = "a table needs at least one record", false;
+  const size_t end = 0x20 + count * size;
+  // Header offsets of blocks behind the records.
+  size_t extra = 0;
+  for (size_t slot : {0x10, 0x18, 0x1C}) {
+    const size_t v = U32(d, slot);
+    if (!v) continue;
+    if (v < end || v > d.size()) return err = "unknown table layout (header offset inside the records)", false;
+    if (!extra || v < extra) extra = v;
+  }
+  if (!extra)
+    for (size_t i = end; i < d.size(); ++i)
+      if (d[i]) return err = "unknown table layout (data behind the records)", false;
+  Bytes out(d.begin(), d.begin() + 0x20);  // `result` may be `d` itself
+  Put32(out, 4, uint32_t(records.size()));
+  for (const Bytes& r : records) {
+    if (r.size() != size) return err = "a record must be " + std::to_string(size) + " bytes", false;
+    out.insert(out.end(), r.begin(), r.end());
+  }
+  if (extra) {
+    out.resize(out.size() + (extra - end), 0);
+    while ((out.size() - extra) % 4) out.push_back(0);  // keep the block's alignment
+    const size_t delta = out.size() - extra;           // modulo 2^64 when shrinking
+    for (size_t slot : {0x10, 0x18, 0x1C})
+      if (const uint32_t v = U32(d, slot)) Put32(out, slot, uint32_t(v + delta));
+    out.insert(out.end(), d.begin() + extra, d.end());
+  } else {
+    out.resize(out.size() + (d.size() - end), 0);
+  }
+  Pad(out, d.size() % 8 ? 4 : 8);
+  result = std::move(out);
+  return true;
+}
+
 }  // namespace
+
+DataTables Tables(const Bytes& d) {
+  DataTables out;
+  auto add = [&](const std::string& prefix, const Bytes& s) {
+    size_t count = 0, size = 0;
+    if (!IsDataTable(s) || !St2Records(s, count, size)) return;
+    DataTable& t = out[prefix];
+    t.record_size = size;
+    for (size_t i = 0; i < count; ++i)
+      t.records.emplace_back(s.begin() + 0x20 + i * size, s.begin() + 0x20 + (i + 1) * size);
+  };
+  const Kind k = Detect(d);
+  if (k == Kind::kSt2e) add("", d);
+  std::vector<Bytes> secs;
+  if (k == Kind::kPack && PackSections(d, secs))
+    for (size_t i = 0; i < secs.size(); ++i) add("p " + std::to_string(i) + " ", secs[i]);
+  return out;
+}
+
+bool SetRecords(const Bytes& d, const std::string& prefix, const std::vector<Bytes>& records, Bytes& out,
+                std::string& err) {
+  if (prefix.empty()) return SetSt2Records(d, records, out, err);
+  std::vector<Bytes> secs;
+  std::vector<std::string> p;
+  size_t k = 0;
+  if (!ParseKey(prefix, p) || p.size() != 2 || p[0] != "p" || !ToIndex(p[1], k) || !PackSections(d, secs) ||
+      k >= secs.size())
+    return err = "no table '" + prefix + "'", false;
+  Bytes sec;
+  if (!SetSt2Records(secs[k], records, sec, err)) return false;
+  secs[k] = std::move(sec);
+  out = PackBuild(secs);
+  return true;
+}
 
 Kind Detect(const Bytes& d) {
   if (d.size() >= 4 && std::memcmp(d.data(), "EBP2", 4) == 0)

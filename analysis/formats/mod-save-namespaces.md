@@ -1,0 +1,105 @@
+# Design: per-mod save state and stable resource ids
+
+Status: design only (2026-12-03). Nothing here is implemented.
+
+## Constraints
+
+- A vanilla save is one fixed guest block (VA 0x2164280, 353,936 bytes; an older
+  layout is 321,168) behind zlib and RC4 (`save.md`). It has no space set aside
+  for mods.
+- Saves hold resource numbers, not names. The five equipped items at character
+  record +0x58 are ids where table index = id - 0x1000 (battle_pack section 13).
+- Merged record lists (`text.md`) number added records by the installed mod set,
+  and a removal renumbers every later record.
+
+So mod state does not go inside the vanilla block, and any record number that
+ends up in a save has to stay fixed when the mod set changes.
+
+## Save-state namespaces
+
+### Storage
+
+A sidecar next to each slot: `FFXII_nnn.mods`. The vanilla file stays byte for
+byte what the original game would write, so the slot still loads in retail.
+
+Contents: format version; SHA-256 of the vanilla save file it belongs to; the
+mods active at save time (id, version, `save_version`); one section per mod id.
+
+- **Binding.** A sidecar applies only when its hash matches the slot's file. If
+  retail or a copy replaced the slot, rename the sidecar to `.mods.orphan` and
+  start empty; never attach state to a different game.
+- **Writing.** After the game closes the save file: write a temporary file,
+  rename over the sidecar, keep the previous one as `.mods.bak`.
+- **Absent mods.** A section whose mod is not installed is carried into the next
+  save unchanged. Turning a mod off for one session must not erase its state.
+- **Limits.** 1 MiB per mod, so a faulty script cannot fill the disk.
+
+### API
+
+The namespace is the mod id; a mod reads and writes only its own section.
+
+- Luau: `ffxii.save.get(key)`, `ffxii.save.set(key, value)`; values are nil,
+  boolean, number, string and tables of these.
+- C ABI and WASM: one opaque byte blob per mod (`save_read`, `save_write`),
+  appended to the API table so ABI version 1 modules keep working.
+- Events: `on_new_game`, `on_load(stored_version)`, `on_save`.
+  `stored_version` lets a mod migrate its own data.
+- `mod.ini`: `save_version = N`, and `save = required` for a mod whose saves are
+  not usable without it. Loading such a save without the mod logs it and lists
+  it in `mods-report.txt`.
+
+### Seams to find
+
+- Load: 0x233C10 is the first save function after the load copy (`save.md`).
+- Save: not traced. Two candidates: a host-side hook where the runtime closes a
+  file named `FFXII_<nnn>`, or the guest function that builds the file. The host
+  seam needs no new reverse engineering and sees the finished bytes to hash.
+
+## Stable resource ids
+
+### Names
+
+A resource id is a string that does not depend on load order:
+
+- original records: `base:p13/12` (file section and original index);
+- added records: the name on the `add` line. Two mods using one name mean the
+  same record (that is how they merge), so authors should prefix names with their
+  mod id (`add p 13 r mymod.sword = r 1`).
+
+### Numbers
+
+Keep a registry `resource-ids.ini` beside the mods folder: resource id to record
+number, per table.
+
+1. A new name takes the lowest number never used in that table. Numbers are not
+   reused.
+2. The merge places each added record at its registered number. A gap left by a
+   mod that is off holds an unused copy of its template.
+3. Each sidecar stores the number-to-name pairs it was written with. Moving a
+   save to another PC can then detect a mismatch.
+4. Remapping numbers inside the vanilla block needs every field that holds one.
+   Only equipment is known. Until the inventory and other holders are mapped,
+   report a mismatch and do not rewrite.
+
+### Removal
+
+The current `remove` line shrinks the list, and the report warns when later
+records move. For a table the game indexes by number, the safer rule is to keep
+the slot and retire it (unobtainable, not shifted). That needs per-table
+knowledge of what refers to it (shops, loot, scripts). Decide per table as each
+is mapped; until then `remove` suits only the last records of a table or tables
+known to be walked as lists.
+
+## Unknown, to check before building on added records
+
+- Whether the game reads the count from each table's header everywhere, or has
+  fixed counts and fixed-size buffers. The merged file loading does not show that
+  an added record is usable.
+- Where inventory counts live and how large that array is.
+- Which names and descriptions an added item needs (name tables are separate).
+
+## Order of work
+
+1. Sidecar storage, host seam and Luau API (no resource ids needed).
+2. Registry and fixed placement in the merge.
+3. Map the save fields that hold ids, then remapping and retired slots.

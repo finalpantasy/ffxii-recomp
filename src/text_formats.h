@@ -48,6 +48,22 @@ bool EncodeUnits(const Bytes& d, const Replacements& rep, RawUnits& out, std::st
 // replacements give back d unchanged.
 bool RebuildRaw(const Bytes& d, const RawUnits& rep, Bytes& out, std::string& err);
 
+// The record list of an st2e data table (no strings), whose records can be
+// added and removed. Keyed by prefix: "" for a file that is one table,
+// "p <k> " for pack section k. Their units are "<prefix>r <i>".
+struct DataTable {
+  size_t record_size = 0;
+  std::vector<Bytes> records;
+};
+using DataTables = std::map<std::string, DataTable>;
+DataTables Tables(const Bytes& d);
+
+// d with the record list of one data table replaced (any count above zero,
+// each record record_size bytes). A block behind the records moves with its
+// header offset.
+bool SetRecords(const Bytes& d, const std::string& prefix, const std::vector<Bytes>& records, Bytes& out,
+                std::string& err);
+
 // EncodeUnits, then RebuildRaw.
 bool Rebuild(const Bytes& d, const Replacements& rep, Bytes& out, std::string& err);
 

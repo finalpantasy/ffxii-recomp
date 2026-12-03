@@ -242,6 +242,130 @@ int main() {
     fs::remove_all(tr);
   }
 
+  {
+    // load_after / load_before: they beat the id tie-break and priority, the
+    // declaring mod moves, missing names are ignored, cycles are errors.
+    const fs::path lr = fs::temp_directory_path() / "ffxii_mod_index_order";
+    fs::remove_all(lr);
+    auto mk = [&](const std::string& id, const std::string& ini) {
+      Put(lr / id / "mod.ini", "id = " + id + "\n" + ini);
+      Put(lr / id / "files" / "x.bin", id);
+    };
+    auto ranked = [](const Index& ix) {
+      std::vector<std::string> out(ix.mods.size());
+      for (const auto& m : ix.mods) out[m.rank] = m.id;
+      std::string s;
+      for (const auto& id : out) s += (s.empty() ? "" : " ") + id;
+      return s;
+    };
+    // Tie: without the line "a" wins; c loads after a, so c wins and only c moves.
+    mk("a", "");
+    mk("b", "");
+    mk("c", "load_after = a, nobody\n");
+    Index o = Build(lr.string());
+    CHECK(o.errors.empty());
+    CHECK(ranked(o) == "c a b");
+    CHECK(Slurp(o.Find("x.bin")->host) == "c");
+    CHECK(o.order_notes.empty());
+    // load_before on a tie.
+    mk("c", "");
+    mk("a", "load_before = b\n");
+    o = Build(lr.string());
+    CHECK(o.errors.empty() && ranked(o) == "b a c");
+    // Over priority: the declaring mod moves, others keep their order.
+    fs::remove_all(lr);
+    mk("high", "priority = 10\n");
+    mk("mid", "priority = 5\n");
+    mk("low", "load_after = high\n");
+    o = Build(lr.string());
+    CHECK(o.errors.empty() && ranked(o) == "low high mid");
+    CHECK(o.order_notes.size() == 1);
+    CHECK(o.Report().find("order low above high (low load_after high), over priority 0 < 10") !=
+          std::string::npos);
+    CHECK(o.Report().find("load_after high") != std::string::npos);
+    mk("low", "");
+    mk("high", "priority = 10\nload_before = low\n");
+    o = Build(lr.string());
+    CHECK(o.errors.empty() && ranked(o) == "mid low high");
+    // A chain: z after y after x.
+    fs::remove_all(lr);
+    mk("x", "");
+    mk("y", "load_after = x\n");
+    mk("z", "load_after = y\n");
+    o = Build(lr.string());
+    CHECK(o.errors.empty() && ranked(o) == "z y x");
+    // Cycle: reported once, its lines are ignored, other lines still hold.
+    mk("x", "load_after = z\n");
+    mk("w", "load_before = x\n");
+    o = Build(lr.string());
+    CHECK(o.errors.size() == 1);
+    CHECK(!o.errors.empty() && o.errors[0].find("load order cycle") == 0 &&
+          o.errors[0].find("x load_after z") != std::string::npos &&
+          o.errors[0].find("w load_before x") == std::string::npos);
+    CHECK(ranked(o) == "x w y z");
+    CHECK(o.Report().find("error load order cycle") != std::string::npos);
+    // A line that names itself.
+    fs::remove_all(lr);
+    mk("s", "load_after = s\n");
+    o = Build(lr.string());
+    CHECK(o.errors.size() == 1 && o.mods[0].enabled);
+    // Turning the named mod off drops the line.
+    fs::remove_all(lr);
+    mk("a", "");
+    mk("b", "load_after = a\n");
+    mk("a2", "load_after = b\n");
+    o = Build(lr.string(), {"b"});
+    CHECK(o.errors.empty() && ranked(o) == "a a2 b");
+
+    // Compatibility patches: on only with every target, above all of them.
+    fs::remove_all(lr);
+    mk("one", "priority = 7\n");
+    mk("two", "priority = 9\n");
+    mk("fix", "patches = one, two\n");
+    mk("zz", "priority = 20\n");
+    o = Build(lr.string());
+    CHECK(o.errors.empty() && ranked(o) == "zz fix two one");
+    CHECK(o.Report().find("patches one, two") != std::string::npos);
+    o = Build(lr.string(), {"one"});
+    CHECK(o.errors.empty());  // inactive is not a problem
+    for (const auto& m : o.mods)
+      if (m.id == "fix") CHECK(!m.enabled && m.off_reason == "patch inactive: one is off");
+    fs::remove_all(lr / "two");
+    o = Build(lr.string());
+    CHECK(o.errors.empty());
+    CHECK(o.Report().find("patch inactive: two is not installed") != std::string::npos);
+    // A patch of an inactive patch, and a mod requiring an inactive patch.
+    mk("fix2", "patches = fix\n");
+    mk("user", "requires = fix\n");
+    o = Build(lr.string());
+    CHECK(o.errors.size() == 1 && o.errors[0].find("user") == 0);
+    for (const auto& m : o.mods)
+      if (m.id == "fix2" || m.id == "user" || m.id == "fix") CHECK(!m.enabled);
+    // An inactive patch's conflicts turn nothing off.
+    mk("fix", "priority = 99\npatches = two\nconflicts = one\n");
+    fs::remove_all(lr / "fix2");
+    fs::remove_all(lr / "user");
+    o = Build(lr.string());
+    for (const auto& m : o.mods)
+      if (m.id == "one") CHECK(m.enabled);
+    // A declared conflict is settled by the final ranking, order lines included.
+    fs::remove_all(lr);
+    mk("hi", "priority = 5\n");
+    mk("lo", "load_after = hi\nconflicts = hi\n");
+    o = Build(lr.string());
+    for (const auto& m : o.mods) CHECK(m.enabled == (m.id == "lo"));
+    // Native modules load lowest-ranked first.
+    fs::remove_all(lr);
+    Put(lr / "a" / "mod.ini", "id = a\nscripts = s.luau\n");
+    Put(lr / "a" / "s.luau", "");
+    Put(lr / "b" / "mod.ini", "id = b\nscripts = s.luau\nload_after = a\n");
+    Put(lr / "b" / "s.luau", "");
+    o = Build(lr.string());
+    const std::vector<size_t> load = NativeLoadOrder(o);
+    CHECK(load.size() == 2 && o.mods[load[0]].id == "a" && o.mods[load[1]].id == "b");
+    fs::remove_all(lr);
+  }
+
   fs::remove_all(root);
   std::printf("%s\n", g_fail ? "FAILED" : "ok");
   return g_fail ? 1 : 0;
