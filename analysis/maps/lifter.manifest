@@ -292,8 +292,6 @@ hook 00425C06 fps_scale_ecx
 hook 00425C2C fps_scale_ecx
 hook 00425C49 fps_scale_ecx
 hook 0042F0F5 fps_scale_eax
-hook 0045C82D fps_scale_ecx
-hook 0045C874 fps_scale_r8d
 hook 0045D19D fps_scale_ecx
 hook 0045D1E4 fps_scale_r8d
 hook 0045DBAD fps_scale_ecx
@@ -330,10 +328,6 @@ hook 00519E31 fps_scale_ecx
 hook 0051A842 fps_scale_eax
 hook 0051A9E6 fps_scale_ecx
 hook 0051B304 fps_scale_eax
-hook 00526DD2 fps_pre_edx
-hook 00526DD5 fps_cscale_ecx
-hook 00528F4A fps_pre_edx
-hook 00528F4D fps_cscale_eax
 hook 0053F008 fps_scale_r8d
 hook 0053F05F fps_scale_ecx
 hook 0053F093 fps_scale_ecx
@@ -391,5 +385,25 @@ hook 00425BFD par_bytectr_4256e0
 hook 00425C0D par_bytectr_4256e0
 hook 00425C50 par_bytectr_4256e0
 hook 00424154 par_bytectr_4256e0
+# Effect bodies run once per 1/60 s frame by the age preamble 0x2F2530: give them the 60 fps B4/BC
+hook 0045C82A par_age_b4_eax
+hook 0045C870 par_age_b4_eax
+hook 0045D19A par_age_b4_eax
+hook 0045D1E0 par_age_b4_eax
+hook 0045DBAA par_age_b4_eax
+hook 0045DBF0 par_age_b4_eax
+hook 0045E79E par_age_b4_eax
+hook 0045E7DA par_age_b4_eax
+hook 0045F51E par_age_b4_eax
+hook 0045F55A par_age_b4_eax
+hook 00526DD2 par_age_b4_edx
+hook 00528F4A par_age_b4_edx
+hook 00442C6A par_age_bc_xmm1
+hook 0040AA3A par_age_bc_xmm0
+hook 0054B374 par_age_osc_on
+hook 0054B379 par_age_osc_off
+# Particle emitter 0x43EF40: one emission per 1/60 s frame (zero interval emitted on every body)
+hook 0043F1B1 par_emit_43ef40
+hook 0043F1C2 par_emit_43ef40
 # Config > Graphics Settings > Frame Rate Limit: 30/60/120/240 (src/fps_menu.h)
 hook 001D4965 fps_menu_limit

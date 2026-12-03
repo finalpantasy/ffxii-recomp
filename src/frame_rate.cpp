@@ -746,6 +746,11 @@ uint16_t ScaleLen(uint32_t len, double mult) {
 thread_local uint64_t t_movie_obj = 0;  // 0x67ABF0: object whose +0x530 changed
 thread_local uint8_t t_movie_byte = 0;
 thread_local bool t_ramp_fallback = false;  // 0x3E2810/0x3E28F0 took the short-duration fallback
+thread_local bool t_age_osc = false;        // inside 0x54B1F0's call of 0x40FEF0 (age-gated body)
+// 60 fps values of the frame globals: B4 (0x1DFE0B4, frames per 30 Hz step)
+// and BC (0x1DFE0BC, time scale).
+constexpr uint32_t kB4At60 = 2;
+constexpr float kBcAt60 = 0.5f;
 
 bool ParityHook(recomp::Ctx& c, uint64_t va) {
   uint8_t* B = recomp::g_guest_base;
@@ -755,6 +760,10 @@ bool ParityHook(recomp::Ctx& c, uint64_t va) {
       B[t_movie_obj + 0x530] = t_movie_byte;
       t_movie_obj = 0;
     }
+    return true;
+  }
+  if (va == 0x54B379) {  // par_age_osc_off: clear whatever the switches say
+    t_age_osc = false;
     return true;
   }
   if (!HighRate() || ParityOff()) return true;
@@ -960,6 +969,9 @@ bool ParityHook(recomp::Ctx& c, uint64_t va) {
       // calls per body per 1,200 bodies at 120 fps, save 009). Each wrap
       // redraws amplitude and offset from the RNG. Scale the step by 60/R
       // so phase, wraps and draws match 60 fps.
+      // Not under 0x40FEF0 from the effect body 0x52B5E0, which the age
+      // preamble already runs once per 1/60 s frame (see par_age_osc).
+      if (t_age_osc) return true;
       const uint64_t at = c.rbx + (va == 0x410BDA ? -0xCll : -0x34ll);
       float ph; std::memcpy(&ph, B + at, 4);
       SetXmmF(c, 0, float(ph + (XmmF(c, 0) - ph) * (60.0 / Rate())));
@@ -1077,6 +1089,68 @@ bool ParityHook(recomp::Ctx& c, uint64_t va) {
       const double whole = std::floor(a);
       a -= whole;
       c.rax = (c.rax & ~0xFFFFull) | (uint64_t(whole) & 0xFFFF);
+      return true;
+    }
+    // Effect objects advance a float age by dt = 60/R per call, and the
+    // preamble 0x2F2530 lets the type body run only when the whole age
+    // (1/60 s frames) moves on: once per 1/60 s frame at any rate from 60 up
+    // (55 wrappers, 0x442760, 0x45BF10, 0x526970, 0x52ADB0, ...). Bodies
+    // that also read B4 or BC then mixed a 60 Hz cadence with R-scaled
+    // values: reload timers N x B4 lasted R/60 times as long, and BC-scaled
+    // steps and offsets shrank to 60/R. Give them the 60 fps values. Every
+    // site below is reached only from an age-gated update or its spawn twin
+    // (analysis/parity-open-sites.md, "Age-gated effect bodies").
+    case 0x45C82A: case 0x45C870:  // 0x45C450: w[+0x24C]/[+0x24E] = N x B4
+    case 0x45D19A: case 0x45D1E0:  // 0x45CDC0
+    case 0x45DBAA: case 0x45DBF0:  // 0x45D7D0
+    case 0x45E79E: case 0x45E7DA:  // 0x45E3C0
+    case 0x45F51E: case 0x45F55A:  // 0x45F140
+      c.rax = (c.rax & ~0xFFFFFFFFull) | kB4At60;  // `imul reg, eax` next
+      return true;
+    case 0x526DD2: case 0x528F4A:
+      // 0x526D80/0x528F00: a call counter [rbx+0x230] fires when counter x
+      // edx reaches a word; edx = B4 on the 60 fps path, 1 on the 30 Hz one.
+      if (uint32_t(c.rdx) == Per()) c.rdx = (c.rdx & ~0xFFFFFFFFull) | kB4At60;
+      return true;
+    case 0x442C6A:
+      // 0x4428F0 (60 fps path of an emitter point): +0x240 = +0x80 +
+      // curve(age & ~1) x BC (0x3A2B20 scales by xmm1).
+      SetXmmF(c, 1, kBcAt60);
+      return true;
+    case 0x40AA3A:
+      // 0x40AA20 phase += BC x rate; its only caller 0x54B1F0 is reached
+      // from the effect body 0x52B5E0 and its spawn warm-up 0x52BBD0.
+      SetXmmF(c, 0, kBcAt60);
+      return true;
+    case 0x54B374:  // 0x54B1F0 calls 0x40FEF0 (0x40FF30, 0x413C80, 0x411650);
+      t_age_osc = true;  // 0x54B379 (after it and on the skip path) clears it
+      return true;
+    case 0x43F1B1: {
+      // Particle emitter 0x43EF40 (time [rdi+0x2C] += dt = 60/R, ebx =
+      // trunc(time) in 1/60 s frames). On the 60 fps path it emits when
+      // time - last [rdi+0x34] >= interval (0x4314E0 on the +0x10 track)
+      // and the frame is even. At 60 fps each frame is one call; at R fps
+      // R/60 calls share a frame, and with interval 0 every one of them
+      // emitted. Emit at most once per frame: skip (set bit 0 of bl for the
+      // `test bl, 1; jnz`) when this frame is the last emission's frame.
+      if (!Path60()) return true;
+      float last;
+      std::memcpy(&last, B + c.rdi + 0x34, 4);
+      if (int32_t(uint32_t(c.rbx)) == int32_t(std::floor(last))) c.rbx |= 1;
+      return true;
+    }
+    case 0x43F1C2: {
+      // Same function: `mov [rdi+0x34], eax` stores the emission time.
+      // Store its whole frame, so later interval tests compare whole frames
+      // as at 60 fps (time is fractional at R fps).
+      if (!Path60()) return true;
+      float t;
+      const uint32_t bits = uint32_t(c.rax);
+      std::memcpy(&t, &bits, 4);
+      t = std::floor(t);
+      uint32_t out;
+      std::memcpy(&out, &t, 4);
+      c.rax = (c.rax & ~0xFFFFFFFFull) | out;
       return true;
     }
     case 0x24BCF5:
