@@ -610,6 +610,24 @@ Expected differences in the save-block snapshot: playtime and clock fields
 12-01 build; `run_retail.sh` copies the new one (it still plays the old timed
 scripts).
 
-Next: the two retail runs above; then A1 (save round trip to a spare slot)
+Owner input blocked in compare runs (2026-12-03, after the cursor clip): when
+`ffxii_pad.txt` is present the proxy also redirects the exe's `ClipCursor`
+(slot 0x8C28A8) and `SetCursorPos` (0x8C28B8) to no-ops that return TRUE, and
+`SetWindowsHookExW` (0x8C2858) returns a dummy handle for `WH_KEYBOARD_LL` and
+`WH_MOUSE_LL` (other hook types pass and are logged); `UnhookWindowsHookEx`
+(0x8C2850) accepts the dummy. Static check: the exe calls them only through
+those slots (`call [slot]` at 0x799564, 0x79959C, 0x79EDB6 for ClipCursor,
+0x7A04B4 for SetCursorPos, 0x79926F and 0x7995E6 for the hooks, from the
+generated code) and holds each name once, in its import table, so no
+`GetProcAddress` path bypasses the redirect. `tools/retail/tests/
+input_block_test.c` loads the proxy into a test exe with the same imports and
+checks that the four slots point into the proxy before calling them; the real
+clip rectangle and cursor position did not change. Not covered: a clip set by
+another module in the process (Steam overlay is off; DXGI does not clip). The
+built DLL (SHA-256 3e37ec16...aafb2) is in `A:/AI/ffxii-win/lanes/retail-run`;
+the game folder still holds the 12-01 build until `run_retail.sh` copies it.
+No retail run has used it yet: retail runs wait for the owner's OK.
+
+Next: the two retail runs above, once the owner allows retail again; then A1 (save round trip to a spare slot)
 with the same queue tools, and A2 on 2-3 more saves (pick them by moving the
 Load list cursor with `until down` on a list counter, still to be found).

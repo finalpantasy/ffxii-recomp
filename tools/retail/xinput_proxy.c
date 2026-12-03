@@ -15,7 +15,9 @@
 //   import slots for DirectInput8Create, CoCreateInstance and
 //   CoSetProxyBlanket are redirected; game code is unchanged;
 // - GetForegroundWindow reports the game's window, because the game drops
-//   pad input when it is not in front, and on the hidden desktop it never is.
+//   pad input when it is not in front, and on the hidden desktop it never is;
+// - ClipCursor and SetCursorPos do nothing and low-level keyboard/mouse hooks
+//   are refused, so a run never clips, moves or watches the owner's input.
 //
 // Script lines, times in seconds since the DLL loaded, '#' starts a comment:
 //   <t> <button> <hold s>          button: a b x y up down left right start back lb rb ls rs
@@ -681,6 +683,43 @@ static HWND WINAPI MyGetForegroundWindow(void) {
   return g_own_window ? g_own_window : h;
 }
 
+// ---- Owner's mouse and keyboard: never clipped, moved or hooked -------------
+// A retail run on the hidden desktop clipped the owner's cursor to the game's
+// window size (2026-12-03), so in compare runs the exe's ClipCursor and
+// SetCursorPos succeed without doing anything, and low-level keyboard and
+// mouse hooks (global, they would see the owner's input) get a dummy handle.
+
+typedef HHOOK(WINAPI* SetHookFn)(int, HOOKPROC, HINSTANCE, DWORD);
+typedef BOOL(WINAPI* UnhookFn)(HHOOK);
+static SetHookFn g_set_hook;
+static UnhookFn g_unhook;
+static HHOOK const kDummyHook = (HHOOK)(LONG_PTR)0x7E57;
+static LONG g_clips, g_moves;
+
+static BOOL WINAPI MyClipCursor(const RECT* r) {
+  if (InterlockedIncrement(&g_clips) <= 5)
+    Log("cursor: ClipCursor(%s) blocked", r ? "rect" : "NULL");
+  return TRUE;
+}
+
+static BOOL WINAPI MySetCursorPos(int x, int y) {
+  if (InterlockedIncrement(&g_moves) <= 5) Log("cursor: SetCursorPos(%d, %d) blocked", x, y);
+  return TRUE;
+}
+
+static HHOOK WINAPI MySetWindowsHookExW(int id, HOOKPROC fn, HINSTANCE mod, DWORD thread) {
+  if (id == WH_KEYBOARD_LL || id == WH_MOUSE_LL) {
+    Log("hook: SetWindowsHookExW(%d) blocked", id);
+    return kDummyHook;
+  }
+  Log("hook: SetWindowsHookExW(%d, thread %lu) passed on", id, thread);
+  return g_set_hook(id, fn, mod, thread);
+}
+
+static BOOL WINAPI MyUnhookWindowsHookEx(HHOOK h) {
+  return h == kDummyHook ? TRUE : g_unhook(h);
+}
+
 static void PatchImports(void) {
   InitWmi();
   g_di8_create = (DI8CreateFn)Redirect("dinput8.dll", "DirectInput8Create",
@@ -689,6 +728,10 @@ static void PatchImports(void) {
   g_blanket = (BlanketFn)Redirect("ole32.dll", "CoSetProxyBlanket", (void*)MyCoSetProxyBlanket);
   g_foreground =
       (ForegroundFn)Redirect("user32.dll", "GetForegroundWindow", (void*)MyGetForegroundWindow);
+  Redirect("user32.dll", "ClipCursor", (void*)MyClipCursor);
+  Redirect("user32.dll", "SetCursorPos", (void*)MySetCursorPos);
+  g_set_hook = (SetHookFn)Redirect("user32.dll", "SetWindowsHookExW", (void*)MySetWindowsHookExW);
+  g_unhook = (UnhookFn)Redirect("user32.dll", "UnhookWindowsHookEx", (void*)MyUnhookWindowsHookEx);
 }
 
 // ---- Entry points -------------------------------------------------------------
