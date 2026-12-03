@@ -48,11 +48,14 @@ next section: a site that ran would be a FATAL.
 Three runs of the newest exe on the hidden desktop with
 `FFXII_AUDIT_IMPORTS=1 FFXII_IMPORT_STATS=1`, at 100% machine load from other
 work: `win-audit1.log` (260 s), `win-audit2.log` (960 s), `win-audit3.log`
-(600 s), in `A:/AI/ffxii-win/lanes/perf-run`. **None reached the field.** All
-three stayed on the title screen (the last dumped frame shows the title menu
-with the cursor on Load Game). The scripted Return presses did not load the
-save; see "Scripted input stopped working" below. So the runtime checks
-cover boot and the title screen only, not the early game.
+(600 s), in `A:/AI/ffxii-win/lanes/perf-run`, from the Inner Ward save. All
+three loaded the save with scripted Return presses: the 2E0FA0 flags go
+0x339f43 (title menu), 0x139203 (loading), 0x41. `win-audit3.log` dumped a
+field frame at 71.7 s (Reks in the fortress corridor; the later Return
+presses had opened the battle menu). Each run then stayed in the field
+until it was stopped, so the runtime checks cover boot, the title, the load
+and idle field time with the battle menu open. They do not cover combat or
+events.
 
 What they show:
 
@@ -61,8 +64,7 @@ What they show:
   load. That covers all 538 imports, whether or not a path calls them, and
   no run printed either line. `FFXII_IMPORT_STATS` reports appeared, so the
   environment reached the process.
-- **No unimplemented site ran** on the boot and title path: no FATAL in any
-  run.
+- **No unimplemented site ran** on that path: no FATAL in any run.
 - **Lookups made at runtime with no handler.** These go through
   `GetProcAddress` and `LoadLibrary` after load, so the bind-time audit does
   not see them. Each returns NULL, and the game runs on.
@@ -77,24 +79,36 @@ Target 0 for "imports called with no x64 handler": met for every bound
 import. Four runtime lookups have no handler, and none of them stops the
 game.
 
-Call rates (`[imports]` reports, title screen): `ucrtbase!strncmp` peaks at
+Call rates (`[imports]` reports): `ucrtbase!strncmp` peaks at
 362,466 calls a second during boot loading and 50,334 in the next 30 s.
 That makes it the next candidate for the lifter's `crt` inline list, which
 already covers memcmp, memcpy and memset.
 
-### Scripted input stopped working
+### The `field` script condition, not BACKGROUND
 
-`build/run/run-win.sh` forces `FFXII_BACKGROUND=1` since 11:05 on
-2026-12-03 (file time). Every `loadonly.txt` run before then reached the
-field. The last one was `run/win-a2rec.log` at 10:45: `TEST_INPUT: skipto
-160.0 (field held at 100.0)`. Every keyboard-scripted load since then stayed
-on the title: `win-audit1`, `win-ptest1`, `win-ptest2`, `win-audit2` and
-`win-audit3`, all in the lane run folder. The likely cause is
-`FFXII_BACKGROUND=1`; the other candidate is the newer exe. A scripted
-`focus 1` line (`win-audit3.log`) did not help. The `fight7.txt` runs use
-the scripted pad and log no `skipto`, so this check cannot say whether they
-reached combat. Before counting them as combat results, check their frame
-dumps or probe lines. Not traced further here.
+These runs looked stuck at the title at first, for two reasons:
+
+- `skipto <t> field` never fired. The `field` condition (`src/probe.cpp`
+  `CondField`) holds only when the talk-target search called 0x3DA5A0
+  (return address 0x25BC76) in the last 0.5 s. That happens only with a
+  talk candidate in range. The Inner Ward save starts in an empty corridor,
+  so the condition stays false in the field. `run/win-a2rec.log` (10:45)
+  met it from a different save. Scripts that must detect the field from any
+  save should guard on the flags instead: `skipto <t> notflags 339f43` stops
+  pressing once the load leaves the title menu.
+- Frame dumps from different runs share names (`frame-NNNNNN.ppm`) in one
+  folder. The title image first taken as audit1's last frame was
+  overwritten at 11:40 by `win-lead-f7a` (21.5 s into boot).
+
+`FFXII_BACKGROUND=1` does not block scripted input. `InjectTestInput` hands
+script events straight to `HandleSdlEvent`, so the filter in
+`PumpHostEvents` (SwARc `user32_window.cpp`, about line 1325) drops only
+real host events. `ShowWindow` activates the game window whatever
+`Background()` says. The `fight7.txt` runs after 11:05 also got input:
+`win-fight1`, `win-ovverify` and `win-aboff` log `wait advance - met` and
+flags cycling through 0x41, 0x0 and 0x27e after the load. `win-ovverify2`
+timed out on `wait advance`. The flags alone do not prove these runs
+reached combat.
 
 ## Reproduce
 
@@ -104,4 +118,5 @@ dumps or probe lines. Not traced further here.
 - Run: lane `run-win.sh` (hidden desktop, muted, BelowNormal,
   `FFXII_BACKGROUND=1` forced) with `FFXII_WIN_EXE` set to the exe above,
   `FFXII_AUDIT_IMPORTS=1 FFXII_IMPORT_STATS=1`, and a script that presses
-  Return every 5 s, guarded by `skipto <t> field`, until the field shows.
+  Return every 5 s (`perf-run/loadlong.txt`; its `field` guard never fires
+  on this save, see above).
