@@ -1,0 +1,47 @@
+# A2 on FFXII_029 (19 Downs from the refinery row).
+# Title: Down then Up (the cursor ends back on Load Game), B opens the Load
+# list (counter 0x1FD36B4 +3). The list cursor starts on the newest save (the
+# refinery autosave row, between 010 and 011); each Up/Down moves one row and
+# adds 1 to the counter.
+> idle 300
+> until down 1FD36B4 4 ge 1 9 90 200
+> until up 1FD36B4 4 inc 1 9 90 20
+> idle 60
+> until b 1FD36B4 4 inc 3 9 120 5
+> mark list-open
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until b 2164480 2 ne 0 9 150 40
+> check
+> mark loaded
+> peek 2164480 4
+> peek 21654C4 4
+> idle 60
+# One A press dismisses "Load complete." and the field loads.
+> until a 1FD36B4 4 eq 0x7FFFFFF0 9 60 1
+> idle 600
+> mark snap1
+> peek 2164280 353936
+> peek 2166480 18240
+> peek 21B290C 18240
+> peek 2164480 4
+> peek 21654C4 4
+> idle 300
+> mark end

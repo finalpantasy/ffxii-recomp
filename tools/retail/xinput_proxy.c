@@ -16,7 +16,8 @@
 //   CoSetProxyBlanket are redirected; game code is unchanged;
 // - GetForegroundWindow reports the game's window, because the game drops
 //   pad input when it is not in front, and on the hidden desktop it never is;
-// - ClipCursor and SetCursorPos do nothing and low-level keyboard/mouse hooks
+// - ClipCursor and SetCursorPos do nothing (GetCursorPos returns a virtual
+//   cursor that only SetCursorPos moves) and low-level keyboard/mouse hooks
 //   are refused, so a run never clips, moves or watches the owner's input.
 //
 // Script lines, times in seconds since the DLL loaded, '#' starts a comment:
@@ -126,6 +127,10 @@ static QItem g_q[kMaxQueue];
 static int g_nq, g_qi;
 static long long g_qpoll, g_qstart, g_qpress_at = -1;
 static int g_qpresses;
+static ULONGLONG g_qbase;  // value at the step's first poll, for "inc"
+static int g_qbase_set;
+static SHORT g_qlx, g_qly;  // left stick held by a "stick" step
+static int g_qfailed;  // a multi-press until gave up or a wait/stick timed out, since the last check
 
 static WORD ButtonBit(const char* name) {
   for (size_t i = 0; i < sizeof kButtons / sizeof kButtons[0]; i++)
@@ -155,6 +160,14 @@ static int ParseQueue(const char* line) {
     if (sscanf(rest, "%llx %i", &q.va, &q.len) != 2) return 0;
   } else if (!strcmp(q.op, "peekp")) {
     if (sscanf(rest, "%llx %i %i", &q.va, &q.off, &q.len) != 3) return 0;
+  } else if (!strcmp(q.op, "stick")) {
+    // stick <lx> <ly> <polls> [<va> <size> <op> <value>]: with a condition,
+    // the stick is held until it holds, for at most <polls>.
+    const int n = sscanf(rest, "%i %i %lld %llx %d %3s %lli", &q.off, &q.len, &q.a, &q.va, &q.size,
+                         q.cmp, &q.value);
+    if (n != 3 && n != 7) return 0;
+    q.c = n == 7;
+  } else if (!strcmp(q.op, "check")) {
   } else if (!strcmp(q.op, "mark")) {
     while (*rest == ' ' || *rest == '\t') rest++;
     snprintf(q.text, sizeof q.text, "%s", rest);
@@ -179,6 +192,7 @@ static ULONGLONG ReadValue(ULONGLONG va, int size) {
 }
 
 static int Compare(ULONGLONG v, const char* cmp, ULONGLONG want) {
+  if (!strcmp(cmp, "inc")) return v - g_qbase >= want && v - g_qbase < (1ull << 62);
   if (!strcmp(cmp, "eq")) return v == want;
   if (!strcmp(cmp, "ne")) return v != want;
   if (!strcmp(cmp, "ge")) return v >= want;
@@ -207,6 +221,11 @@ static WORD StepQueue(void) {
   while (g_qi < g_nq) {
     QItem* q = &g_q[g_qi];
     const long long in = g_qpoll - g_qstart;  // polls since this item started
+    if (!g_qbase_set && (!strcmp(q->op, "until") || !strcmp(q->op, "wait") ||
+                         (!strcmp(q->op, "stick") && q->c))) {
+      g_qbase = ReadValue(q->va, q->size);  // "inc" counts from here
+      g_qbase_set = 1;
+    }
     if (!strcmp(q->op, "idle")) {
       if (in < q->a) return 0;
     } else if (!strcmp(q->op, "wait")) {
@@ -216,6 +235,7 @@ static WORD StepQueue(void) {
             in, v);
       } else if (in >= q->a) {
         Log("q %d poll %lld: wait %llX timed out, value %llu", g_qi, g_qpoll, q->va, v);
+        g_qfailed = 1;
       } else {
         return 0;
       }
@@ -230,6 +250,7 @@ static WORD StepQueue(void) {
                  g_qpoll - g_qpress_at >= q->a + q->b) {
         Log("q %d poll %lld: until %llX gave up after %d presses, value %llu", g_qi, g_qpoll,
             q->va, g_qpresses, v);
+        if (q->c > 1) g_qfailed = 1;
         g_qpress_at = -1, g_qpresses = 0;
       } else {
         // A step's first press waits kRelease polls, so it never merges with
@@ -251,9 +272,38 @@ static WORD StepQueue(void) {
       } else {
         Log("peekp %llX: null", q->va);
       }
+    } else if (!strcmp(q->op, "stick")) {
+      if (in == 0) Log("q %d poll %lld: stick %d %d for %lld polls", g_qi, g_qpoll, q->off, q->len, q->a);
+      int hold = in < q->a;
+      if (q->c) {
+        const ULONGLONG v = ReadValue(q->va, q->size);
+        if (Compare(v, q->cmp, q->value)) {
+          Log("q %d poll %lld: stick %llX met after %lld polls, value %llu", g_qi, g_qpoll, q->va, in, v);
+          hold = 0;
+        } else if (!hold) {
+          Log("q %d poll %lld: stick %llX timed out, value %llu", g_qi, g_qpoll, q->va, v);
+          g_qfailed = 1;
+        }
+      }
+      if (hold) {
+        g_qlx = (SHORT)q->off, g_qly = (SHORT)q->len;
+        return 0;
+      }
+      g_qlx = g_qly = 0;
+    } else if (!strcmp(q->op, "check")) {
+      // stops the queue if a step since the last check failed, so later
+      // presses never act on a screen the script did not reach
+      if (g_qfailed) {
+        Log("q %d poll %lld: check failed, queue stopped", g_qi, g_qpoll);
+        g_qi = g_nq;
+        Log("q done at poll %lld", g_qpoll);
+        return 0;
+      }
+      Log("q %d poll %lld: check passed", g_qi, g_qpoll);
     } else if (!strcmp(q->op, "mark")) {
       Log("q %d poll %lld: mark %s", g_qi, g_qpoll, q->text);
     }
+    g_qbase_set = 0;
     g_qi++;
     g_qstart = g_qpoll;
     if (g_qi == g_nq) Log("q done at poll %lld", g_qpoll);
@@ -702,8 +752,37 @@ static BOOL WINAPI MyClipCursor(const RECT* r) {
   return TRUE;
 }
 
+// The game recentres the cursor (0x7A0410, SetCursorPos) and turns the camera
+// by GetCursorPos minus the last position (0x7A247F). With SetCursorPos
+// blocked, the real cursor's offset from the centre became a mouse delta and
+// the field camera kept turning (retail run r3), so the stick, which is camera
+// relative, walked the party the wrong way. The game therefore sees a virtual
+// cursor: frozen at the first real reading, moved only by its own SetCursorPos.
+static CRITICAL_SECTION g_cursor_lock;
+static POINT g_cursor;
+static int g_cursor_set;
+typedef BOOL(WINAPI* GetCursorPosFn)(LPPOINT);
+static GetCursorPosFn g_get_cursor;
+
 static BOOL WINAPI MySetCursorPos(int x, int y) {
   if (InterlockedIncrement(&g_moves) <= 5) Log("cursor: SetCursorPos(%d, %d) blocked", x, y);
+  EnterCriticalSection(&g_cursor_lock);
+  g_cursor.x = x; g_cursor.y = y; g_cursor_set = 1;
+  LeaveCriticalSection(&g_cursor_lock);
+  return TRUE;
+}
+
+static BOOL WINAPI MyGetCursorPos(LPPOINT p) {
+  if (!p) return FALSE;
+  EnterCriticalSection(&g_cursor_lock);
+  if (!g_cursor_set) {
+    POINT r = {0, 0};
+    if (g_get_cursor) g_get_cursor(&r);
+    g_cursor = r; g_cursor_set = 1;
+    Log("cursor: GetCursorPos frozen at (%ld, %ld)", r.x, r.y);
+  }
+  *p = g_cursor;
+  LeaveCriticalSection(&g_cursor_lock);
   return TRUE;
 }
 
@@ -729,7 +808,9 @@ static void PatchImports(void) {
   g_foreground =
       (ForegroundFn)Redirect("user32.dll", "GetForegroundWindow", (void*)MyGetForegroundWindow);
   Redirect("user32.dll", "ClipCursor", (void*)MyClipCursor);
+  InitializeCriticalSection(&g_cursor_lock);
   Redirect("user32.dll", "SetCursorPos", (void*)MySetCursorPos);
+  g_get_cursor = (GetCursorPosFn)Redirect("user32.dll", "GetCursorPos", (void*)MyGetCursorPos);
   g_set_hook = (SetHookFn)Redirect("user32.dll", "SetWindowsHookExW", (void*)MySetWindowsHookExW);
   g_unhook = (UnhookFn)Redirect("user32.dll", "UnhookWindowsHookEx", (void*)MyUnhookWindowsHookEx);
 }
@@ -766,6 +847,8 @@ __declspec(dllexport) DWORD WINAPI XInputGetState(DWORD user, State* st) {
   }
   Gamepad p = {0};
   p.wButtons = StepQueue();
+  p.sThumbLX = g_qlx;
+  p.sThumbLY = g_qly;
   for (int i = 0; i < g_nev; i++) {
     const Event* e = &g_ev[i];
     if (e->peek || t < e->t || t >= e->t + e->hold) continue;

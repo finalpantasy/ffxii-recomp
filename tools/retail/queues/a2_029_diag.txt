@@ -1,0 +1,78 @@
+# A2 on FFXII_029 (19 Downs from the refinery row).
+# Title: Down then Up (the cursor ends back on Load Game), B opens the Load
+# list (counter 0x1FD36B4 +3). The list cursor starts on the newest save (the
+# refinery autosave row, between 010 and 011); each Up/Down moves one row and
+# adds 1 to the counter.
+> idle 300
+> until down 1FD36B4 4 ge 1 9 90 200
+> until up 1FD36B4 4 inc 1 9 90 20
+> idle 60
+> until b 1FD36B4 4 inc 3 9 120 5
+> mark list-open
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until down 1FD36B4 4 inc 1 9 40 5
+> until b 2164480 2 ne 0 9 150 40
+> check
+> mark loaded
+> peek 2164480 4
+> peek 21654C4 4
+> idle 60
+# One A press dismisses "Load complete." and the field loads.
+> until a 1FD36B4 4 eq 0x7FFFFFF0 9 60 1
+> idle 600
+> mark snap1
+> peek 2164280 353936
+> peek 2166480 18240
+> peek 21B290C 18240
+> peek 2164480 4
+> peek 21654C4 4
+> idle 300
+> mark end
+# Stick diagnostics (no save, no B): does the left stick move the party in
+# retail? Peek the camera world matrix, field flags, talk target and pad
+# buttons before and after an A press and two stick holds.
+> mark diag0
+> peek 20975A0 64
+> peek 215F1C0 68
+> peek 209A2C0 4
+> peek 2AD9E18 2
+> peek 1FD36B4 4
+> until a 1FD36B4 4 eq 0x7FFFFFF0 9 60 1
+> idle 120
+> mark diag-a
+> peek 20975A0 64
+> peek 215F1C0 68
+> peek 209A2C0 4
+> peek 1FD36B4 4
+> stick 0 32767 120
+> idle 30
+> mark diag-north
+> peek 20975A0 64
+> peek 215F1C0 68
+> peek 209A2C0 4
+> peek 1FD36B4 4
+> stick 32767 0 120
+> idle 30
+> mark diag-east
+> peek 20975A0 64
+> peek 215F1C0 68
+> peek 209A2C0 4
+> peek 1FD36B4 4
+> mark diag-end
