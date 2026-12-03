@@ -117,3 +117,22 @@ Checks:
   The override halves the function's own code. Part of the time moves into `memmove`, which
   the override calls for plain copies where the lifted body inlines them. Measure the
   per-frame render-thread time again at low machine load before counting this as a gain.
+
+### 0x1E25F0: 8-sphere outcode AND (perf lane, commit 7c85c10)
+
+Pointers in rcx, rdx, r8, r9 and the stack arguments at rsp+0x28..0x40 (entry rsp), each
+to (x, y, z, w). Per sphere: 1 if x-w>0, 2 if y-w>0, 4 if z-w>0, 8 if x+w<0, 0x10 if
+y+w<0, 0x20 if z+w<0. The result (eax, zero-extended) is the AND over all 8. Retail is
+branchless (`comiss` and `seta`/`cmova`). `comiss` with a NaN is unordered, which no `a`
+condition takes, and C++ `>` is false for NaN too, so NaN needs no fallback. It was 2.9%
+of the game thread's samples in the perf lane's profile (`fight7.txt`, `--fps 120`,
+machine at 100% load, so only shares count), all self time.
+
+The body returns false, and the lifted body runs, when the guest MXCSR is not the lazy
+default (`recomp::sse::quiet::Lazy`), since the lifted body then keeps the sticky flags.
+C2 setup: `SetupCull8` (eight spheres clustered around a random offset, one in eight on
+an edge). It returns no float, so run C2 with `--abi --int-ret`: `--int-ret`
+leaves xmm0 out of the `--abi` compare.
+
+Checks: `clang++ -fsyntax-only` only. C2, the verify run and a 120 fps run are left to a
+tree with build-native.
