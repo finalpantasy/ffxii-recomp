@@ -101,4 +101,19 @@ Checks:
 - C2 `--abi --overrides`: 344 compared, 0 mismatches, for seed 1 and seed 7. Random inputs
   only reach the early exits (56 retail instructions), so C2 alone does not cover the copy
   paths.
-- In-game verify run: see the results below.
+- In-game verify run (`FFXII_OVERRIDE_VERIFY=1`, `fight7.txt` at `--fps 120`, 300 s,
+  `win-ovverify.log`): 4,194,304 calls, 0 mismatches, no fatal.
+- A/B profile (`prof-abon` with the override, `prof-aboff` with `--no-overrides`; same
+  script, 60 s from 200 s, copied save folders): no fatal in either. The machine was at 100%
+  load from other work and the game ran 9-15 fps, so only the render thread's shares count,
+  and the sample counts are small:
+
+  | Render-thread leaf | Lifted (`aboff`) | Override (`abon`) |
+  | --- | --- | --- |
+  | 0x628B40 own code | 5.8% (40 samples) | 2.8% (24) |
+  | `memmove` (all callers) | 3.8% | 5.1% |
+  | Sum | 9.5% | 7.9% |
+
+  The override halves the function's own code. Part of the time moves into `memmove`, which
+  the override calls for plain copies where the lifted body inlines them. Measure the
+  per-frame render-thread time again at low machine load before counting this as a gain.
