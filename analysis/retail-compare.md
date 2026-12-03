@@ -771,3 +771,48 @@ Steam launch option: Steam was running when the runs ended, so the
 11-29 backup had no `LaunchOptions` for 595520);
 `retail-run/restore-launch-option.sh` does exactly that and refuses while
 Steam runs.
+
+### Retail run r4: A1 passes with the virtual cursor (2026-12-03, run 4, owner approved)
+
+Same setup as r1-r3, with the virtual-cursor proxy (5527af9, DLL SHA-256
+`fc00fbb0872e2dc0...`) and `a2_009_a1.txt` (camera peeks added around the
+stick). The clip watcher exited 0 ("never clipped", 364 polls); the proxy
+logged `GetCursorPos frozen at (0, 0)` (the real call reads 0,0 on the hidden
+desktop), then blocked `SetCursorPos(411, 328)` and `ClipCursor(rect)`.
+Afterwards: no `FFXII_TZA.exe`, no `ffxii_pad.txt`.
+
+The stick reached the crystal after 17 polls (talk target 0x100012, the
+same as the recomp), every `check` passed, and the queue ran to `saved` and
+`after-save` (`q done` at poll 4816, 85 s). Retail wrote `FFXII_031`
+(9,485 bytes, like the recomp's) and changed no other file. The file was
+copied to `retail-run/a1/rt-r4-FFXII_031` and removed from the save folder,
+which then matched its backup sha list again. (Steam was running and may
+already have uploaded `FFXII_031` to Steam Cloud when the game exited.)
+
+Compare: each 031 was put alone in a fresh recomp data folder
+(`retail-run/a1dec-rt`, `a1dec-rc`) and read with `RECOMP_CRYPT_DUMP`;
+`tools/save_images.py` inflated each to a 353,936-byte image. The recomp file
+is `rc-a1rc2-FFXII_031` (an earlier recomp run of the same route). 23 bytes
+differ, all in fields that hold time or depend on it:
+
+| image offset (VA) | bytes | what |
+|---|---|---|
+| +0x00, +0xE200 | 4 + 4 | checksum, both copies |
+| +0x10, +0xC9E8 (0x2164290, 0x2170C68) | 2 + 2 | play time (retail 0x2E3253, recomp 0x2E31D9) |
+| +0x26CC, +0x4EB58 (0x216694C, 0x21B2DD8) | 2 + 2 | character record 2 +0x13C, both tables; varies between retail runs (r1 vs r2) |
+| +0x7CC8, +0x54154 (0x216BF48, 0x21B83D4) | 3 + 3 | unknown 24-bit value, both copies (0x4C48C apart); retail 0xA4EE47, recomp 0xADA55B |
+| +0x1B (0x216429B) | 1 | flag byte: 3A retail, 38 recomp (bit 1) |
+
+So the save round trip writes the same game state in both, apart from play
+time and three time-like fields. The last two rows have not been seen to
+vary between two retail runs (that would need a second retail save); the
++0x1B byte also differed between two recomp runs (1C in `q009_a1`, 18 in
+`q009b`), so it changes during play.
+
+The recomp decrypt runs ended by themselves after 38-70 s with exit 1, after
+the dump was written; with two at once under 100% machine load neither got
+past the title in 7 minutes, so run them one at a time.
+
+Steam: still running after r4, so the `retail-wrap` LaunchOptions line for
+595520 is still in `localconfig.vdf`; `retail-run/restore-launch-option.sh`
+removes only that line once Steam is closed.

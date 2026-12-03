@@ -33,7 +33,10 @@
 # retail more), so the stick is held on the condition, not a count.
 > until a 1FD36B4 4 eq 0x7FFFFFF0 9 60 1
 > idle 60
+> peek 20975A0 64
 > stick 0 32767 300 209A2C0 4 ne 0
+> peek 20975A0 64
+> peek 209A2C0 4
 > check
 > mark at-crystal
 # B: "Save your current game? Yes/No" (Yes preselected); B: "You will not be
