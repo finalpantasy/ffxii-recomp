@@ -15,12 +15,22 @@
 //   import slots for DirectInput8Create, CoCreateInstance and
 //   CoSetProxyBlanket are redirected; game code is unchanged;
 // - GetForegroundWindow reports the game's window, because the game drops
-//   pad input when it is not in front, and on the hidden desktop it never is.
+//   pad input when it is not in front, and on the hidden desktop it never is;
+// - ClipCursor and SetCursorPos do nothing (GetCursorPos returns a virtual
+//   cursor that only SetCursorPos moves) and low-level keyboard/mouse hooks
+//   are refused, so a run never clips, moves or watches the owner's input.
 //
 // Script lines, times in seconds since the DLL loaded, '#' starts a comment:
 //   <t> <button> <hold s>          button: a b x y up down left right start back lb rb ls rs
 //   <t> lstick <x> <y> <hold s>    x, y in -32768..32767
 //   <t> peek <va> <len>            log <len> bytes at guest VA <va> (hex)
+// Closed-loop queue lines start with '>' and run in file order, one after
+// another, counted in polls of pad 0 instead of seconds (tools/retail/
+// queue.md; the recomp runs the same lines through tools/retail/queue.luau):
+//   > idle <polls>
+//   > until <button> <va> <size> <op> <value> [hold 9] [gap 90] [max 60]
+//   > wait <va> <size> <op> <value> [timeout polls 36000]
+//   > peek <va> <len>   > peekp <va> <off> <len>   > mark <text>
 // ffxii_pad.log gets the script, patches, DirectInput/WMI calls, the first
 // poll, a poll count every 10 s, mutes and peeks.
 #define COBJMACROS
@@ -103,6 +113,204 @@ static void Log(const char* fmt, ...) {
   LeaveCriticalSection(&g_log_cs);
 }
 
+// ---- Closed-loop queue (same grammar and log lines as queue.luau) ----------
+
+enum { kMaxQueue = 1024, kRelease = 6 };
+typedef struct {
+  char op[8], cmp[4], text[64];
+  WORD button;
+  ULONGLONG va, value;
+  long long a, b, c;  // until: hold, gap, max; wait: timeout; idle: polls
+  int size, len, off;
+} QItem;
+static QItem g_q[kMaxQueue];
+static int g_nq, g_qi;
+static long long g_qpoll, g_qstart, g_qpress_at = -1;
+static int g_qpresses;
+static ULONGLONG g_qbase;  // value at the step's first poll, for "inc"
+static int g_qbase_set;
+static SHORT g_qlx, g_qly;  // left stick held by a "stick" step
+static int g_qfailed;  // a multi-press until gave up or a wait/stick timed out, since the last check
+
+static WORD ButtonBit(const char* name) {
+  for (size_t i = 0; i < sizeof kButtons / sizeof kButtons[0]; i++)
+    if (!_stricmp(name, kButtons[i].name)) return kButtons[i].bit;
+  return 0;
+}
+
+static int ParseQueue(const char* line) {
+  QItem q;
+  memset(&q, 0, sizeof q);
+  char btn[32];
+  const char* l = line + 1;
+  if (sscanf(l, " %7s", q.op) != 1 || g_nq >= kMaxQueue) return 0;
+  const char* rest = strstr(l, q.op) + strlen(q.op);
+  if (!strcmp(q.op, "idle")) {
+    if (sscanf(rest, "%lld", &q.a) != 1) return 0;
+  } else if (!strcmp(q.op, "until")) {
+    q.a = 9, q.b = 90, q.c = 60;
+    if (sscanf(rest, "%31s %llx %d %3s %lli %lld %lld %lld", btn, &q.va, &q.size, q.cmp, &q.value,
+               &q.a, &q.b, &q.c) < 5)
+      return 0;
+    if (!(q.button = ButtonBit(btn))) return 0;
+  } else if (!strcmp(q.op, "wait")) {
+    q.a = 36000;
+    if (sscanf(rest, "%llx %d %3s %lli %lld", &q.va, &q.size, q.cmp, &q.value, &q.a) < 4) return 0;
+  } else if (!strcmp(q.op, "peek")) {
+    if (sscanf(rest, "%llx %i", &q.va, &q.len) != 2) return 0;
+  } else if (!strcmp(q.op, "peekp")) {
+    if (sscanf(rest, "%llx %i %i", &q.va, &q.off, &q.len) != 3) return 0;
+  } else if (!strcmp(q.op, "stick")) {
+    // stick <lx> <ly> <polls> [<va> <size> <op> <value>]: with a condition,
+    // the stick is held until it holds, for at most <polls>.
+    const int n = sscanf(rest, "%i %i %lld %llx %d %3s %lli", &q.off, &q.len, &q.a, &q.va, &q.size,
+                         q.cmp, &q.value);
+    if (n != 3 && n != 7) return 0;
+    q.c = n == 7;
+  } else if (!strcmp(q.op, "check")) {
+  } else if (!strcmp(q.op, "mark")) {
+    while (*rest == ' ' || *rest == '\t') rest++;
+    snprintf(q.text, sizeof q.text, "%s", rest);
+    q.text[strcspn(q.text, "\r\n")] = 0;
+  } else {
+    return 0;
+  }
+  g_q[g_nq++] = q;
+  return 1;
+}
+
+static int ReadGuest(ULONGLONG va, void* out, SIZE_T len) {
+  const ULONGLONG at = (ULONGLONG)GetModuleHandleW(NULL) + va - kImageBase;
+  SIZE_T got = 0;
+  return ReadProcessMemory(GetCurrentProcess(), (void*)at, out, len, &got) && got == len;
+}
+
+static ULONGLONG ReadValue(ULONGLONG va, int size) {
+  ULONGLONG v = 0;
+  if (size < 1 || size > 8 || !ReadGuest(va, &v, (SIZE_T)size)) return ~0ull;
+  return v;
+}
+
+static int Compare(ULONGLONG v, const char* cmp, ULONGLONG want) {
+  if (!strcmp(cmp, "inc")) return v - g_qbase >= want && v - g_qbase < (1ull << 62);
+  if (!strcmp(cmp, "eq")) return v == want;
+  if (!strcmp(cmp, "ne")) return v != want;
+  if (!strcmp(cmp, "ge")) return v >= want;
+  if (!strcmp(cmp, "lt")) return v < want;
+  return 0;
+}
+
+// Logs <len> bytes in 256-byte lines "peek <VA>: hex", the format both sides share.
+static void PeekRange(ULONGLONG va, int len) {
+  static unsigned char buf[256];
+  static char hex[3 * 256 + 1];
+  for (int done = 0; done < len; done += 256) {
+    const int n = len - done < 256 ? len - done : 256;
+    if (!ReadGuest(va + done, buf, (SIZE_T)n)) {
+      Log("peek %llX: unreadable", va + done);
+      continue;
+    }
+    for (int i = 0; i < n; i++) snprintf(hex + 3 * i, 4, "%02X ", buf[i]);
+    Log("peek %llX: %s", va + done, hex);
+  }
+}
+
+// Runs once per poll of pad 0; returns the buttons the queue holds down.
+static WORD StepQueue(void) {
+  g_qpoll++;
+  while (g_qi < g_nq) {
+    QItem* q = &g_q[g_qi];
+    const long long in = g_qpoll - g_qstart;  // polls since this item started
+    if (!g_qbase_set && (!strcmp(q->op, "until") || !strcmp(q->op, "wait") ||
+                         (!strcmp(q->op, "stick") && q->c))) {
+      g_qbase = ReadValue(q->va, q->size);  // "inc" counts from here
+      g_qbase_set = 1;
+    }
+    if (!strcmp(q->op, "idle")) {
+      if (in < q->a) return 0;
+    } else if (!strcmp(q->op, "wait")) {
+      const ULONGLONG v = ReadValue(q->va, q->size);
+      if (Compare(v, q->cmp, q->value)) {
+        Log("q %d poll %lld: wait %llX met after %lld polls, value %llu", g_qi, g_qpoll, q->va,
+            in, v);
+      } else if (in >= q->a) {
+        Log("q %d poll %lld: wait %llX timed out, value %llu", g_qi, g_qpoll, q->va, v);
+        g_qfailed = 1;
+      } else {
+        return 0;
+      }
+    } else if (!strcmp(q->op, "until")) {
+      const ULONGLONG v = ReadValue(q->va, q->size);
+      const int pressing = g_qpress_at >= 0 && g_qpoll - g_qpress_at < q->a;
+      if (!pressing && Compare(v, q->cmp, q->value)) {
+        Log("q %d poll %lld: until %llX met after %d presses, value %llu", g_qi, g_qpoll, q->va,
+            g_qpresses, v);
+        g_qpress_at = -1, g_qpresses = 0;
+      } else if (!pressing && g_qpresses >= q->c &&
+                 g_qpoll - g_qpress_at >= q->a + q->b) {
+        Log("q %d poll %lld: until %llX gave up after %d presses, value %llu", g_qi, g_qpoll,
+            q->va, g_qpresses, v);
+        if (q->c > 1) g_qfailed = 1;
+        g_qpress_at = -1, g_qpresses = 0;
+      } else {
+        // A step's first press waits kRelease polls, so it never merges with
+        // the previous step's press; later presses wait hold + gap.
+        if (!pressing && (g_qpress_at < 0 ? in >= kRelease : g_qpoll - g_qpress_at >= q->a + q->b)) {
+          g_qpress_at = g_qpoll;
+          g_qpresses++;
+          Log("q %d poll %lld: press %d, value %llu", g_qi, g_qpoll, g_qpresses, v);
+        }
+        return g_qpress_at >= 0 && g_qpoll - g_qpress_at < q->a ? q->button : 0;
+      }
+    } else if (!strcmp(q->op, "peek")) {
+      PeekRange(q->va, q->len);
+    } else if (!strcmp(q->op, "peekp")) {
+      ULONGLONG p = 0;
+      if (ReadGuest(q->va, &p, 8) && p) {
+        Log("peekp %llX -> %llX", q->va, p);
+        PeekRange(p + (ULONGLONG)q->off, q->len);
+      } else {
+        Log("peekp %llX: null", q->va);
+      }
+    } else if (!strcmp(q->op, "stick")) {
+      if (in == 0) Log("q %d poll %lld: stick %d %d for %lld polls", g_qi, g_qpoll, q->off, q->len, q->a);
+      int hold = in < q->a;
+      if (q->c) {
+        const ULONGLONG v = ReadValue(q->va, q->size);
+        if (Compare(v, q->cmp, q->value)) {
+          Log("q %d poll %lld: stick %llX met after %lld polls, value %llu", g_qi, g_qpoll, q->va, in, v);
+          hold = 0;
+        } else if (!hold) {
+          Log("q %d poll %lld: stick %llX timed out, value %llu", g_qi, g_qpoll, q->va, v);
+          g_qfailed = 1;
+        }
+      }
+      if (hold) {
+        g_qlx = (SHORT)q->off, g_qly = (SHORT)q->len;
+        return 0;
+      }
+      g_qlx = g_qly = 0;
+    } else if (!strcmp(q->op, "check")) {
+      // stops the queue if a step since the last check failed, so later
+      // presses never act on a screen the script did not reach
+      if (g_qfailed) {
+        Log("q %d poll %lld: check failed, queue stopped", g_qi, g_qpoll);
+        g_qi = g_nq;
+        Log("q done at poll %lld", g_qpoll);
+        return 0;
+      }
+      Log("q %d poll %lld: check passed", g_qi, g_qpoll);
+    } else if (!strcmp(q->op, "mark")) {
+      Log("q %d poll %lld: mark %s", g_qi, g_qpoll, q->text);
+    }
+    g_qbase_set = 0;
+    g_qi++;
+    g_qstart = g_qpoll;
+    if (g_qi == g_nq) Log("q done at poll %lld", g_qpoll);
+  }
+  return 0;
+}
+
 static void DirOf(HMODULE m, char* out, size_t n) {
   GetModuleFileNameA(m, out, (DWORD)n);
   char* s = strrchr(out, '\\');
@@ -123,6 +331,11 @@ static void LoadScript(HMODULE self) {
   while (fgets(line, sizeof line, f) && g_nev < kMaxEvents) {
     char* h = strchr(line, '#');
     if (h) *h = 0;
+    const char* first = line + strspn(line, " \t");
+    if (*first == '>') {
+      if (!ParseQueue(first)) Log("bad queue line: %s", first);
+      continue;
+    }
     Event e = {0};
     char name[32];
     int x, y;
@@ -146,7 +359,7 @@ static void LoadScript(HMODULE self) {
     g_ev[g_nev++] = e;
   }
   fclose(f);
-  Log("script: %d events", g_nev);
+  Log("script: %d events, %d queue items", g_nev, g_nq);
 }
 
 static void LoadSystem(void) {
@@ -520,6 +733,72 @@ static HWND WINAPI MyGetForegroundWindow(void) {
   return g_own_window ? g_own_window : h;
 }
 
+// ---- Owner's mouse and keyboard: never clipped, moved or hooked -------------
+// A retail run on the hidden desktop clipped the owner's cursor to the game's
+// window size (2026-12-03), so in compare runs the exe's ClipCursor and
+// SetCursorPos succeed without doing anything, and low-level keyboard and
+// mouse hooks (global, they would see the owner's input) get a dummy handle.
+
+typedef HHOOK(WINAPI* SetHookFn)(int, HOOKPROC, HINSTANCE, DWORD);
+typedef BOOL(WINAPI* UnhookFn)(HHOOK);
+static SetHookFn g_set_hook;
+static UnhookFn g_unhook;
+static HHOOK const kDummyHook = (HHOOK)(LONG_PTR)0x7E57;
+static LONG g_clips, g_moves;
+
+static BOOL WINAPI MyClipCursor(const RECT* r) {
+  if (InterlockedIncrement(&g_clips) <= 5)
+    Log("cursor: ClipCursor(%s) blocked", r ? "rect" : "NULL");
+  return TRUE;
+}
+
+// The game recentres the cursor (0x7A0410, SetCursorPos) and turns the camera
+// by GetCursorPos minus the last position (0x7A247F). With SetCursorPos
+// blocked, the real cursor's offset from the centre became a mouse delta and
+// the field camera kept turning (retail run r3), so the stick, which is camera
+// relative, walked the party the wrong way. The game therefore sees a virtual
+// cursor: frozen at the first real reading, moved only by its own SetCursorPos.
+static CRITICAL_SECTION g_cursor_lock;
+static POINT g_cursor;
+static int g_cursor_set;
+typedef BOOL(WINAPI* GetCursorPosFn)(LPPOINT);
+static GetCursorPosFn g_get_cursor;
+
+static BOOL WINAPI MySetCursorPos(int x, int y) {
+  if (InterlockedIncrement(&g_moves) <= 5) Log("cursor: SetCursorPos(%d, %d) blocked", x, y);
+  EnterCriticalSection(&g_cursor_lock);
+  g_cursor.x = x; g_cursor.y = y; g_cursor_set = 1;
+  LeaveCriticalSection(&g_cursor_lock);
+  return TRUE;
+}
+
+static BOOL WINAPI MyGetCursorPos(LPPOINT p) {
+  if (!p) return FALSE;
+  EnterCriticalSection(&g_cursor_lock);
+  if (!g_cursor_set) {
+    POINT r = {0, 0};
+    if (g_get_cursor) g_get_cursor(&r);
+    g_cursor = r; g_cursor_set = 1;
+    Log("cursor: GetCursorPos frozen at (%ld, %ld)", r.x, r.y);
+  }
+  *p = g_cursor;
+  LeaveCriticalSection(&g_cursor_lock);
+  return TRUE;
+}
+
+static HHOOK WINAPI MySetWindowsHookExW(int id, HOOKPROC fn, HINSTANCE mod, DWORD thread) {
+  if (id == WH_KEYBOARD_LL || id == WH_MOUSE_LL) {
+    Log("hook: SetWindowsHookExW(%d) blocked", id);
+    return kDummyHook;
+  }
+  Log("hook: SetWindowsHookExW(%d, thread %lu) passed on", id, thread);
+  return g_set_hook(id, fn, mod, thread);
+}
+
+static BOOL WINAPI MyUnhookWindowsHookEx(HHOOK h) {
+  return h == kDummyHook ? TRUE : g_unhook(h);
+}
+
 static void PatchImports(void) {
   InitWmi();
   g_di8_create = (DI8CreateFn)Redirect("dinput8.dll", "DirectInput8Create",
@@ -528,6 +807,12 @@ static void PatchImports(void) {
   g_blanket = (BlanketFn)Redirect("ole32.dll", "CoSetProxyBlanket", (void*)MyCoSetProxyBlanket);
   g_foreground =
       (ForegroundFn)Redirect("user32.dll", "GetForegroundWindow", (void*)MyGetForegroundWindow);
+  Redirect("user32.dll", "ClipCursor", (void*)MyClipCursor);
+  InitializeCriticalSection(&g_cursor_lock);
+  Redirect("user32.dll", "SetCursorPos", (void*)MySetCursorPos);
+  g_get_cursor = (GetCursorPosFn)Redirect("user32.dll", "GetCursorPos", (void*)MyGetCursorPos);
+  g_set_hook = (SetHookFn)Redirect("user32.dll", "SetWindowsHookExW", (void*)MySetWindowsHookExW);
+  g_unhook = (UnhookFn)Redirect("user32.dll", "UnhookWindowsHookEx", (void*)MyUnhookWindowsHookEx);
 }
 
 // ---- Entry points -------------------------------------------------------------
@@ -561,6 +846,9 @@ __declspec(dllexport) DWORD WINAPI XInputGetState(DWORD user, State* st) {
     g_next_report += 10.0;
   }
   Gamepad p = {0};
+  p.wButtons = StepQueue();
+  p.sThumbLX = g_qlx;
+  p.sThumbLY = g_qly;
   for (int i = 0; i < g_nev; i++) {
     const Event* e = &g_ev[i];
     if (e->peek || t < e->t || t >= e->t + e->hold) continue;

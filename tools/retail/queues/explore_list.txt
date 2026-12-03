@@ -1,0 +1,26 @@
+# Recomp-only exploration: does 0x1FD36B4 count Load-list cursor moves, and
+# which save loads after 5 Downs? Single presses use "until ... max 1", which
+# gives up after one press and logs the value.
+> idle 300
+> until down 1FD36B4 4 ge 1 9 90 200
+> until up 1FD36B4 4 ge 2 9 90 20
+> idle 60
+> mark title-ready
+> peek 1FD3000 4096
+> until b 1FD36B4 4 eq 0x7FFFFFF0 9 120 1
+> idle 60
+> mark list-open
+> peek 1FD3000 4096
+> until down 1FD36B4 4 eq 0x7FFFFFF0 9 40 1
+> until down 1FD36B4 4 eq 0x7FFFFFF0 9 40 1
+> until down 1FD36B4 4 eq 0x7FFFFFF0 9 40 1
+> until down 1FD36B4 4 eq 0x7FFFFFF0 9 40 1
+> until down 1FD36B4 4 eq 0x7FFFFFF0 9 40 1
+> idle 60
+> mark list-5down
+> peek 1FD3000 4096
+> until b 2164480 2 ne 0 9 150 40
+> idle 300
+> mark loaded
+> peek 2164480 4
+> peek 21654C4 4

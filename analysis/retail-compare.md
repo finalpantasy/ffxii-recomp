@@ -1,6 +1,7 @@
 # Comparing the recomp against retail (plan, 2026-11-29)
 
-Nothing in this note has been run. It is the plan for checking gameplay parity
+Sections 1-6 are the 11-29 plan; the dated sections at the end record what
+has run since. It is the plan for checking gameplay parity
 between `ffxii_recomp` and the retail Steam game (`FFXII_TZA.exe` 1.0.4.0, the
 owner's own install at `E:/SteamLibrary/steamapps/common/FINAL FANTASY XII THE
 ZODIAC AGE/x64`). Every retail run needs the owner's go-ahead first; section 6
@@ -506,10 +507,6 @@ Retail pad input (2026-12-01): `tools/retail/xinput_proxy.c`, built as
   90 s. Retail accepted every press, the first one 20 s after DLL load, so it
   was on the title menu by then. The recomp needs about 40 s to the title.
 
-Next: script the same inputs on both sides from the title (closed-loop on
-0x1FD36B4 instead of fixed times), then a save load and the A-list
-comparisons above; the DXGI proxy if a frame capture is needed.
-
 A2, derived stats after load (2026-12-03): the owner's Steam save `FFXII_000`
 (the only save in the retail folder) loaded in both. Retail took pad B every
 4 s from 20 s and 288 peeks at 100 s and 130 s (`A:/AI/ffxii-win/run/retail/pad-a2.txt`,
@@ -546,3 +543,288 @@ the 120 fps run ran at 3-12 fps there because the machine was loaded, and those
 steps are bound by load speed. Rerun both at low machine load before treating
 the load-step gap as a parity bug.
 
+
+## Closed-loop queue on both sides (2026-12-03, lane `retail`)
+
+Both games now play the same pad script, counted in XInput polls of pad 0
+(one per frame) instead of seconds, and wait on guest memory instead of
+fixed times:
+- Retail: `tools/retail/xinput_proxy.c` reads `>` lines from `ffxii_pad.txt`
+  (the old timed lines still work).
+- Recomp: `tools/retail/queue.luau`, a Luau mod hooking the lifted import
+  stub 0x861EA2 (XInputGetState; the pad poll 0x7A2140 calls it at 0x7A21C0
+  with ecx = user, rdx = state). After the original it ORs the queue's
+  buttons into `wButtons` (+4) and bumps `dwPacketNumber`. No rebuild: any
+  existing exe with Luau mods runs it. The FFXII_TEST_INPUT script needs one
+  pad line (`9999 pad a 0.1`) so the virtual pad is plugged in.
+- `tools/retail/make_queue_mod.sh <queue> <mods dir>` wraps a queue file into
+  that mod; `tools/retail/run_recomp.sh <tag> <queue> [secs]` runs the recomp
+  through ghost_launch (hidden desktop, muted, BelowNormal, killed by PID)
+  in `A:/AI/ffxii-win/lanes/retail-run`; `tools/retail/run_retail.sh <tag>
+  <queue> [secs]` is the retail twin (refuses to start if FFXII_TZA is
+  already running, launches only through Steam `-applaunch 595520` and the
+  `retail-wrap` launch option, removes `ffxii_pad.txt` on every exit).
+- Queue lines (same parser and same log lines on both sides):
+  `> idle <polls>`, `> until <button> <va> <size> <op> <value> [hold 9]
+  [gap 90] [max 60]` (press until the value holds; each step's first press
+  waits 6 released polls so it never merges with the previous step's press),
+  `> wait <va> <size> <op> <value> [timeout]`, `> peek <va> <len>` (any
+  length, logged in 256-byte `peek <VA>: hex` lines), `> peekp <va> <off>
+  <len>` (through a pointer), `> mark <name>` (starts a snapshot), `> stick
+  <lx> <ly> <polls>`. Ops: eq, ne, ge, lt, inc. Values without `0x` are
+  decimal.
+- `tools/retail/peekdiff` (Go): `peekdiff <retail log> <recomp log>` prints the
+  step results side by side and, per snapshot, the byte ranges that differ.
+- An offline harness (a fake game that counts Down presses from poll 400)
+  checked the proxy's queue before any game run; it found the merged-press
+  bug fixed above.
+
+Queues: `tools/retail/queues/title.txt` (18 Down then 5 Up on the title menu,
+each step `until` 0x1FD36B4 reaches its count, snapshots of 0x1FD3680..+0x80
+and of the object at [0x1FD36A0]) and `tools/retail/queues/load.txt` (B until
+the story value 0x2164480 is set, then the whole save block and both
+character tables at two times).
+
+Recomp results (exe `ffxii_recomp-hostrcp.exe`, run data
+`A:/AI/ffxii-win/lanes/retail-run/data`: the same 51 Steam saves as the retail
+save folder, byte for byte, and the retail `GameSetting.ini` with
+`FrameLimit=60`; other lanes kept the machine busy, so no timing is claimed):
+- Title (`logs/rc-title2.log`): the first Down was taken on the 4th try, at
+  poll 612; each of the other 22 steps took exactly one press, 15 polls
+  apart, and the counter ended at 23 (0x17). The `.data` words around it
+  changed from all zero to 0x1FD3680 = 1, 0x1FD3684 = 2, 0x1FD3688 = a heap
+  pointer; 0x1FD36B0 stayed 4. The 256 bytes at [0x1FD36A0] did not change,
+  so that object is not the menu.
+- Load (`logs/rc-load1.log`): 4 B presses from the title loaded the save the
+  Load list starts on: story 1270 (0x4F6), map 0x17C (ene_a02). Both
+  character tables (0x2166480 and 0x21B290C, 40 x 0x1C8 bytes each) were
+  identical at polls 1992 and 2592.
+
+A2 cross-check: the recomp half of `load.txt` (51 saves in the folder, the
+Load list starts on `FFXII_000`) agrees with the retail `pad-a2` dump at 130 s
+in all 36,480 bytes of both tables (`peekdiff`, retail log copied to
+`A:/AI/ffxii-win/lanes/retail-run/logs/rt-a2-otherchat.log`), the same result
+as the A2 paragraph above, now through the closed-loop queue.
+
+Owner input blocked in compare runs (2026-12-03, after the cursor clip): when
+`ffxii_pad.txt` is present the proxy also redirects the exe's `ClipCursor`
+(slot 0x8C28A8) and `SetCursorPos` (0x8C28B8) to no-ops that return TRUE, and
+`SetWindowsHookExW` (0x8C2858) returns a dummy handle for `WH_KEYBOARD_LL` and
+`WH_MOUSE_LL` (other hook types pass and are logged); `UnhookWindowsHookEx`
+(0x8C2850) accepts the dummy. Static check: the exe calls them only through
+those slots (`call [slot]` at 0x799564, 0x79959C, 0x79EDB6 for ClipCursor,
+0x7A04B4 for SetCursorPos, 0x79926F and 0x7995E6 for the hooks, from the
+generated code) and holds each name once, in its import table, so no
+`GetProcAddress` path bypasses the redirect. `tools/retail/tests/
+input_block_test.c` loads the proxy into a test exe with the same imports and
+checks that the four slots point into the proxy before calling them; the real
+clip rectangle and cursor position did not change. Not covered: a clip set by
+another module in the process (Steam overlay is off; DXGI does not clip). The
+built DLL (SHA-256 3e37ec16...aafb2) is in `A:/AI/ffxii-win/lanes/retail-run`;
+`run_retail.sh` copies it into the game folder, where it stays (without
+`ffxii_pad.txt` it passes everything to the system XInput).
+
+### Retail run `tl1` (2026-12-03, one run, owner approved)
+
+Queue `tools/retail/queues/title_load.txt`: the title half (first Down until
+0x1FD36B4 moves, 17 more Downs, then 18 Ups, each until the counter reaches its
+count) and then `load.txt` in the same launch. Retail started through Steam and
+`retail-wrap` (ghost_launch, hidden desktop), muted by the proxy, PID 210000,
+killed by PID after `q done` at 57 s of queue time.
+
+Mouse safety:
+- `tools/retail/clip_watch.c` (built as `clip_watch.exe` in the run folder)
+  ran alongside: every 250 ms it compares `GetClipCursor` with the virtual
+  screen (-2560,0 to 5120,1440) and would kill the game by PID and release the
+  clip on any difference. Result: 286 polls over 76 s, never clipped (exit 0,
+  `logs/rt-tl1-clipwatch.log`). A check after the run: unclipped.
+- Proxy log: 10 `cursor:` lines in the first 1.7 s, the game's
+  `ClipCursor(rect)` and `SetCursorPos(411, 328)` five times each, all blocked
+  (the proxy logs the first five of each). No `hook:` line: the game did not
+  call `SetWindowsHookExW` in this run.
+- After the run: `ffxii_pad.txt` gone, no FFXII_TZA.exe running.
+
+Comparison (`peekdiff logs/rt-tl1.log logs/rc-tl1.log`, recomp exe
+`ffxii_recomp-hostrcp.exe`, same 51 saves and `GameSetting.ini`):
+- Title input: **37 of 37 step results equal, at the same polls.** Both took
+  the first Down on the 4th press at poll 612; every later step took one press,
+  15 polls apart, up to counter 36 at poll 1137. The load took 2 B presses on
+  both and set story 1270 (0x4F6), map 0x17C at poll 1371.
+- Save block: at poll 2571 (`snap1`, 1,200 polls after the load) **all 353,936
+  bytes of 0x2164280 are identical**, playtime included (it counts frames, and
+  both sides ran the same polls). The only differences in that snapshot are two
+  heap pointers at 0x1FD36A0 and 0x1FD36A8 (low dwords differ, expected).
+- Character tables: retail `snap2` (poll 3171) against recomp `rc-load1`
+  `snap2` (poll 2592, same save and same relative time): 36,488 bytes, 0 differ.
+  The recomp `tl1` run did not reach its own `snap2`: after `snap1` its game
+  ran only 382 more polls in 300 s (load1 ran 600 in about 10 s), with no
+  fatal; cause not found (other lanes loaded the machine; the 354 KB peek
+  runs inside the XInput hook on both runs).
+- One open mismatch: at `title-end` (poll 1197) the recomp has 0x1FD3680 = 1,
+  0x1FD3684 = 2 and a heap pointer at 0x1FD3688, while retail still has zeros
+  there; at `title-first-accepted` (poll 612) both were zero. These words sit
+  next to the title counter; what writes them is not known yet.
+
+Correction (2026-12-03, later): the Load list does not start on `FFXII_000`.
+Its cursor starts on the newest save, the refinery autosave (story 1270, map
+0x17C), shown as an unnumbered row between 010 and 011; `tl1`, `load1` and the
+A2 cross-check above all loaded that save. Each Up or Down moves one row and
+adds 1 to 0x1FD36B4 (`tools/retail/queues/explore_list.txt`): 2 Ups load
+`FFXII_009` (story 970, map 0x36C, Dreadnought Leviathan, Brig No. 1), 9 Downs
+`FFXII_019` (story 1360, map 0x193).
+
+### The 0x1FD3680 mismatch and the slowdown: both from the recomp's window mode
+
+Neither needed a retail run. `tl1`'s recomp half ran without
+`FFXII_BACKGROUND=1`; with it (`run_recomp.sh` sets it since 33826bc), the
+recomp's `title-end` has zeros at 0x1FD3680..0x1FD368B like retail
+(`logs/rc-probe1.log`), and the run kept about 50 polls a second through both
+snapshots (poll 2700 at 130 s, `q done` at poll 3171), so the stall after
+`snap1` is not the 354 KB peek either: `load1` and `probe1` ran the same peek
+without slowing.
+
+What the words are: 0x20FF10 unpacks a 64-bit settings word, [0x1FC35D0] (or
+[0x1FC35C8] when byte 0x1FC3601 is 0), into 0x1FD3668..0x1FD3684; 0x1FD3680 is
+bit 16 and 0x1FD3684 bits 17 and up, and 0x1FD3688 is a block 0x20EB60 and
+0x20F250 fill. The words are written by 0x20F3E0, 0x20FCA0 and 0x210560
+(callers 0x8651D9 and 0x862D79). A probe on all seven functions
+(`tools/retail/probes/settings_probe.luau`) saw the word go 0x70000, 0x51001,
+0x1001 during boot. `tl1`'s recomp values (1, 2, pointer) are the unpacking of
+0x51001: the recomp without `FFXII_BACKGROUND` runs a different window and
+input setup (SDL relative mouse for `ClipCursor`), which sets those bits. Which
+caller set them in that mode was not traced, since that mode is no longer used
+for compare runs.
+
+New queue features for the runs below, the same on both sides
+(`tests/queue_test.c` covers them on the proxy):
+- `> stick <lx> <ly> <polls>` holds the left stick for that many polls.
+- op `inc`: the value minus its value at the step's first poll is at least n,
+  so a step can wait for "one more" without knowing the count.
+- `QUEUE_EXTRA=<file.luau>` (recomp only) appends a probe after the queue
+  (`tools/retail/probes/`: `clock`, `state`, `focus`, `settings_probe`,
+  `cursor_scan`, `cursor_scan_f`).
+
+Field and save-crystal facts used by A1 (`tools/retail/probes/state.luau`):
+- After the load, a "Load complete." box waits for a press; one A clears it
+  and the field loads.
+- 0x2647D0 returns the talk target from 0x209A2C0 (0 = nothing in range);
+  from the `FFXII_009` start, 20 polls of stick north put Vaan in range of the
+  save crystal (0x100012).
+- At the crystal: B opens "Save your current game? Yes/No" (Yes preselected),
+  B shows "You will not be able to leave this area easily...", B opens the
+  save list after "Checking save data...", with the cursor on 010. 21 Downs
+  reach 031 ("Unused file."), B asks "Create new save data...? Yes/No" with No
+  preselected, so Up, then B. The recomp wrote `FFXII_031` (9,485 bytes, the
+  size of 009) and changed no other file (`logs/rc-a1rc2.log`).
+- The save-list cursor and scroll are not in `.data` (byte, u32 and f32 scans
+  of 0x1DF0000..0x2F98000 over three Downs found only press counters), so the
+  queue counts Downs, each confirmed by 0x1FD36B4.
+
+New queue features since (both sides, `tests/queue_test.c`):
+- `> stick <lx> <ly> <polls> <va> <size> <op> <value>` holds the stick until
+  the condition holds, at most `<polls>`; a timeout is a failure.
+- `> check` stops the queue (`check failed, queue stopped`, then `q done`) if
+  any `until` with max > 1 gave up or any `wait` or conditional `stick` timed
+  out since the start. Put one before every step that writes a save.
+
+### Retail runs r1-r3 (2026-12-03, the owner's three approved runs)
+
+All three: Steam `retail-wrap` and ghost_launch on the hidden desktop, proxy
+muting the process and blocking `ClipCursor`/`SetCursorPos` (10 `cursor:`
+lines each, `SetCursorPos(411, 328)` and `ClipCursor(rect)`), `clip_watch.exe`
+alongside (exit 0, "never clipped" in all three), `ffxii_pad.txt` removed, no
+`FFXII_TZA.exe` left, the clip rect afterwards the whole virtual screen, and
+the retail save folder byte-identical to its backup after each run (sha list
+`retail-saves-backup-1203b.sha`).
+
+| run | queue | result |
+|---|---|---|
+| r1 | `a2_009_a1.txt` (A2 on 009, then A1) | 009 loads; A1: the fixed 20-poll stick did not reach the crystal (`wait 209A2C0` timed out); the queue had no `check` yet and pressed on, but nothing was saved |
+| r2 | same, conditional stick and `check` | 300 polls of stick north, talk target still 0; `check failed, queue stopped` before any save step |
+| r3 | `a2_029_diag.txt` (A2 on 029, stick diagnostics) | all 25 steps equal to the recomp; see below |
+
+A2 results (`peekdiff.exe <retail log> <recomp log>`):
+- 009, r1 vs r2 (retail against itself): 3 bytes differ in the 353,936-byte
+  save block: 0x2164290 and its copy 0x2170C68 (play time, frames) and
+  0x21B2DD8 (second character table, record 2 +0x13C). These vary run to run
+  in retail, so they are not recomp errors.
+- 009, r1 vs recomp `q009_a1`: the same 3 bytes. r2 vs recomp `q009b`: those
+  plus 0x216429B (1C retail, 18 recomp), a run whose queue and timing differed
+  (18 polls later); not seen in `q009_a1`, so not chased further.
+- 029, r3 vs recomp `q029d`: 25 of 25 steps equal, "loaded" equal, snap1
+  differs only in play time (0x2164290, 0x2170C68) and 0x21B3168 (2 bytes,
+  record 4 +0x13C, the same field as 009's). A2 passes on 009 and 029.
+
+Why A1 failed in retail: the field camera turns by itself. r3 peeked the
+camera world matrix 0x20975A0 at four points 2-3 s apart: retail's first row
+was different every time (x component 0.24, -0.22, -0.87, 0.60), the recomp's
+did not change until the stick moved the party. Stick movement is camera
+relative, so in retail the party walked in changing directions and never got
+in range of the crystal; the recomp, with the same queue, reached a talk
+target (0x100014) during stick north. The mouse is the cause: 0x7A0410
+recentres the cursor with `SetCursorPos` and stores the centre at +0x178,
+and 0x7A247F turns the camera by `GetCursorPos` minus that position. With
+`SetCursorPos` blocked, the real cursor's offset from the centre arrived as a
+mouse delta. The proxy now also redirects `GetCursorPos` to a virtual cursor,
+frozen at the first real reading and moved only by the game's own
+`SetCursorPos` (`tests/input_block_test.c` checks it: (1,1) after
+`SetCursorPos(1,1)`, (411,328) after `(411,328)`, real cursor and clip rect
+unchanged). Not yet verified in retail: that needs a fourth run.
+
+The recomp slowdown: in `q029d` the recomp fell from about 50 polls a second
+to 1-5 once the field loaded (poll 1590 at 89 s, 2400 at 287 s), before the
+snap1 peek, while total machine load was 100% from other apps. Retail ran the
+same queue at 60 polls a second. Polls are not frames, and movement follows
+game time, so a slow recomp shifts timing but not the A2 results.
+
+Steam launch option: Steam was running when the runs ended, so the
+`retail-wrap` `LaunchOptions` line for 595520 is still in
+`localconfig.vdf`. Restore, with Steam closed: delete only that line (the
+11-29 backup had no `LaunchOptions` for 595520);
+`retail-run/restore-launch-option.sh` does exactly that and refuses while
+Steam runs.
+
+### Retail run r4: A1 passes with the virtual cursor (2026-12-03, run 4, owner approved)
+
+Same setup as r1-r3, with the virtual-cursor proxy (5527af9, DLL SHA-256
+`fc00fbb0872e2dc0...`) and `a2_009_a1.txt` (camera peeks added around the
+stick). The clip watcher exited 0 ("never clipped", 364 polls); the proxy
+logged `GetCursorPos frozen at (0, 0)` (the real call reads 0,0 on the hidden
+desktop), then blocked `SetCursorPos(411, 328)` and `ClipCursor(rect)`.
+Afterwards: no `FFXII_TZA.exe`, no `ffxii_pad.txt`.
+
+The stick reached the crystal after 17 polls (talk target 0x100012, the
+same as the recomp), every `check` passed, and the queue ran to `saved` and
+`after-save` (`q done` at poll 4816, 85 s). Retail wrote `FFXII_031`
+(9,485 bytes, like the recomp's) and changed no other file. The file was
+copied to `retail-run/a1/rt-r4-FFXII_031` and removed from the save folder,
+which then matched its backup sha list again. (Steam was running and may
+already have uploaded `FFXII_031` to Steam Cloud when the game exited.)
+
+Compare: each 031 was put alone in a fresh recomp data folder
+(`retail-run/a1dec-rt`, `a1dec-rc`) and read with `RECOMP_CRYPT_DUMP`;
+`tools/save_images.py` inflated each to a 353,936-byte image. The recomp file
+is `rc-a1rc2-FFXII_031` (an earlier recomp run of the same route). 23 bytes
+differ, all in fields that hold time or depend on it:
+
+| image offset (VA) | bytes | what |
+|---|---|---|
+| +0x00, +0xE200 | 4 + 4 | checksum, both copies |
+| +0x10, +0xC9E8 (0x2164290, 0x2170C68) | 2 + 2 | play time (retail 0x2E3253, recomp 0x2E31D9) |
+| +0x26CC, +0x4EB58 (0x216694C, 0x21B2DD8) | 2 + 2 | character record 2 +0x13C, both tables; varies between retail runs (r1 vs r2) |
+| +0x7CC8, +0x54154 (0x216BF48, 0x21B83D4) | 3 + 3 | unknown 24-bit value, both copies (0x4C48C apart); retail 0xA4EE47, recomp 0xADA55B |
+| +0x1B (0x216429B) | 1 | flag byte: 3A retail, 38 recomp (bit 1) |
+
+So the save round trip writes the same game state in both, apart from play
+time and three time-like fields. The last two rows have not been seen to
+vary between two retail runs (that would need a second retail save); the
++0x1B byte also differed between two recomp runs (1C in `q009_a1`, 18 in
+`q009b`), so it changes during play.
+
+The recomp decrypt runs ended by themselves after 38-70 s with exit 1, after
+the dump was written; with two at once under 100% machine load neither got
+past the title in 7 minutes, so run them one at a time.
+
+Steam: still running after r4, so the `retail-wrap` LaunchOptions line for
+595520 is still in `localconfig.vdf`; `retail-run/restore-launch-option.sh`
+removes only that line once Steam is closed.
