@@ -15,7 +15,10 @@ set(CMAKE_LINK_DEPENDS_NO_SHARED ON)
 # guest CPU the game sees (SwARc Cpuid64) does not change with this.
 set(FFXII_HOST_ARCH "" CACHE STRING "Host -march for local builds (empty = portable baseline)")
 if(FFXII_HOST_ARCH)
-    add_compile_options("-march=${FFXII_HOST_ARCH}")
+    # -march with FMA lets clang fuse a*b+c in plain C++ float code (its default is
+    # -ffp-contract=on), which changes rounding in x87 emulation, CRT math and
+    # pacing math against retail and the generic build. Keep every product rounded.
+    add_compile_options("-march=${FFXII_HOST_ARCH}" -ffp-contract=off)
 endif()
 add_subdirectory("${SWARC_DIR}" swarc)
 

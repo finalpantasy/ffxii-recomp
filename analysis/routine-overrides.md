@@ -185,3 +185,26 @@ In-game checks:
   1,926 calls to the lifted body: the game does pass NaN matrices.
 - Plain 120 fps run with all three (`win-ov120.log`, 300 s): no fatal. The frame rate (3-7
   fps) is not valid, because a full native build was using every core at the same time.
+
+## Native build gate (2026-12-03)
+
+The `-march=native` tree (`A:/AI/ffxii-win/build-native`, `FFXII_HOST_ARCH=native`) passed
+these checks after the relift for the parity hooks:
+
+- Oracles in WSL (`lab/oracle-native.sh`, trees `build/lifted` and `build/lifted-native`):
+  int64 35,949 forms and SSE 6,589 forms in plain, `RECOMP_SOFT_SSE=1` and `LIFT_TEST_LAZY=1`
+  modes, 0 failed in both trees.
+- C2 on the native exe, seeds 1 and 7: the three overrides (`--abi --overrides`, with
+  `--int-return` for 0x628B40 and 0x1E25F0) and the lifted hot functions 0x217150, 0x1E2AF0,
+  0x5FD5F0, 0x62CB40 and 0x629E50, 0 mismatches. 0x5CD650 faults on every random input, so C2
+  compares none of its trials; the generic build shows the same.
+- `fight7.txt` at `--fps 120`, 300 s, no fatal: native (`win-relift-native2.log`,
+  `win-native-fpc.log`) and generic (`win-relift-generic.log`, `win-generic2.log`) both hold
+  about 119 fps, with short dips while other work loaded the machine.
+
+The native build also compiles with `-ffp-contract=off` (`CMakeLists.txt`): with FMA available
+clang otherwise fuses `a*b+c` in plain C++ float code (x87 emulation, CRT math, pacing), which
+changes rounding against retail and the generic build. Both builds sit at the 120 fps cap, so
+a native-versus-generic speed difference needs a per-thread profile at low machine load; it is
+not measured yet. The `[frame_rate]` report lines are often spliced into the game's own
+console output, so count them with `grep -o`, not a line-start match.
