@@ -208,3 +208,8 @@ changes rounding against retail and the generic build. Both builds sit at the 12
 a native-versus-generic speed difference needs a per-thread profile at low machine load; it is
 not measured yet. The `[frame_rate]` report lines are often spliced into the game's own
 console output, so count them with `grep -o`, not a line-start match.
+
+Side-by-side A/B (both builds at once, `fight7.txt` at `--fps 120`, 300 s, machine at 100%
+from other work, `prof-ab-native.txt`, `prof-ab-generic.txt`): neither reached the cap. Mean
+fps over the run was 40.1 native and 41.1 generic, with the same swings (1 to 107 fps) in both.
+At this contention the builds cannot be told apart; repeat on a quiet machine.
