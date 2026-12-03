@@ -2,6 +2,8 @@
 
 #include "text_merge.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
@@ -43,6 +45,49 @@ std::set<std::string> Keys(const RawUnits& u) {
 }
 
 bool IsRecord(const std::string& k) { return k.rfind("r ", 0) == 0 || k.find(" r ") != std::string::npos; }
+
+bool IsNumber(const std::string& s) { return !s.empty() && s.find_first_not_of("0123456789") == std::string::npos; }
+
+// "p 13 r mysword" -> table "p 13 ", id "mysword". False for other keys.
+bool SplitRecordKey(const std::string& key, std::string& table, std::string& id) {
+  const std::vector<std::string> t = Tokens(key);
+  if (t.size() == 2 && t[0] == "r") table.clear();
+  else if (t.size() == 4 && t[0] == "p" && IsNumber(t[1]) && t[2] == "r") table = "p " + t[1] + " ";
+  else return false;
+  id = t.back();
+  return true;
+}
+
+bool IsName(const std::string& s) {
+  if (s.empty() || !(std::isalpha((unsigned char)s[0]) || s[0] == '_')) return false;
+  for (char c : s)
+    if (!(std::isalnum((unsigned char)c) || c == '_' || c == '.' || c == '-' || c == ':')) return false;
+  return true;
+}
+
+// "add <record> = r <i>" or "add <record> = <hex bytes>".
+bool ParseAddLine(const std::string& line, RecordAdd& add, std::string& err) {
+  const size_t eq = line.find('=');
+  if (eq == std::string::npos) return err = "an add line is 'add <record> = r <i>' or '= <hex bytes>'", false;
+  std::vector<std::string> left = Tokens(line.substr(0, eq));
+  const std::vector<std::string> right = Tokens(line.substr(eq + 1));
+  std::string table, id;
+  add.key = Join(left, 1, left.size());
+  if (!SplitRecordKey(add.key, table, id) || !IsName(id))
+    return err = "add needs a record name, like 'p 13 r mysword' (names start with a letter)", false;
+  if (right.size() == 2 && right[0] == "r" && IsNumber(right[1])) {
+    add.from = table + "r " + right[1];
+  } else {
+    for (const auto& h : right) {
+      if (h.size() != 2 || h.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
+        return err = "bad byte '" + h + "' (two hex digits, or 'r <i>')", false;
+      add.bytes.push_back(uint8_t(std::stoul(h, nullptr, 16)));
+    }
+    if (add.bytes.empty()) return err = "add needs 'r <i>' or the record's bytes", false;
+  }
+  add.text = Trim(line);
+  return true;
+}
 
 size_t Width(FieldType t) {
   switch (t) {
@@ -206,11 +251,118 @@ bool ParseFieldLine(const std::string& line, FieldOp& op, std::string& err) {
   return true;
 }
 
+// Lines a copy's record list up with the original's. match[i] is the copy's
+// record for original record i, or -1 when the copy dropped it; `added` lists
+// the copy's records with no original. False when the lists are too large to
+// compare.
+bool Align(const std::vector<Bytes>& base, const std::vector<Bytes>& copy, std::vector<long>& match,
+           std::vector<size_t>& added) {
+  const size_t n = base.size(), m = copy.size();
+  match.assign(n, -1);
+  added.clear();
+  size_t head = 0, tail = 0;
+  while (head < n && head < m && base[head] == copy[head]) match[head] = long(head), ++head;
+  while (tail < n - head && tail < m - head && base[n - 1 - tail] == copy[m - 1 - tail])
+    match[n - 1 - tail] = long(m - 1 - tail), ++tail;
+  const size_t a = n - head - tail, b = m - head - tail;
+  if ((a + 1) * (b + 1) > (size_t(1) << 24)) return false;
+  // Pairs score by how many bytes they share; below half they do not pair.
+  auto score = [&](size_t i, size_t j) {
+    const Bytes &x = base[head + i], &y = copy[head + j];
+    long same = 0;
+    for (size_t k = 0; k < x.size(); ++k) same += x[k] == y[k];
+    return 2 * same - long(x.size());
+  };
+  std::vector<long> best((a + 1) * (b + 1), 0);
+  auto at = [&](size_t i, size_t j) -> long& { return best[i * (b + 1) + j]; };
+  for (size_t i = a; i-- > 0;)
+    for (size_t j = b; j-- > 0;) {
+      at(i, j) = std::max(at(i + 1, j), at(i, j + 1));
+      const long s = score(i, j);
+      if (s > 0) at(i, j) = std::max(at(i, j), at(i + 1, j + 1) + s);
+    }
+  for (size_t i = 0, j = 0; i < a && j < b;) {
+    const long s = score(i, j);
+    if (s > 0 && at(i, j) == at(i + 1, j + 1) + s) match[head + i] = long(head + j), ++i, ++j;
+    else if (at(i, j) == at(i + 1, j)) ++i;
+    else ++j;
+  }
+  // Between two matches, leftovers on both sides are heavy edits: pair them in
+  // order. What remains is a removal or an addition.
+  std::vector<char> used(m, 0);
+  for (size_t i = 0; i < n; ++i)
+    if (match[i] >= 0) used[match[i]] = 1;
+  size_t next = 0;  // first copy record after the last match
+  for (size_t i = 0; i < n; ++i) {
+    if (match[i] >= 0) {
+      next = size_t(match[i]) + 1;
+      continue;
+    }
+    if (next < m && !used[next]) match[i] = long(next), used[next] = 1, ++next;
+  }
+  for (size_t j = 0; j < m; ++j)
+    if (!used[j]) added.push_back(j);
+  return true;
+}
+
+// One mod's version of a record, for the byte-wise merge.
+struct RecordVersion {
+  const std::string* mod;
+  const Bytes* bytes;
+  const std::vector<char>* claimed;  // bytes that count even when unchanged
+};
+
+// Merges versions of a record (best-ranked first) byte by byte onto `orig`
+// and notes the overlap.
+Bytes MergeRecord(const std::string& key, const Bytes& orig, const std::vector<RecordVersion>& versions,
+                  std::vector<std::string>& notes) {
+  Bytes merged = orig;
+  std::vector<const RecordVersion*> owner(orig.size(), nullptr);
+  std::set<std::pair<std::string, std::string>> clashes;
+  std::vector<const std::string*> changers;
+  std::vector<std::vector<std::pair<size_t, uint8_t>>> changes;
+  for (const auto& v : versions) {
+    const Bytes& x = *v.bytes;
+    std::vector<std::pair<size_t, uint8_t>> mine;
+    for (size_t i = 0; i < orig.size(); ++i) {
+      if (x[i] == orig[i] && !(v.claimed && (*v.claimed)[i])) continue;
+      mine.push_back({i, x[i]});
+      if (!owner[i]) owner[i] = &v, merged[i] = x[i];
+      else if (x[i] != merged[i]) clashes.insert({*owner[i]->mod, *v.mod});
+    }
+    if (!mine.empty()) changers.push_back(v.mod), changes.push_back(std::move(mine));
+  }
+  for (const auto& [w, l] : clashes) notes.push_back(key + ": " + w + " over " + l + " (priority)");
+  if (changers.size() > 1 && clashes.empty()) {
+    const bool same = std::all_of(changes.begin(), changes.end(), [&](const auto& c) { return c == changes[0]; });
+    std::string n = key + ": ";
+    for (size_t i = 0; i < changers.size(); ++i) n += (i ? ", " : "") + *changers[i];
+    notes.push_back(n + (same ? " (identical)" : " (merged)"));
+  }
+  return merged;
+}
+
+std::string Lower(std::string s) {
+  for (char& c : s) c = char(std::tolower((unsigned char)c));
+  return s;
+}
+
+bool Patches(const Source& p, const std::string& mod) {
+  const std::string want = Lower(mod);
+  return std::any_of(p.patch_for.begin(), p.patch_for.end(), [&](const auto& t) { return Lower(t) == want; });
+}
+
+std::string List(const std::vector<std::string>& v) {
+  std::string out;
+  for (const auto& x : v) out += (out.empty() ? "" : ", ") + x;
+  return out;
+}
+
 }  // namespace
 
 Patch ParsePatch(const std::string& src, std::vector<std::string>& errors) {
   Patch out;
-  std::set<std::string> fields;
+  std::set<std::string> fields, added;
   std::istringstream in(src);
   std::string line;
   for (int no = 1; std::getline(in, line); ++no) {
@@ -219,6 +371,24 @@ Patch ParsePatch(const std::string& src, std::vector<std::string>& errors) {
     const std::string t = Trim(line);
     if (t.empty() || t[0] == '#') continue;
     const std::string where = "line " + std::to_string(no) + ": ";
+    const std::vector<std::string> words = Tokens(t);
+    if (words[0] == "remove") {
+      const std::string key = Join(words, 1, words.size());
+      std::string table, id;
+      if (!SplitRecordKey(key, table, id) || !(IsNumber(id) || IsName(id)))
+        errors.push_back(where + "remove needs a record, like 'remove p 13 r 5'");
+      else
+        out.removes.push_back(key);
+      continue;
+    }
+    if (words[0] == "add") {
+      RecordAdd add;
+      std::string err;
+      if (!ParseAddLine(t, add, err)) errors.push_back(where + err);
+      else if (!added.insert(add.key).second) errors.push_back(where + "record " + add.key + " added twice");
+      else out.adds.push_back(std::move(add));
+      continue;
+    }
     const size_t eq = line.find('=');
     if (eq == std::string::npos) {
       errors.push_back(where + "no '='");
@@ -275,33 +445,25 @@ bool Merge(const Bytes& base, const std::vector<Source>& sources, MergeResult& r
   RawUnits b;
   if (!Units(base, b, err)) return false;
   const std::set<std::string> keys = Keys(b);
-
-  // An operation is usable when its record exists and the field fits.
-  auto usable = [&](const Source& s, const FieldOp& op) {
-    const auto it = b.find(op.record);
-    if (it == b.end()) {
-      res.notes.push_back(s.mod + ": no record '" + op.record + "'; '" + op.text + "' skipped");
-      return false;
-    }
-    if (op.offset + Width(op.type) > it->second.size()) {
-      res.notes.push_back(s.mod + ": '" + op.text + "' is past the end of a " +
-                          std::to_string(it->second.size()) + "-byte record; skipped");
-      return false;
-    }
-    return true;
-  };
+  const DataTables tables = Tables(base);
 
   // Each source's version: its whole copy (or the original), its strings,
-  // and its plain sets.
+  // and its plain sets; plus the records its copy drops and adds.
   struct Version {
     const Source* src;
     RawUnits units;
+    std::set<std::string> claimed_strings;
+    std::map<std::string, std::vector<char>> claimed;  // record bytes
+    std::set<std::string> removes;                      // record keys
+    std::vector<std::pair<std::string, Bytes>> copy_adds;  // table, record
   };
   std::vector<Version> versions;
   const Source* restructured = nullptr;
   for (const Source& s : sources) {
     const Bytes& ref = s.has_file ? s.file : base;
-    RawUnits u;
+    Version v;
+    v.src = &s;
+    RawUnits& u = v.units;
     std::string e;
     if (!Units(ref, u, e)) {
       res.notes.push_back(s.mod + ": its copy is not a file of the same kind (" + e + "); skipped");
@@ -312,17 +474,55 @@ bool Merge(const Bytes& base, const std::vector<Source>& sources, MergeResult& r
       std::string pe;
       if (!EncodeUnits(ref, {{key, text}}, patch, pe)) res.notes.push_back(s.mod + ": patch " + pe + "; line skipped");
     }
-    if (s.has_file && Keys(u) != keys) {
+
+    // A copy with more or fewer records: line them up with the original, so
+    // its units use original indices again.
+    bool fits = true;
+    if (s.has_file) {
+      const DataTables mine = Tables(s.file);
+      for (const auto& [prefix, t] : tables) {
+        const auto it = mine.find(prefix);
+        if (it == mine.end() || it->second.record_size != t.record_size) {
+          fits = false;
+          continue;
+        }
+        const std::vector<Bytes>& now = it->second.records;
+        if (now.size() == t.records.size()) continue;
+        std::vector<long> match;
+        std::vector<size_t> added;
+        if (!Align(t.records, now, match, added)) {
+          fits = false;
+          continue;
+        }
+        for (size_t i = 0; i < now.size(); ++i) u.erase(prefix + "r " + std::to_string(i));
+        for (size_t i = 0; i < t.records.size(); ++i) {
+          const std::string key = prefix + "r " + std::to_string(i);
+          u[key] = match[i] < 0 ? t.records[i] : now[size_t(match[i])];
+          if (match[i] < 0) v.removes.insert(key);
+        }
+        for (size_t j : added) v.copy_adds.push_back({prefix, now[j]});
+      }
+    }
+    for (const auto& k : keys) {
+      const auto it = u.find(k);
+      if (it != u.end() && IsRecord(k) && it->second.size() != b.at(k).size()) fits = false;
+    }
+
+    if (s.has_file && (!fits || Keys(u) != keys)) {
       if (!restructured) {
         restructured = &s;
+        RawUnits own;
+        Units(s.file, own, e);
         for (const auto& op : s.patch.ops) {
-          const auto it = u.find(op.record);
-          if (it == u.end() || op.offset + Width(op.type) > it->second.size()) {
+          const auto it = own.find(op.record);
+          if (it == own.end() || op.offset + Width(op.type) > it->second.size()) {
             res.notes.push_back(s.mod + ": '" + op.text + "' does not fit its own copy; skipped");
             continue;
           }
           Apply(patch.count(op.record) ? patch[op.record] : (patch[op.record] = it->second), op);
         }
+        if (!s.patch.adds.empty() || !s.patch.removes.empty())
+          res.notes.push_back(s.mod + ": add and remove lines do not apply to its own restructured copy; skipped");
         Bytes out;
         std::string re;
         if (!RebuildRaw(s.file, patch, out, re)) {
@@ -331,48 +531,187 @@ bool Merge(const Bytes& base, const std::vector<Source>& sources, MergeResult& r
         }
         res.out = std::move(out);
         res.notes.push_back(s.mod + ": its copy adds or removes units; used as it is (priority)");
+      } else if (Patches(*restructured, s.mod)) {
+        res.notes.push_back(s.mod + ": its copy adds or removes units; covered by compatibility patch " +
+                            restructured->mod + " (priority)");
       } else {
         res.notes.push_back(s.mod + ": its copy adds or removes units; ignored (needs-patch)");
       }
       continue;
     }
-    for (auto& [k, v] : patch) u[k] = std::move(v);
-    for (const auto& op : s.patch.ops)
-      if (op.op == FieldOpKind::kSet && usable(s, op)) Apply(u[op.record], op);
-    versions.push_back({&s, std::move(u)});
+    for (auto& [k, x] : patch) {
+      if (!s.patch_for.empty()) v.claimed_strings.insert(k);
+      u[k] = std::move(x);
+    }
+    for (const auto& key : s.patch.removes) v.removes.insert(key);
+    versions.push_back(std::move(v));
   }
   if (restructured) {
     for (const auto& v : versions) {
-      bool changes = !v.src->patch.ops.empty();
+      bool changes = !v.src->patch.ops.empty() || !v.src->patch.adds.empty() || !v.removes.empty() ||
+                     !v.copy_adds.empty();
       for (const auto& k : keys) changes = changes || v.units.at(k) != b.at(k);
-      if (changes)
+      if (!changes) continue;
+      if (Patches(*restructured, v.src->mod))
+        res.notes.push_back(v.src->mod + ": changes to this file covered by compatibility patch " +
+                            restructured->mod + " (priority)");
+      else
         res.notes.push_back(v.src->mod + ": changes to this file dropped; " + restructured->mod +
                             " restructures it (needs-patch)");
     }
     return true;
   }
 
+  // The records field lines can address: the original ones, and each added
+  // record under its name, starting from the best-ranked mod's template.
+  RawUnits origin = b;
+  std::map<std::string, const Source*> added_by;  // named key -> best-ranked adder
+  auto template_of = [&](const Source& s, const RecordAdd& add, Bytes& out) {
+    std::string table, id;
+    SplitRecordKey(add.key, table, id);
+    const auto t = tables.find(table);
+    if (t == tables.end()) {
+      res.notes.push_back(s.mod + ": '" + add.text + "': no data table here takes new records; skipped");
+      return false;
+    }
+    if (add.from.empty()) {
+      out = add.bytes;
+    } else {
+      const auto it = b.find(add.from);
+      if (it == b.end()) {
+        res.notes.push_back(s.mod + ": '" + add.text + "': no record '" + add.from + "'; skipped");
+        return false;
+      }
+      out = it->second;
+    }
+    if (out.size() == t->second.record_size) return true;
+    res.notes.push_back(s.mod + ": '" + add.text + "': a record here is " + std::to_string(t->second.record_size) +
+                        " bytes; skipped");
+    return false;
+  };
+  struct Adder {
+    Version* v;
+    Bytes start;
+  };
+  std::map<std::string, std::vector<Adder>> named;
+  for (auto& v : versions)
+    for (const auto& add : v.src->patch.adds) {
+      Bytes t;
+      if (template_of(*v.src, add, t)) named[add.key].push_back({&v, std::move(t)});
+    }
+  for (auto& [key, adders] : named) {
+    origin[key] = adders[0].start;
+    added_by[key] = adders[0].v->src;
+    std::vector<std::string> lost;
+    for (auto& a : adders) {
+      if (a.start == adders[0].start) a.v->units[key] = a.start;
+      else lost.push_back(a.v->src->mod);
+    }
+    if (!lost.empty())
+      res.notes.push_back(key + ": added differently; " + adders[0].v->src->mod + "'s record over " + List(lost) +
+                          " (priority)");
+    else if (adders.size() > 1)
+      res.notes.push_back(key + ": added by " + std::to_string(adders.size()) + " mods from the same record (merged)");
+  }
+
+  // An operation is usable when its record exists and the field fits.
+  auto usable = [&](const Source& s, const FieldOp& op) {
+    const auto it = origin.find(op.record);
+    if (it == origin.end()) {
+      res.notes.push_back(s.mod + ": no record '" + op.record + "'; '" + op.text + "' skipped");
+      return false;
+    }
+    if (op.offset + Width(op.type) > it->second.size()) {
+      res.notes.push_back(s.mod + ": '" + op.text + "' is past the end of a " + std::to_string(it->second.size()) +
+                          "-byte record; skipped");
+      return false;
+    }
+    return true;
+  };
+
+  // Plain sets into each mod's version; every field line it holds that can
+  // apply is kept in `ops`.
+  std::vector<std::vector<const FieldOp*>> ops(versions.size());
+  for (size_t n = 0; n < versions.size(); ++n) {
+    Version& v = versions[n];
+    for (const auto& op : v.src->patch.ops) {
+      if (!usable(*v.src, op)) continue;
+      ops[n].push_back(&op);
+      if (op.op != FieldOpKind::kSet) continue;
+      auto it = v.units.find(op.record);
+      if (it == v.units.end()) it = v.units.emplace(op.record, origin.at(op.record)).first;
+      Apply(it->second, op);
+      if (v.src->patch_for.empty()) continue;
+      auto& mask = v.claimed[op.record];
+      mask.resize(it->second.size(), 0);
+      std::fill_n(mask.begin() + op.offset, Width(op.type), 1);
+    }
+  }
+
+  // Removals. A mod that removes a record loses to a higher-ranked mod that
+  // changes it, and the other way around.
+  auto changes_record = [&](size_t n, const std::string& key) {
+    const Version& v = versions[n];
+    if (v.claimed.count(key)) return true;
+    const auto it = v.units.find(key);
+    if (it != v.units.end() && it->second != origin.at(key)) return true;
+    return std::any_of(ops[n].begin(), ops[n].end(), [&](const FieldOp* op) { return op->record == key; });
+  };
+  std::set<std::string> removal_keys, removed;
+  for (const auto& v : versions) removal_keys.insert(v.removes.begin(), v.removes.end());
+  for (const auto& key : removal_keys) {
+    std::string table, id;
+    if (!origin.count(key) || !SplitRecordKey(key, table, id) || !tables.count(table)) {
+      for (const auto& v : versions)
+        if (v.removes.count(key))
+          res.notes.push_back(v.src->mod + ": no removable record '" + key + "'; removal skipped");
+      continue;
+    }
+    std::vector<std::string> removers, changers;
+    size_t first_remover = versions.size(), first_changer = versions.size();
+    for (size_t n = 0; n < versions.size(); ++n) {
+      const bool adds = named.count(key) &&
+                        std::any_of(named[key].begin(), named[key].end(),
+                                    [&](const Adder& a) { return a.v == &versions[n]; });
+      if (versions[n].removes.count(key)) {
+        removers.push_back(versions[n].src->mod);
+        first_remover = std::min(first_remover, n);
+      } else if (adds || changes_record(n, key)) {
+        changers.push_back(versions[n].src->mod);
+        first_changer = std::min(first_changer, n);
+      }
+    }
+    if (first_remover < first_changer) {
+      removed.insert(key);
+      if (!changers.empty())
+        res.notes.push_back(key + ": removed by " + List(removers) + " over " + List(changers) + " (priority)");
+      else if (removers.size() > 1)
+        res.notes.push_back(key + ": removed by " + List(removers) + " (identical)");
+      else
+        res.notes.push_back(key + ": removed by " + removers[0]);
+    } else {
+      res.notes.push_back(key + ": kept by " + List(changers) + " over " + List(removers) + "'s removal (priority)");
+    }
+  }
+
   // Absolute changes. Strings: the best-ranked changer wins the whole
   // string. Records: byte by byte.
+  auto merge_record = [&](const std::string& k) {
+    std::vector<RecordVersion> list;
+    for (const auto& v : versions) {
+      const auto it = v.units.find(k);
+      if (it == v.units.end()) continue;
+      const auto c = v.claimed.find(k);
+      list.push_back({&v.src->mod, &it->second, c == v.claimed.end() ? nullptr : &c->second});
+    }
+    return MergeRecord(k, origin.at(k), list, res.notes);
+  };
   RawUnits out;
   for (const auto& k : keys) {
+    if (removed.count(k)) continue;
     const Bytes& orig = b.at(k);
     if (IsRecord(k)) {
-      Bytes merged = orig;
-      std::vector<const Version*> owner(orig.size(), nullptr);
-      std::set<std::pair<std::string, std::string>> clashes;
-      std::set<std::string> same;
-      for (const auto& v : versions) {
-        const Bytes& x = v.units.at(k);
-        for (size_t i = 0; i < x.size(); ++i) {
-          if (x[i] == orig[i]) continue;
-          if (!owner[i]) owner[i] = &v, merged[i] = x[i];
-          else if (x[i] != merged[i]) clashes.insert({owner[i]->src->mod, v.src->mod});
-          else if (owner[i] != &v) same.insert(owner[i]->src->mod + ", " + v.src->mod);
-        }
-      }
-      for (const auto& [w, l] : clashes) res.notes.push_back(k + ": " + w + " over " + l + " (priority)");
-      for (const auto& m : same) res.notes.push_back(k + ": " + m + " (identical)");
+      Bytes merged = merge_record(k);
       if (merged != orig) out[k] = std::move(merged);
       continue;
     }
@@ -380,7 +719,7 @@ bool Merge(const Bytes& base, const std::vector<Source>& sources, MergeResult& r
     std::vector<std::string> same, lost;
     for (const auto& v : versions) {
       const Bytes& x = v.units.at(k);
-      if (x == orig) continue;
+      if (x == orig && !v.claimed_strings.count(k)) continue;
       if (!win) win = &v;
       else if (x == win->units.at(k)) same.push_back(v.src->mod);
       else lost.push_back(v.src->mod);
@@ -392,34 +731,53 @@ bool Merge(const Bytes& base, const std::vector<Source>& sources, MergeResult& r
       for (const auto& m : lost) n += " " + m;
       res.notes.push_back(n + " (priority)");
     }
-    if (!same.empty()) {
-      std::string n = k + ": " + win->src->mod;
-      for (const auto& m : same) n += ", " + m;
-      res.notes.push_back(n + " (identical)");
-    }
+    if (!same.empty()) res.notes.push_back(k + ": " + win->src->mod + ", " + List(same) + " (identical)");
   }
+  for (const auto& [key, list] : named)
+    if (!removed.count(key)) out[key] = merge_record(key);
 
   auto rec = [&](const std::string& k) -> Bytes& {
     auto it = out.find(k);
-    return it != out.end() ? it->second : (out[k] = b.at(k));
+    return it != out.end() ? it->second : (out[k] = origin.at(k));
+  };
+  // A compatibility patch's "=" settles the field against the mods it patches.
+  auto settled_by = [&](const Source& s, const FieldOp& op) -> const Source* {
+    for (size_t n = 0; n < versions.size(); ++n) {
+      const Source& p = *versions[n].src;
+      if (&p == &s || !Patches(p, s.mod)) continue;
+      for (const FieldOp* o : ops[n])
+        if (o->op == FieldOpKind::kSet && o->record == op.record && o->offset < op.offset + Width(op.type) &&
+            op.offset < o->offset + Width(o->type))
+          return &p;
+    }
+    return nullptr;
+  };
+  auto settled = [&](const Source& s, const FieldOp& op) {
+    const Source* p = settled_by(s, op);
+    if (p) res.notes.push_back(FieldName(op) + ": " + p->mod + " over " + s.mod + "'s '" + op.text + "' (priority)");
+    return p != nullptr;
   };
   // Set-if-original: best-ranked first; applies while the field is still
   // the original.
-  for (const auto& v : versions)
-    for (const auto& op : v.src->patch.ops) {
-      if (op.op != FieldOpKind::kSetIfOriginal || !usable(*v.src, op)) continue;
-      Bytes& r = rec(op.record);
-      if (FieldEqual(r, b.at(op.record), op)) Apply(r, op);
-      else res.notes.push_back(FieldName(op) + ": " + v.src->mod + "'s '" + op.text + "' not applied; another mod changed it");
+  for (size_t n = 0; n < versions.size(); ++n)
+    for (const FieldOp* op : ops[n]) {
+      if (op->op != FieldOpKind::kSetIfOriginal || removed.count(op->record) || settled(*versions[n].src, *op))
+        continue;
+      Bytes& r = rec(op->record);
+      if (FieldEqual(r, origin.at(op->record), *op)) Apply(r, *op);
+      else
+        res.notes.push_back(FieldName(*op) + ": " + versions[n].src->mod + "'s '" + op->text +
+                            "' not applied; another mod changed it (priority)");
     }
   // Relative operations: lowest-ranked mod first, so the best-ranked applies last.
   std::map<std::string, std::vector<std::string>> by_field;
-  for (auto v = versions.rbegin(); v != versions.rend(); ++v)
-    for (const auto& op : v->src->patch.ops) {
-      if (!IsRelative(op.op) || !usable(*v->src, op)) continue;
-      Apply(rec(op.record), op);
-      auto& mods = by_field[FieldName(op)];
-      if (mods.empty() || mods.back() != v->src->mod) mods.push_back(v->src->mod);
+  for (size_t n = versions.size(); n-- > 0;)
+    for (const FieldOp* op : ops[n]) {
+      const Source& s = *versions[n].src;
+      if (!IsRelative(op->op) || removed.count(op->record) || settled(s, *op)) continue;
+      Apply(rec(op->record), *op);
+      auto& mods = by_field[FieldName(*op)];
+      if (mods.empty() || mods.back() != s.mod) mods.push_back(s.mod);
     }
   for (const auto& [field, mods] : by_field) {
     if (mods.size() < 2) continue;
@@ -427,9 +785,82 @@ bool Merge(const Bytes& base, const std::vector<Source>& sources, MergeResult& r
     for (size_t i = 0; i < mods.size(); ++i) n += (i ? ", then " : "") + mods[i];
     res.notes.push_back(n + " (operation)");
   }
+
+  // The new record lists: kept originals in order, then the additions, from
+  // the lowest-ranked mod up.
+  struct NewList {
+    std::vector<std::pair<std::string, Bytes>> added;  // label, record
+    std::set<std::string> mods;                        // who adds or removes
+  };
+  std::map<std::string, NewList> lists;
+  for (const auto& key : removed) {
+    std::string table, id;
+    SplitRecordKey(key, table, id);
+    if (named.count(key)) continue;
+    NewList& l = lists[table];
+    for (const auto& v : versions)
+      if (v.removes.count(key)) l.mods.insert(v.src->mod);
+  }
+  std::set<std::string> placed;
+  std::map<std::pair<std::string, Bytes>, std::vector<std::string>> copied;  // who added these bytes
+  std::map<std::pair<std::string, Bytes>, size_t> have;                     // times listed
+  for (size_t n = versions.size(); n-- > 0;) {
+    const Version& v = versions[n];
+    for (const auto& add : v.src->patch.adds) {
+      if (!named.count(add.key) || removed.count(add.key)) continue;
+      std::string table, id;
+      SplitRecordKey(add.key, table, id);
+      lists[table].mods.insert(v.src->mod);
+      if (placed.insert(add.key).second) lists[table].added.push_back({id + " (" + added_by[add.key]->mod + ")", out.at(add.key)});
+    }
+    // The same record added by two copies counts once.
+    std::map<std::pair<std::string, Bytes>, size_t> mine;
+    for (const auto& [table, bytes] : v.copy_adds) {
+      const auto key = std::make_pair(table, bytes);
+      lists[table].mods.insert(v.src->mod);
+      auto& who = copied[key];
+      if (who.empty() || who.back() != v.src->mod) who.push_back(v.src->mod);
+      if (++mine[key] > have[key]) {
+        have[key] = mine[key];
+        lists[table].added.push_back({"a record from " + v.src->mod + "'s copy", bytes});
+      }
+    }
+  }
+  for (const auto& [key, who] : copied)
+    if (who.size() > 1) res.notes.push_back(key.first + "records added by " + List(who) + " alike (identical)");
+  for (const auto& [key, list] : named) out.erase(key);
+
   for (auto it = out.begin(); it != out.end();) it = it->second == b.at(it->first) ? out.erase(it) : std::next(it);
   res.changed = out.size();
-  return RebuildRaw(base, out, res.out, err);
+  if (!RebuildRaw(base, out, res.out, err)) return false;
+
+  for (const auto& [table, l] : lists) {
+    const DataTable& t = tables.at(table);
+    std::vector<Bytes> records;
+    size_t gone = 0;
+    for (size_t i = 0; i < t.records.size(); ++i) {
+      const std::string key = table + "r " + std::to_string(i);
+      if (removed.count(key)) ++gone;
+      else records.push_back(out.count(key) ? out.at(key) : t.records[i]);
+    }
+    if (!gone && l.added.empty()) continue;
+    const size_t kept = records.size();
+    for (const auto& a : l.added) records.push_back(a.second);
+    Bytes next;
+    std::string se;
+    if (!SetRecords(res.out, table, records, next, se)) {
+      res.notes.push_back(table + "records: " + se + "; additions and removals skipped");
+      continue;
+    }
+    res.out = std::move(next);
+    res.changed += gone + l.added.size();
+    for (size_t i = 0; i < l.added.size(); ++i)
+      res.notes.push_back(table + "r " + std::to_string(kept + i) + ": new, " + l.added[i].first);
+    if (l.mods.size() > 1)
+      res.notes.push_back(table + "records: added or removed by " +
+                          List(std::vector<std::string>(l.mods.begin(), l.mods.end())) + " (merged)");
+  }
+  return true;
 }
 
 }  // namespace ffxii::text

@@ -197,7 +197,7 @@ static void Merging() {
   CHECK(u["s 0"] == Z("Hi"));
   CHECK(HasNote(r, "r 1: f1 over f2 (priority)"));
   CHECK(HasNote(r, "r 2 0x0: f3, then f2, then f1 (operation)"));
-  CHECK(HasNote(r, "r 3 0x0: f1's 'r 3 0 u8 =? 9' not applied; another mod changed it"));
+  CHECK(HasNote(r, "r 3 0x0: f1's 'r 3 0 u8 =? 9' not applied; another mod changed it (priority)"));
   CHECK(HasNote(r, "f3: no record 'r 9'; 'r 9 0 u8 = 1' skipped"));
   CHECK(HasNote(r, "f3: 'r 1 3 u16 = 1' is past the end of a 4-byte record; skipped"));
   CHECK(r.changed == 4);
@@ -220,6 +220,276 @@ static void Merging() {
 
   // No sources: the original comes back.
   CHECK(Merge(base, {}, r, err) && r.out == base && r.changed == 0);
+}
+
+static void Put32At(Bytes& d, size_t at, uint32_t v) {
+  for (int i = 0; i < 4; ++i) d[at + i] = uint8_t(v >> (8 * i));
+}
+static uint32_t Get32(const Bytes& d, size_t at) {
+  return d[at] | d[at + 1] << 8 | d[at + 2] << 16 | uint32_t(d[at + 3]) << 24;
+}
+
+// A data table of 8-byte records, with an optional block behind them whose
+// offset is at 0x18, laid out like battle_pack's sections.
+static Bytes MakeTable(const std::vector<Bytes>& recs, const Bytes& extra = {}) {
+  Bytes d = {'s', 't', '2', 'e'};
+  Put32(d, uint32_t(recs.size()));
+  Put32(d, 8);
+  Put32(d, 0x20);
+  for (int i = 0; i < 4; ++i) Put32(d, 0);
+  for (const auto& r : recs) d.insert(d.end(), r.begin(), r.end());
+  if (!extra.empty()) {
+    Put32At(d, 0x18, uint32_t(d.size()));
+    d.insert(d.end(), extra.begin(), extra.end());
+  } else {
+    d.resize(d.size() + 4, 0);
+  }
+  while (d.size() % 8) d.push_back(0);
+  return d;
+}
+
+// Record i: id 10+i, then bytes that differ from record to record.
+static Bytes Rec(int i) {
+  const uint8_t k = uint8_t(i);
+  return {uint8_t(10 + k), 0, uint8_t(20 * k), uint8_t(k + 1), uint8_t(7 * k), uint8_t(0x40 + k), k, 0x55};
+}
+
+// A pack with a text section and the table as section 1.
+static Bytes MakePack(const Bytes& table) {
+  Bytes text = MakeSt2({Z("Hi")});
+  while (text.size() % 8) text.push_back(0);
+  Bytes d;
+  Put32(d, 2);
+  const uint32_t first = 16, second = first + uint32_t(text.size()), end = second + uint32_t(table.size());
+  Put32(d, first);
+  Put32(d, second);
+  Put32(d, end);
+  d.insert(d.end(), text.begin(), text.end());
+  d.insert(d.end(), table.begin(), table.end());
+  return d;
+}
+
+static std::vector<Bytes> Records(const Bytes& d, const std::string& prefix = "") {
+  const DataTables t = Tables(d);
+  const auto it = t.find(prefix);
+  return it == t.end() ? std::vector<Bytes>{} : it->second.records;
+}
+
+static Patch Pt(const std::string& s) {
+  std::vector<std::string> e;
+  Patch p = ParsePatch(s, e);
+  for (const auto& x : e) std::printf("patch error: %s\n", x.c_str());
+  CHECK(e.empty());
+  return p;
+}
+static Source PatchSource(const char* mod, const std::string& text, std::vector<std::string> targets = {}) {
+  Source s;
+  s.mod = mod;
+  s.patch = Pt(text);
+  s.patch_for = std::move(targets);
+  return s;
+}
+static Source CopySource(const char* mod, Bytes file) {
+  Source s;
+  s.mod = mod;
+  s.has_file = true;
+  s.file = std::move(file);
+  return s;
+}
+
+static void KeyedLists() {
+  {
+    std::vector<std::string> errs;
+    const Patch p = ParsePatch(
+        "add p 1 r my.sword = r 2\n"
+        "add r raw = 01 02 03 04 05 06 07 08\n"
+        "remove p 1 r 3\n"
+        "remove r my.sword\n"
+        "p 1 r my.sword 2 u8 = 4\n"
+        "add r 5 = r 1\n"
+        "add s 0 = r 1\n"
+        "add r x = zz\n"
+        "add r x\n"
+        "remove s 1\n"
+        "add p 1 r my.sword = r 1\n",
+        errs);
+    CHECK(p.adds.size() == 2 && p.removes.size() == 2 && p.ops.size() == 1);
+    CHECK(p.adds.size() == 2 && p.adds[0].key == "p 1 r my.sword" && p.adds[0].from == "p 1 r 2" &&
+          p.adds[1].bytes.size() == 8);
+    CHECK(errs.size() == 6);
+  }
+  std::vector<Bytes> five;
+  for (int i = 0; i < 5; ++i) five.push_back(Rec(i));
+  const Bytes extra = {9, 8, 7, 6, 5, 4, 3, 2};
+  const Bytes base = MakeTable(five, extra);
+  MergeResult r;
+  std::string err;
+  std::map<std::string, Bytes> u;
+  CHECK(Detect(base) == Kind::kSt2e);
+  CHECK(Records(base) == five);
+
+  // SetRecords keeps the block behind the records and moves its offset.
+  Bytes out;
+  CHECK(SetRecords(base, "", five, out, err) && out == base);
+  std::vector<Bytes> seven = five;
+  seven.push_back(Rec(5));
+  seven.push_back(Rec(6));
+  CHECK(SetRecords(base, "", seven, out, err));
+  CHECK(Records(out) == seven && Get32(out, 4) == 7 && Get32(out, 0x18) == 0x20 + 7 * 8 && out.size() % 8 == 0);
+  CHECK(Bytes(out.begin() + Get32(out, 0x18), out.begin() + Get32(out, 0x18) + 8) == extra);
+  CHECK(SetRecords(out, "", five, out, err) && out == base);
+  CHECK(!SetRecords(base, "", {}, out, err));
+  CHECK(Tables(MakeSt2({Z("Hi")})).empty());  // strings: not a record list
+
+  // Two mods add and remove through patches; a third edits an original and
+  // an added record by key.
+  Source a = PatchSource("a", "add r apple = r 1\nr apple 0 u8 = 100\nremove r 3\n");
+  Source b = PatchSource("b", "add r banana = r 2\nr banana 0 u8 = 101\nremove r 0\n");
+  Source c = PatchSource("c", "r apple 2 u8 += 3\nr 4 0 u8 = 99\nr 2 0 u8 = 55\n");
+  CHECK(Merge(base, {a, b, c}, r, err));
+  std::vector<Bytes> now = Records(r.out);
+  CHECK(now.size() == 5);
+  if (now.size() == 5) {
+    Bytes r2 = Rec(2), r4 = Rec(4), banana = Rec(2), apple = Rec(1);
+    r2[0] = 55;
+    r4[0] = 99;
+    banana[0] = 101;
+    apple[0] = 100;
+    apple[2] = uint8_t(apple[2] + 3);
+    // Kept originals 1, 2, 4; then b's addition (lower rank) before a's.
+    CHECK(now[0] == Rec(1) && now[1] == r2 && now[2] == r4 && now[3] == banana && now[4] == apple);
+  }
+  CHECK(Get32(r.out, 0x18) == 0x20 + 5 * 8);
+  CHECK(HasNote(r, "r 3: removed by a"));
+  CHECK(HasNote(r, "r 0: removed by b"));
+  CHECK(HasNote(r, "r 3: new, banana (b)"));
+  CHECK(HasNote(r, "r 4: new, apple (a)"));
+  CHECK(HasNote(r, "records: added or removed by a, b (merged)"));
+  CHECK(r.changed == 6);
+
+  // The same addition and removal twice; different sets on one added record.
+  Source d = PatchSource("d", "add r apple = r 1\nr apple 0 u8 = 100\nr apple 4 u8 = 1\nremove r 3\n");
+  CHECK(Merge(base, {a, d}, r, err));
+  now = Records(r.out);
+  CHECK(now.size() == 5 && now[4][0] == 100 && now[4][4] == 1);
+  CHECK(HasNote(r, "r 3: removed by a, d (identical)"));
+  CHECK(HasNote(r, "r apple: a, d (merged)"));
+  Source d2 = PatchSource("d2", "add r apple = r 1\nr apple 0 u8 = 100\n");
+  CHECK(Merge(base, {a, d2}, r, err));
+  CHECK(HasNote(r, "r apple: a, d2 (identical)"));
+  // Same name from different templates: the higher rank's record.
+  Source e = PatchSource("e", "add r apple = r 4\n");
+  CHECK(Merge(base, {e, a}, r, err));
+  now = Records(r.out);
+  Bytes won = Rec(4);
+  won[0] = 100;  // a's field line still applies to the record by its name
+  CHECK(now.size() == 5 && now[4] == won);
+  CHECK(HasNote(r, "r apple: added differently; e's record over a (priority)"));
+
+  // Removal against change goes by rank, both ways.
+  Source edit = PatchSource("edit", "r 3 0 u8 += 1\n");
+  Source drop = PatchSource("drop", "remove r 3\n");
+  CHECK(Merge(base, {drop, edit}, r, err));
+  CHECK(Records(r.out).size() == 4);
+  CHECK(HasNote(r, "r 3: removed by drop over edit (priority)"));
+  CHECK(Merge(base, {edit, drop}, r, err));
+  now = Records(r.out);
+  CHECK(now.size() == 5 && now[3][0] == Rec(3)[0] + 1);
+  CHECK(HasNote(r, "r 3: kept by edit over drop's removal (priority)"));
+
+  // Two mods on different bytes of one record.
+  CHECK(Merge(base, {PatchSource("x", "r 1 0 u8 = 1\n"), PatchSource("y", "r 1 2 u8 = 2\n")}, r, err));
+  CHECK(HasNote(r, "r 1: x, y (merged)"));
+
+  // Whole copies that add or remove records line up by content.
+  std::vector<Bytes> dropped = {Rec(0), Rec(2), Rec(3), Rec(4)};  // removes record 1
+  std::vector<Bytes> grown = five;                                  // adds one, edits record 2
+  grown[2][5] = 0x77;
+  grown.push_back(Rec(7));
+  CHECK(Merge(base, {CopySource("less", MakeTable(dropped, extra)), CopySource("more", MakeTable(grown, extra)),
+                     PatchSource("z", "r 4 0 u8 = 42\n")},
+              r, err));
+  now = Records(r.out);
+  CHECK(now.size() == 5);
+  if (now.size() == 5) {
+    Bytes r4 = Rec(4);
+    r4[0] = 42;
+    CHECK(now[0] == Rec(0) && now[1] == grown[2] && now[2] == Rec(3) && now[3] == r4 && now[4] == Rec(7));
+  }
+  CHECK(HasNote(r, "r 1: removed by less"));
+  CHECK(HasNote(r, "r 4: new, a record from more's copy"));
+  CHECK(HasNote(r, "records: added or removed by less, more (merged)"));
+  // A heavy edit next to an addition stays an edit, and equal additions
+  // from two copies count once.
+  std::vector<Bytes> heavy = five;
+  heavy[4] = {200, 201, 202, 203, 204, 205, 206, 207};
+  heavy.push_back(Rec(7));
+  CHECK(Merge(base, {CopySource("h", MakeTable(heavy, extra)), CopySource("more", MakeTable(grown, extra))}, r, err));
+  now = Records(r.out);
+  CHECK(now.size() == 6 && now[4] == heavy[4] && now[5] == Rec(7) && now[2] == grown[2]);
+  CHECK(HasNote(r, "records added by more, h alike (identical)"));
+  // Another record size cannot merge.
+  Bytes odd = MakeTable(five, extra);
+  Put32At(odd, 8, 4);
+  Put32At(odd, 4, 10);
+  CHECK(Merge(base, {CopySource("odd", odd), a}, r, err));
+  CHECK(r.out == odd);
+  CHECK(HasNote(r, "a: changes to this file dropped; odd restructures it (needs-patch)"));
+
+  // Bad references are reported, not applied.
+  CHECK(Merge(base, {PatchSource("bad", "remove r 9\nadd r x = r 9\nadd r y = 00 11\nr x 0 u8 = 1\n")}, r, err));
+  CHECK(r.out == base && r.changed == 0);
+  CHECK(HasNote(r, "bad: no removable record 'r 9'; removal skipped"));
+  CHECK(HasNote(r, "bad: 'add r x = r 9': no record 'r 9'; skipped"));
+  CHECK(HasNote(r, "bad: 'add r y = 00 11': a record here is 8 bytes; skipped"));
+  CHECK(HasNote(r, "bad: no record 'r x'; 'r x 0 u8 = 1' skipped"));
+
+  // Inside a pack section.
+  const Bytes pack = MakePack(base);
+  CHECK(Detect(pack) == Kind::kPack);
+  CHECK(Merge(pack, {PatchSource("a", "add p 1 r new = r 0\np 1 r new 0 u8 = 123\n")}, r, err));
+  now = Records(r.out, "p 1 ");
+  CHECK(now.size() == 6 && now[5][0] == 123);
+  CHECK(Units(r.out, u, err) && u["p 0 s 0"] == Z("Hi"));
+  CHECK(HasNote(r, "p 1 r 5: new, new (a)"));
+  // A table with strings takes no new records.
+  CHECK(Merge(pack, {PatchSource("a", "add p 0 r new = r 0\n")}, r, err));
+  CHECK(r.out == pack);
+
+  // Compatibility patches. m1 and m2 both multiply field 0 of record 1 and
+  // change field 2 of record 2; the patch settles both, one back to the
+  // original value.
+  Source m1 = PatchSource("m1", "r 1 0 u8 *= 2\nr 2 4 u8 = 1\nremove r 3\n");
+  Source m2 = PatchSource("m2", "r 1 0 u8 *= 3\nr 2 4 u8 = 2\n");
+  const std::string settle = "r 1 0 u8 = 40\nr 2 4 u8 = " + std::to_string(Rec(2)[4]) + "\nr 3 6 u8 = 3\n";
+  Source fix = PatchSource("fix", settle, {"M1", "m2"});
+  CHECK(Merge(base, {fix, m2, m1}, r, err));
+  now = Records(r.out);
+  CHECK(now.size() == 5 && now[1][0] == 40 && now[2] == Rec(2) && now[3] == Rec(3));
+  CHECK(HasNote(r, "r 1 0x0: fix over m2's 'r 1 0 u8 *= 3' (priority)"));
+  CHECK(HasNote(r, "r 1 0x0: fix over m1's 'r 1 0 u8 *= 2' (priority)"));
+  CHECK(HasNote(r, "r 2: fix over m2 (priority)"));
+  CHECK(HasNote(r, "r 3: kept by fix over m1's removal (priority)"));
+  // The same lines in an ordinary mod: operations stack on top of the set,
+  // and a set to the original value is no change.
+  Source plain = PatchSource("plain", settle);
+  CHECK(Merge(base, {plain, m2, m1}, r, err));
+  now = Records(r.out);
+  CHECK(now[1][0] == 40 * 6 && now[2][4] == 2);
+
+  // A compatibility patch's string set back to the original also counts.
+  const Bytes st = MakeSt2({Z("Hi"), Z("Yo")});
+  Source s1 = PatchSource("s1", "s 0 = One\n");
+  CHECK(Merge(st, {PatchSource("fix", "s 0 = Hi\n", {"s1"}), s1}, r, err));
+  CHECK(r.out == st);
+  CHECK(HasNote(r, "s 0: fix over s1 (priority)"));
+  CHECK(Merge(st, {PatchSource("plain", "s 0 = Hi\n"), s1}, r, err));
+  CHECK(Units(r.out, u, err) && u["s 0"] == Z("One"));
+  // A restructuring compatibility patch covers the mods it patches.
+  Source big = CopySource("fix", MakeSt2({Z("Hi"), Z("Yo"), Z("Both")}));
+  big.patch_for = {"s1"};
+  CHECK(Merge(st, {big, s1}, r, err));
+  CHECK(HasNote(r, "s1: changes to this file covered by compatibility patch fix (priority)"));
 }
 
 static bool IsRecord(const std::string& k) {
@@ -257,7 +527,8 @@ int main(int argc, char** argv) {
   }
   Synthetic();
   Merging();
-  int files = 0, texts = 0, units = 0, records = 0;
+  KeyedLists();
+  int files = 0, texts = 0, units = 0, records = 0, tables = 0;
   for (int i = 1; i < argc; ++i) {
     Bytes d;
     if (!ReadFile(argv[i], d)) {
@@ -284,6 +555,26 @@ int main(int argc, char** argv) {
       continue;
     }
     units += int(u.size());
+    // Record lists: writing a table back changes nothing; a longer list keeps
+    // every other table and unit.
+    bool lists_ok = true;
+    for (const auto& [prefix, t] : Tables(d)) {
+      std::vector<Bytes> more = t.records;
+      more.push_back(t.records.front());
+      Bytes longer, shorter;
+      std::map<std::string, Bytes> v;
+      lists_ok = SetRecords(d, prefix, t.records, out, err) && out == d &&
+                 SetRecords(d, prefix, more, longer, err) && Tables(longer)[prefix].records == more &&
+                 Units(longer, v, err) && v.size() == u.size() + 1 &&
+                 SetRecords(longer, prefix, t.records, shorter, err) && Tables(shorter)[prefix].records == t.records;
+      for (const auto& [key, raw] : u) lists_ok = lists_ok && v[key] == raw;
+      ++tables;
+      if (!lists_ok) {
+        std::printf("FAIL record list %s [%s]: %s\n", argv[i], prefix.c_str(), err.c_str());
+        ++g_fail;
+        break;
+      }
+    }
     // Records: invert the first byte of the first and last record in place.
     std::vector<std::string> recs, texts;
     for (const auto& kv : u) (IsRecord(kv.first) ? recs : texts).push_back(kv.first);
@@ -334,6 +625,7 @@ int main(int argc, char** argv) {
       ++g_fail;
     }
   }
-  std::printf("%d files, %d text files, %d units (%d records), %d failures\n", files, texts, units, records, g_fail);
+  std::printf("%d files, %d text files, %d units (%d records), %d record tables, %d failures\n", files, texts, units,
+              records, tables, g_fail);
   return g_fail ? 1 : 0;
 }

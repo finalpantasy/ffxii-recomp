@@ -71,22 +71,156 @@ std::vector<std::string> SplitList(const std::string& s) {
   return out;
 }
 
-// Ranking used for path clashes and declared conflicts: true if a beats b.
-bool Ranks(const ModInfo& a, const ModInfo& b) {
-  if (a.priority != b.priority) return a.priority > b.priority;
-  return Lower(a.id) < Lower(b.id);
-}
+// An order line between two enabled mods: `above` ranks above `below`.
+struct Edge {
+  size_t above, below;
+  bool by_above;     // `above` declared the line, so it is the mod that moves
+  std::string line;  // "a load_after b"
+};
 
-// Applies conflicts, then requirements until stable. Mods turned off here get
-// an off_reason and an entry in `errors`.
-void ResolveRelations(std::vector<ModInfo>& mods, std::vector<std::string>& errors) {
+std::map<std::string, size_t> ById(const std::vector<ModInfo>& mods) {
   std::map<std::string, size_t> by_id;
   for (size_t i = 0; i < mods.size(); i++) by_id[Lower(mods[i].id)] = i;
-  auto off = [&](size_t i, const std::string& why) {
+  return by_id;
+}
+
+std::vector<Edge> OrderEdges(const std::vector<ModInfo>& mods, std::vector<std::string>* errors) {
+  const std::map<std::string, size_t> by_id = ById(mods);
+  std::vector<Edge> edges;
+  for (size_t i = 0; i < mods.size(); i++) {
+    if (!mods[i].enabled) continue;
+    auto add = [&](const std::vector<std::string>& list, const char* key, bool above) {
+      for (const auto& other : list) {
+        auto it = by_id.find(Lower(other));
+        if (it == by_id.end() || !mods[it->second].enabled) continue;
+        const size_t j = it->second;
+        if (j == i) {
+          if (errors) errors->push_back(mods[i].id + ": " + key + " names itself; ignored");
+          continue;
+        }
+        const std::string line = mods[i].id + " " + key + " " + mods[j].id;
+        edges.push_back(above ? Edge{i, j, true, line} : Edge{j, i, false, line});
+      }
+    };
+    add(mods[i].load_after, "load_after", true);
+    add(mods[i].load_before, "load_before", false);
+    add(mods[i].patch_for, "patches", true);
+  }
+  return edges;
+}
+
+// Drops the edges that lie on a cycle (both ends in one strongly connected
+// component) and reports each cycle once.
+void DropCycles(size_t n, std::vector<Edge>& edges, std::vector<std::string>* errors) {
+  // reach[a][b]: a ranks above b through some chain of edges.
+  std::vector<std::vector<size_t>> out(n);
+  for (const Edge& e : edges) out[e.above].push_back(e.below);
+  std::vector<std::vector<char>> reach(n, std::vector<char>(n, 0));
+  for (size_t a = 0; a < n; a++) {
+    std::vector<size_t> stack(out[a]);
+    while (!stack.empty()) {
+      const size_t v = stack.back();
+      stack.pop_back();
+      if (reach[a][v]) continue;
+      reach[a][v] = 1;
+      stack.insert(stack.end(), out[v].begin(), out[v].end());
+    }
+  }
+  std::vector<char> reported(n, 0);
+  for (size_t a = 0; a < n; a++) {
+    if (reported[a] || !reach[a][a]) continue;
+    std::string lines;
+    for (const Edge& e : edges)
+      if (reach[a][e.above] && reach[e.above][a] && reach[a][e.below] && reach[e.below][a]) {
+        lines += (lines.empty() ? "" : ", ") + e.line;
+        reported[e.above] = reported[e.below] = 1;
+      }
+    if (errors) errors->push_back("load order cycle: " + lines + "; these lines are ignored");
+  }
+  edges.erase(std::remove_if(edges.begin(), edges.end(),
+                             [&](const Edge& e) { return reach[e.below][e.above] != 0; }),
+              edges.end());
+}
+
+// Sets ModInfo::rank for every mod. `errors` and `notes` may be null.
+void RankMods(std::vector<ModInfo>& mods, std::vector<std::string>* errors,
+              std::vector<std::string>* notes) {
+  const size_t n = mods.size();
+  std::vector<Edge> edges = OrderEdges(mods, errors);
+  DropCycles(n, edges, errors);
+
+  // The declaring mod moves: its effective priority is raised to that of a mod
+  // it must rank above, or lowered to that of a mod it must rank below.
+  const std::map<std::string, size_t> by_id = ById(mods);
+  std::vector<int> eff(n);
+  for (size_t i = 0; i < n; i++) eff[i] = mods[i].priority;
+  for (size_t pass = 0; pass < n; pass++) {
+    bool changed = false;
+    for (const Edge& e : edges) {
+      if (eff[e.above] >= eff[e.below]) continue;
+      if (e.by_above) eff[e.above] = eff[e.below];
+      else eff[e.below] = eff[e.above];
+      changed = true;
+    }
+    if (!changed) break;
+  }
+
+  // Fill the order from the bottom: of the mods whose every lower mod is
+  // placed, take the least preferred (lower priority, then larger id).
+  std::vector<size_t> waiting(n, 0);
+  for (const Edge& e : edges) waiting[e.above]++;
+  std::vector<char> placed(n, 0);
+  for (size_t at = n; at-- > 0;) {
+    size_t pick = n;
+    for (size_t i = 0; i < n; i++) {
+      if (placed[i] || waiting[i]) continue;
+      if (pick == n || eff[i] < eff[pick] ||
+          (eff[i] == eff[pick] && Lower(mods[i].id) > Lower(mods[pick].id)))
+        pick = i;
+    }
+    // The edges are acyclic, so one is always free.
+    placed[pick] = 1;
+    mods[pick].rank = at;
+    for (const Edge& e : edges)
+      if (e.below == pick) waiting[e.above]--;
+  }
+  if (!notes) return;
+  for (const Edge& e : edges)
+    if (mods[e.above].priority < mods[e.below].priority)
+      notes->push_back(mods[e.above].id + " above " + mods[e.below].id + " (" + e.line +
+                       "), over priority " + std::to_string(mods[e.above].priority) + " < " +
+                       std::to_string(mods[e.below].priority));
+}
+
+// The ranking used for path clashes, merging and declared conflicts.
+bool Ranks(const ModInfo& a, const ModInfo& b) { return a.rank < b.rank; }
+
+// Applies compatibility-patch targets, conflicts, then requirements until
+// stable. Mods turned off here get an off_reason and, except for a patch
+// whose targets are not all on, an entry in `errors`.
+void ResolveRelations(std::vector<ModInfo>& mods, std::vector<std::string>& errors) {
+  const std::map<std::string, size_t> by_id = ById(mods);
+  auto off = [&](size_t i, const std::string& why, bool error = true) {
     mods[i].enabled = false;
     mods[i].off_reason = why;
-    errors.push_back(mods[i].id + ": turned off, " + why);
+    if (error) errors.push_back(mods[i].id + ": turned off, " + why);
   };
+  // A compatibility patch needs every target; returns true if it was turned off.
+  auto missing_target = [&](size_t i) {
+    for (const auto& t : mods[i].patch_for) {
+      auto it = by_id.find(Lower(t));
+      if (it != by_id.end() && mods[it->second].enabled) continue;
+      off(i, "patch inactive: " + t + (it == by_id.end() ? " is not installed" : " is off"), false);
+      return true;
+    }
+    return false;
+  };
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (size_t i = 0; i < mods.size(); i++)
+      if (mods[i].enabled && missing_target(i)) changed = true;
+  }
+  RankMods(mods, nullptr, nullptr);
   for (size_t i = 0; i < mods.size(); i++) {
     for (const auto& other : mods[i].conflicts) {
       auto it = by_id.find(Lower(other));
@@ -101,6 +235,10 @@ void ResolveRelations(std::vector<ModInfo>& mods, std::vector<std::string>& erro
     changed = false;
     for (size_t i = 0; i < mods.size(); i++) {
       if (!mods[i].enabled) continue;
+      if (missing_target(i)) {
+        changed = true;
+        continue;
+      }
       for (const auto& r : mods[i].required) {
         auto it = by_id.find(Lower(r.id));
         std::string why;
@@ -215,6 +353,12 @@ bool ParseModIni(const std::string& text, ModInfo& out, std::vector<std::string>
       out.language = val;  // a label for launchers and the mod lab
     } else if (key == "conflicts") {
       for (const auto& item : SplitList(val)) out.conflicts.push_back(item);
+    } else if (key == "load_after") {
+      for (const auto& item : SplitList(val)) out.load_after.push_back(item);
+    } else if (key == "load_before") {
+      for (const auto& item : SplitList(val)) out.load_before.push_back(item);
+    } else if (key == "patches") {
+      for (const auto& item : SplitList(val)) out.patch_for.push_back(item);
     } else if (key == "native" || key == "scripts" || key == "wasm") {
       for (const auto& item : SplitList(val)) {
         // Same rule on every host: no drive, no root, no parent step.
@@ -306,13 +450,6 @@ Index Build(const std::string& root_s, const std::unordered_set<std::string>& di
       pcand[key.substr(0, key.size() - 4)].push_back(list[0]);
     }
   }
-  for (auto& [path, list] : pcand) {
-    std::stable_sort(list.begin(), list.end(),
-                     [&](const auto& a, const auto& b) { return Ranks(ix.mods[a.first], ix.mods[b.first]); });
-    auto& out = ix.patches[path];
-    for (const auto& c : list) out.push_back({c.second, c.first});
-  }
-
   // Legacy loose files directly under the root.
   ModInfo loose;
   loose.id = loose.name = "loose";
@@ -327,6 +464,14 @@ Index Build(const std::string& root_s, const std::unordered_set<std::string>& di
                                           [&](const auto& c) { return c.first == li; });
                      }))
       ix.mods.pop_back();  // no loose files: leave it out of the report
+  }
+
+  RankMods(ix.mods, &ix.errors, &ix.order_notes);
+  for (auto& [path, list] : pcand) {
+    std::stable_sort(list.begin(), list.end(),
+                     [&](const auto& a, const auto& b) { return Ranks(ix.mods[a.first], ix.mods[b.first]); });
+    auto& out = ix.patches[path];
+    for (const auto& c : list) out.push_back({c.second, c.first});
   }
 
   for (auto& [path, list] : cand) {
@@ -359,10 +504,7 @@ std::string Index::Report() const {
     << ", conflicts: " << conflicts.size() << "\n";
   std::vector<size_t> order(mods.size());
   for (size_t i = 0; i < order.size(); i++) order[i] = i;
-  std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-    if (mods[a].priority != mods[b].priority) return mods[a].priority > mods[b].priority;
-    return Lower(mods[a].id) < Lower(mods[b].id);
-  });
+  std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return Ranks(mods[a], mods[b]); });
   for (size_t i : order) {
     const ModInfo& m = mods[i];
     o << (m.enabled ? "  [on]  " : "  [off] ") << m.id;
@@ -372,10 +514,20 @@ std::string Index::Report() const {
     if (m.patches) o << ", " << m.patches << " patches";
     if (!m.off_reason.empty()) o << "  (" << m.off_reason << ")";
     o << "\n";
+    auto list = [&](const char* key, const std::vector<std::string>& ids) {
+      if (ids.empty()) return;
+      o << "        " << key;
+      for (size_t k = 0; k < ids.size(); k++) o << (k ? ", " : " ") << ids[k];
+      o << "\n";
+    };
+    list("patches", m.patch_for);
+    list("load_after", m.load_after);
+    list("load_before", m.load_before);
     for (const auto& n : m.native) o << "        native " << n << "\n";
     for (const auto& n : m.scripts) o << "        script " << n << "\n";
     for (const auto& n : m.wasm) o << "        wasm " << n << "\n";
   }
+  for (const auto& n : order_notes) o << "  order " << n << "\n";
   for (const auto& c : conflicts) {
     o << "  conflict " << c.path << ": " << c.winner << " over";
     for (const auto& l : c.losers) o << " " << l;

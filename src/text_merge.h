@@ -20,6 +20,9 @@
 //   p 2 w 8 14 = {00}{00}Vaan
 //   p 13 r 1 0x1A u8 = 40        data field: record, byte offset, type, op, value
 //   p 13 r 1 0x12 u16 *= 0.5
+//   add p 13 r mysword = r 1     new record: a copy of original record 1 ...
+//   add r mysword = 00 1a ff ... ... or every byte of the record in hex
+//   remove p 13 r 5              drop original record 5
 // Text: "\n" is a line break, "\\" a backslash, "{XX}" a raw game byte
 // (ff12text.py text form). Field types: u8 u16 u32 i8 i16 i32 f32
 // (little-endian). Operations, in the order they apply after the merge:
@@ -29,6 +32,21 @@
 //   |=  &~=  set bits, clear bits (integer types)
 // Relative operations from every mod apply, lowest-ranked mod first, on top
 // of the merged value ("operation" in the report when several mods do it).
+//
+// Record lists (data tables only: st2e files or pack sections without
+// strings) merge by key, not by position. An original record is keyed by its
+// original index; an added record by the name its mod gave it, so field lines
+// from any mod can address it ("p 13 r mysword 0x1A u8 = 60"). Removals and
+// additions from several mods all apply ("merged"); the same removal or the
+// same addition twice counts once ("identical"). A record one mod removes and
+// another changes goes by rank ("priority"). Added records follow the kept
+// original ones, lowest-ranked mod first; the report gives each its final
+// index. A whole copy with a different record count is lined up with the
+// original by record content: its new records count as additions.
+//
+// A compatibility patch mod (Source::patch_for) also claims what it sets to
+// the original value, and its "=" lines discard the relative operations of
+// the mods it patches on the same field.
 
 #include <string>
 #include <vector>
@@ -50,9 +68,18 @@ struct FieldOp {
   std::string text;     // the line as written, for the report
 };
 
+struct RecordAdd {
+  std::string key;   // normalized record key ("p 13 r mysword")
+  std::string from;  // original record to copy ("p 13 r 1"), or empty
+  Bytes bytes;       // the record, when `from` is empty
+  std::string text;  // the line as written, for the report
+};
+
 struct Patch {
   Replacements strings;
   std::vector<FieldOp> ops;
+  std::vector<RecordAdd> adds;
+  std::vector<std::string> removes;  // normalized record keys
 };
 
 // Parses a patch file. Errors name the line; bad lines are skipped.
@@ -63,11 +90,12 @@ struct Source {
   bool has_file = false;
   Bytes file;         // whole edited copy (has_file)
   Patch patch;
+  std::vector<std::string> patch_for;  // mod ids this one is a compatibility patch for
 };
 
 struct MergeResult {
   Bytes out;
-  size_t changed = 0;              // units that differ from the original
+  size_t changed = 0;              // units changed, added or removed
   std::vector<std::string> notes;  // overlaps, identical changes, problems
 };
 

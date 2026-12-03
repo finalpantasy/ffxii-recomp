@@ -82,7 +82,10 @@ ModTextMerges MergeModText(const mods::Index& ix, vbf::Archive& archive) {
     std::stable_sort(order.begin(), order.end(),
                      [&](size_t a, size_t b) { return mods::RanksAbove(ix.mods[a], ix.mods[b]); });
     std::vector<Source> sources;
-    for (size_t m : order) sources.push_back(std::move(by_mod[m]));
+    for (size_t m : order) {
+      sources.push_back(std::move(by_mod[m]));
+      sources.back().patch_for = ix.mods[m].patch_for;
+    }
     MergeResult mr;
     if (!Merge(base, sources, mr, err)) {
       problem(err);

@@ -10,8 +10,19 @@
 // A top-level folder without mod.ini belongs to the legacy loose tree.
 //
 // Paths match case-insensitively with '/' separators. When several enabled
-// mods carry the same path, the higher priority wins; on equal priority the
-// smaller id wins. Every such clash is recorded as a conflict.
+// mods carry the same path, the higher-ranked mod wins. Every such clash is
+// recorded as a conflict.
+//
+// Ranking: higher priority first, then smaller id, then the declared order
+// lines. "load_after = a" ranks this mod above a (it loads later and wins),
+// "load_before = a" ranks it below, whatever the priorities say: the mod that
+// declares the line moves next to the one it names. Names that are missing or
+// off are ignored. Lines that form a cycle are reported in `errors` and the
+// lines between the mods of that cycle are ignored.
+//
+// "patches = a, b" marks a compatibility patch: the mod is active only while
+// every named mod is on, and ranks above all of them. Being inactive for that
+// reason is not an error.
 //
 // Declared relations (mod.ini): "requires = a, b>=1.2" turns the mod off
 // when a required mod is missing, off, or older than the given version; this
@@ -40,6 +51,10 @@ struct ModInfo {
   bool enabled = true;
   std::vector<Requirement> required;
   std::vector<std::string> conflicts;  // ids
+  std::vector<std::string> load_after;  // ids this mod ranks above
+  std::vector<std::string> load_before; // ids this mod ranks below
+  std::vector<std::string> patch_for;   // "patches =": ids this mod is a compatibility patch for
+  size_t rank = 0;      // set by Build: 0 is the highest-ranked mod
   std::string off_reason;  // why Build turned it off (empty: by mod.ini or flag)
   std::vector<std::string> native;  // native module DLLs, relative to root
   std::vector<std::string> scripts; // Luau scripts, relative to root (src/luau_mods.h)
@@ -73,7 +88,8 @@ struct Index {
   std::unordered_map<std::string, std::vector<Entry>> copies;
   std::unordered_map<std::string, std::vector<Entry>> patches;
   std::vector<Conflict> conflicts;
-  std::vector<std::string> errors;  // manifest problems, duplicate ids
+  std::vector<std::string> errors;  // manifest problems, duplicate ids, order cycles
+  std::vector<std::string> order_notes;  // order lines that overrode priority
 
   const Entry* Find(const std::string& archive_path) const;
   bool MayMerge(const std::string& normalized_path) const {
@@ -88,6 +104,7 @@ std::string Normalize(const std::string& path);
 // mod.ini: one "key = value" per line; '#' or ';' start a comment line.
 // Keys: id, name, version, priority (integer), enabled (true/false/1/0),
 // requires (comma list of id or id>=version), conflicts (comma list of ids),
+// load_after, load_before, patches (comma lists of ids),
 // native (comma list of native module DLLs inside the mod folder; see
 // include/ffxii_mod.h), scripts (comma list of Luau scripts inside the mod
 // folder; see src/luau_mods.h), wasm (comma list of WebAssembly modules inside
@@ -102,7 +119,8 @@ int CompareVersions(const std::string& a, const std::string& b);
 // Scans `root`. Mods whose id is in `disabled` are listed but not indexed.
 Index Build(const std::string& root, const std::unordered_set<std::string>& disabled = {});
 
-// The ranking used everywhere: true if a beats b (priority, then id).
+// The ranking used everywhere: true if a beats b. Valid for mods of one Index
+// returned by Build (ModInfo::rank).
 bool RanksAbove(const ModInfo& a, const ModInfo& b);
 
 // Enabled mods that declare native modules or scripts, lowest-ranked first: each
