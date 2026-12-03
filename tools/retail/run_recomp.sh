@@ -19,6 +19,9 @@ cd "$R" || exit 1
 export XDG_DATA_HOME=$(cygpath -m "$R/data")
 export PATH="/a/msys64/ucrt64/bin:$PATH"
 export SDL_AUDIO_DRIVER=dummy FFXII_TEST_INPUT=$(cygpath -m "$R/plug-pad.txt")
+# FFXII_BACKGROUND=1: without it the recomp turns the game's ClipCursor into SDL
+# relative mouse mode, which grabs the real mouse even on the hidden desktop.
+export FFXII_BACKGROUND=1
 log=$R/logs/rc-$tag.log; pidf=$R/rc-$tag.pid; rm -f "$pidf"
 GHOST_PIDFILE=$(cygpath -w "$pidf") GHOST_MEM_GB=24 \
   python -I "$GHOST" "$(cygpath -w "$EXE")" --game-dir "$GAME" --mods-dir "$(cygpath -m "$mods")" > "$log" 2>&1 &
