@@ -282,6 +282,18 @@ The remaining differences are by design or are test limits:
   choices. The recomp reports its own CPU feature set, not the host's.
 - 0x80893C: the CRT `__isa_available` setup. The XGETBV/feature result
   differs for the same reason.
+- What the CPUID difference changes (static reading, 2026-12-03): the recomp
+  reports an AMD family 16h CPU with SSE4.2 and no AVX (SwARc `Cpuid64`),
+  while retail on the owner's CPU sees AVX2. 0x172580 (with 0x16F080 and
+  0x172680, all called from one init at 0x16E136) picks function pointers for
+  the movie codec's integer DSP: 0x2F974F8 on SSSE3 (claimed, so the same
+  pick) and 0x2F974F0 on AVX2 (0x179320 SSE2 against 0x179360 AVX2, both an
+  integer variance `sse - sum*sum >> 8`), so the result is the same either
+  way. The CRT level `__isa_available` (0x1F44858) is 2 in the recomp (set at
+  0x80959E from the SSE4.2 bit) and at least 2 in retail; all 14 readers test
+  `isa >= 2` to choose the auto-vectorized loop, so both take the same loops.
+  None of them reaches FMA or AVX code. No game path depends on the
+  difference, so the CPUID answer stays fixed.
 - 0x7EF630, 0x7EF790: `rsqrtps` (see above). SwARc patch 0045 now runs
   `rcpps`/`rsqrtps` and their scalar forms as the host instruction on x86-64
   hosts, so the result is what retail computes on the same CPU;
