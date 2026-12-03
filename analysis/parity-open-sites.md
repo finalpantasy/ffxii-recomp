@@ -11,7 +11,8 @@ flag 0x1F82E38 (read), so its callers take the 60 fps branch on every update,
 unlike 0x1EDDA0, which also depends on the 30 Hz step flag.
 
 Result: no confirmed GAP. 14 sites are OK, 7 are UNSURE (the sign-flip and
-"+0x3C = 1" setters, 0x253D8F and 0x40AF1D).
+"+0x3C = 1" setters, 0x253D8F and 0x40AF1D). That was the first pass; every
+site has a final verdict in "Status of every site" at the end (2026-12-03).
 
 ## Table
 
@@ -30,7 +31,7 @@ Result: no confirmed GAP. 14 sites are OK, 7 are UNSURE (the sign-flip and
 | 0x46E9C4 | 0x46E990 (sound timeline, dt in xmm1) | same pending-word early return as 0x33277F (word [rbx+0x160]) | OK |
 | 0x46EBA3 | 0x46E990 | 60: track state byte = 3. 30: calls 0x2DF680 and sets state 2 | OK |
 | 0x46ED3B | 0x46E990 | 60: threshold `time > start + 1.0`. 30: `time > start` | OK |
-| 0x442C59 | 0x4428F0 (emitter position from a path) | 60: samples path 0x430B90 at `age & ~1`, then interpolates with 0x3A2B20. 30: samples at `age` | OK (inferred) |
+| 0x442C59 | 0x4428F0 (emitter position from a path) | 60: samples path 0x430B90 at `age & ~1`, then interpolates with 0x3A2B20. 30: samples at `age` | branch OK; the BC scale after it (0x442C6A) was a GAP, fixed 2026-12-03 (see "Age-gated effect bodies") |
 | 0x253D8F | 0x253C70 (pad button handler) | 60: if latch dword 0x209E5B4 is nonzero, clears it and skips the button-combo tests this call. 30: tests them | OK (settled 2026-11-29, see below) |
 | 0x3E286C, 0x3E2948 | 0x3E2810, 0x3E28F0 (ramp setters) | 60: stores -duration instead of +duration at [obj+0x2C] | fixed 2026-11-28, completed and checked in game 2026-11-29 (see below) |
 | 0x3E2F9C, 0x3E3061, 0x3E32E6 | 0x3E2F30, 0x3E2FD0, 0x3E3200 (ramp setters) | 60: also sets dword [obj+0x3C] = 1 | OK (settled 2026-11-28, see below) |
@@ -162,6 +163,8 @@ it: read those four callees for counters and per-call increments, and find how
 often 0x40ACF0 is called (per frame body or per tick).
 
 ## Noticed, not classified
+
+Both resolved: 0x24BCE2 is fixed (`par_delay_24b9b0`), and 0x377230 is OK (section 3 of the per-body follow-up; 0x465690 only scanned). See "Status of every site" at the end.
 
 - 0x24BCE2..0x24BD00 in 0x24B9B0: `w[rbx+0x364] -= 2` (floors at 0), with no
   0x1EDDA0 test around it (read). It looks like a 30 Hz countdown in 1/60 s
@@ -368,7 +371,7 @@ stand. I did not find their consumers; see "UNSURE sites" above.
 
 - 0x40ACF0 phases (0x40ADD2, 0x40AE5F): not a gap. Both adds multiply by [0x1DFE0BC] first (`movss xmm0, [0x1DFE0BC]` at 0x40ADCA and 0x40AE57), and the recomp sets that to 30/R, so the phase advances the same per second at any R. The follow-up misread the step as a fixed 1.0.
 - 0x3A7050 fade word (0x3A7089, 0x3A7139): gap, fixed; ran in game on save 017 (sweep of 12 saves with `countmods2/fadeprobe`): a 20-step fade under bit 0x1000 counted down once per 1/60 s, 20 updates at 60 fps (`win-fade017-60.log`) and 40 at 120 (`win-fade017.log`), and cleared the bit at both rates. dt from 0x24BC16 is 2 x [0x1DFE0BC] = 60/R, so `cvttss2si` gave 0 above 60 fps and `sub [mgr+0x35A], ax` never moved; the fades under bits 0x1000/0x2000 of +0x368 could not end. Hooks at 0x3A708D and 0x3A713D (`par_fade_3a7050`) keep the fraction in one accumulator per site and pass whole steps. `ffxii_recomp-par4.exe`: no fatal at 60 and 120 fps, rates held. A Luau probe on 0x3A7050 saw neither bit set in `fight7-x.txt` (`win-pf120.log`, `win-pf60.log`), so the fix has not run in game yet.
-- 0x40AA20 (sibling, hook site 0x40AA3A): OK, read 2026-11-29. Its step is `movss xmm0, [0x1DFE0BC]` at 0x40AA32 (rip+0x19F3682), times rate [rcx+0x24], added to [rcx+0x20] and wrapped, the same time-scaled form as 0x40ACF0, so the phase advances the same per second at any R.
+- 0x40AA20 (sibling, hook site 0x40AA3A): OK, read 2026-11-29. Its step is `movss xmm0, [0x1DFE0BC]` at 0x40AA32 (rip+0x19F3682), times rate [rcx+0x24], added to [rcx+0x20] and wrapped, the same time-scaled form as 0x40ACF0, so the phase advances the same per second at any R. Corrected 2026-12-03: 0x40AA20 is reached only from 0x54B1F0, an age-gated body that runs 60 times a second, so the time-scaled step made it run at 60/R speed; fixed (`par_age_bc_xmm0`, see "Age-gated effect bodies").
 - 0x40ACF0 entry progress [rbx+0x20]: OK. The three stores the follow-up listed are setup copies, not per-call adds: 0x3F36AC stores a vector computed by 0x271140, and 0x41B303 and 0x41D1EF copy a default block from 0x2CA43D0..0x2CA43F8 field by field. So no 0x40ACF0 rate gap is left.
 - 0x24BE16 and 0x3A7EE0 -> 0x4FF0D0: settled OK in `analysis/dt-truncation-sites.md` (0x24BE16 gets dt from the state-1 path of the same loop; 0x4FF0D0 never reads the incoming xmm1).
 
@@ -447,3 +450,55 @@ through 0x30F760 and passed rolls below 100: 23-42 commits per 20 s at both
 rates, and the real rolls (4118/50, 411A/80) ran 2-4 times per window at both
 rates, so they follow action decisions, not frames. At 120 fps the LCG only
 advances faster; the odds per action are unchanged. No fix needed.
+
+## Age-gated effect bodies (fixed 2026-12-03)
+
+Effect objects run a type wrapper that first calls the age preamble 0x2F2530: it adds dt = 2 x [0x1DFE0BC] = 60/R (passed by 0x442310) to the float age +0x3C, stores the whole age in 1/60 s frames at +0x40 and returns the number of new whole frames since +0x44 (0 or 1 at R >= 60). The type body runs only on a nonzero return, so it runs once per 1/60 s frame, 60 times a second at any rate from 60 up. 55 wrappers call it (0x442760, 0x45BF10, 0x526970, 0x52ADB0, ...); 0x2F2D60 is the one-shot spawn twin.
+
+That is rate-correct by itself, but bodies that also read the frame globals mixed two clocks: their cadence is 60 a second while B4 (0x1DFE0B4) and BC (0x1DFE0BC) hold the values for R. A static scan of every function reachable from the 55 wrappers (depth 7, 499 frame-global reads and 0x1EDE80/0x1EDEC0 calls) found these, all GAP:
+
+| Site | Function (gated caller) | What it does | At R fps before the fix |
+|---|---|---|---|
+| 0x45C82A, 0x45C870; 0x45D19A, 0x45D1E0; 0x45DBAA, 0x45DBF0; 0x45E79E, 0x45E7DA; 0x45F51E, 0x45F55A | 0x45C450, 0x45CDC0, 0x45D7D0, 0x45E3C0, 0x45F140 (update wrappers xxx10, spawn wrappers xxx50) | word countdowns +0x24C/+0x24E, -1 per call; on 0 they draw 0x44B960 and reload N x B4 | reload N x R/30 calls at 60 calls a second: the interval was R/60 times as long |
+| 0x526DD2, 0x528F4A | 0x526D80, 0x528F00 | call counter +0x230; fires when N <= counter x edx, edx = B4 on the 60 fps path | fired R/60 times as often |
+| 0x442C6A | 0x4428F0 (from 0x442760; 0x4427A0 at spawn), the row 0x442C59 in the table above | offset +0x240 = +0x80 + curve(age & ~1) x BC (0x3A2B20 scales by xmm1) | offset shrank to 60/R |
+| 0x40AA3A | 0x40AA20, reached only from 0x54B1F0 (effect body 0x52B5E0 and its 32-step spawn warm-up 0x52BBD0) | phase += BC x rate [rcx+0x24] | phase ran at 60/R speed. The lead review called 0x40AA20 OK because the step is time-scaled; that holds for a per-body caller, not this age-gated one |
+| 0x54B374 / 0x54B379 | 0x54B1F0 calls 0x40FEF0, which runs the pose oscillators 0x40FF30 and 0x413C80 | the `par_osc` hooks scale their step by 60/R, which is right under 0x40ACF0 (every body) and wrong here | oscillators under this body ran at 60/R speed |
+
+Fix (manifest `par_age_*`, `ParityHook`): at the imul sites the B4 register is set to 2 (the 60 fps value; at 0x526DD2/0x528F4A only when edx holds B4, not the 30 Hz path's 1); at 0x442C6A and 0x40AA3A the BC register is set to 0.5; and a thread-local flag set at 0x54B374 and cleared at 0x54B379 (also the skip path's join, cleared at every rate) turns off the `par_osc` scaling inside 0x40FEF0. `tools/gen_fps_scale_hooks.py` leaves these B4 loads to the parity hooks (`PARITY_OWNED`), which removed six generated `fps_scale`/`fps_pre`/`fps_cscale` lines (0x45C82D, 0x45C874, 0x526DD2, 0x526DD5, 0x528F4A, 0x528F4D) that rescaled the same reloads by R/60 in the wrong direction.
+
+## Particle emitter 0x43EF40 (fixed 2026-12-03)
+
+0x43EF40 (per emitter, dt in xmm1; called from 0x3A8390 in 0x24B9B0's chain, not age-gated) adds dt = 60/R to the float time +0x2C, takes ebx = trunc(time) in 1/60 s frames, and on the 60 fps path emits when time - last [rdi+0x34] >= interval (0x4314E0 on the +0x10 track) and the frame is even (`test bl, 1` at 0x43F1B1). It then stores last = time (0x43F1C2) and emits 0x4314E0(base) particles (0x441B30 loop). At 60 fps each frame is one call. At R fps R/60 calls share a frame; with interval 0 every call of an even frame emitted, so the emitter put out R/60 times the particles, and with a fractional stored time an interval of c frames was measured from a fraction of a frame.
+
+Fix (`par_emit_43ef40`): at 0x43F1B1 the call skips when its frame equals the frame of the last emission; at 0x43F1C2 the stored time is the whole frame. Each even frame emits at most once, on its first call, as at 60 fps. Init (0x43F210) zeroes +0x2C and +0x34, so the first frame matches too.
+
+In game (2026-12-03, lane exe, `fight7.txt` from the Inner Ward save, Luau counter `parity-run/mods/parcount2`, per 600 game ticks; logs `win-age60/120/120np.log` and `win-iv60/120/120np.log` under `A:/AI/ffxii-win/lanes/parity-run/r60`, `r120`, `r120np`; no fatal in any of the six runs). The timer bodies ran in the corridor fights. Draws of 0x44B960 per timer-body call: 1.21-1.23 at 60 fps (five windows, 527-2,544 calls each), 1.20-1.23 at 120 fps (three windows), and 0.78-0.79 at 120 fps with `FFXII_NO_PARITY=1` (three windows). Per object, the interval between draws was mostly 0 and 2 ticks at 60 fps and 0 and 4 ticks with parity off, the doubled reload interval. The emitter: the same scene gave 350 emission events with intervals 2:300, 20:30, 30:20 at 60, at 120 and at 120 with parity off, so the fix changes nothing where interval 0 does not occur; interval 0 (`iv0`) never occurred in this script, so the double-emission case is fixed by reading only. Odd tick intervals at 120 fps in both 120 runs come from ticks with 1 or 3 frame bodies instead of 2, not from the emitter. Not reached by this script (0 calls at every rate): 0x4428F0, 0x52B5E0 and 0x40FEF0, so the 0x442C6A, 0x40AA3A and 0x54B374 fixes rest on the reading. Machine load from other lanes was high, so no frame rate is quoted.
+
+## Status of every site (2026-12-03)
+
+| Site | Verdict | Evidence |
+|---|---|---|
+| 0x24BDBD, 0x258C36, 0x2A7CAF, 0x2A990D, 0x33277F, 0x37D451, 0x3D96B9, 0x46E9C4, 0x46EBA3, 0x46ED3B | OK | read (first table) |
+| 0x25DFCA, 0x3D9171 | OK (inferred) | read; the branch ends or skips one pass, no counter |
+| 0x37726E / 0x377230 | OK | per-body follow-up, section 3; 0x465690 only scanned |
+| 0x442C59 / 0x442C6A | FIXED 2026-12-03 | `par_age_bc_xmm1`, "Age-gated effect bodies" |
+| 0x253D8F | OK | pad probe, `win-pad120.log` |
+| 0x3E286C, 0x3E2948 (ramp consumer 0x5188C0) | FIXED 2026-11-28/29 | `par_ramp_*`, `win-rw165.log`, `win-rw120.log` |
+| 0x3E2F9C, 0x3E3061, 0x3E32E6 | OK | consumer 0x5131C0 is rate-correct (save 011 probe); 0x3E2FD0 and 0x3E3200 share it and were not reached |
+| 0x40AF1D / 0x40ACF0 phases (0x40ADD2, 0x40AE5F) | OK | time-scaled by [0x1DFE0BC], lead review |
+| 0x40ACF0 pose oscillators (0x410BDA, 0x4146BB) | FIXED 2026-11-28 | `par_osc_*`, `win-q60.log`, `win-q120.log`; off under 0x54B1F0 since 2026-12-03 |
+| 0x40AA20 (0x40AA3A) | FIXED 2026-12-03 | `par_age_bc_xmm0` (was called OK on 2026-11-29) |
+| 0x24BCE2 / 0x24BCF5 start delay | FIXED 2026-11-28 | `par_delay_24b9b0` |
+| 0x3A7050 fade word (0x3A7089, 0x3A7139) | FIXED 2026-11-28 | `par_fade_3a7050`, `win-fade017.log` |
+| 0x24BE16 dt source | OK | `analysis/dt-truncation-sites.md` |
+| 0x24B9B0 divider 0x24BBC0..0x24BBDD | OK | read |
+| 0x43F1B1 (0x43EF40 emitter) | FIXED 2026-12-03 | `par_emit_43ef40`, "Particle emitter 0x43EF40" |
+| 0x54B360 (0x54B1F0 body) | FIXED 2026-12-03 | age-gated; `par_age_osc_*`, `par_age_bc_xmm0` |
+| 0x45C450 family, 0x526D80, 0x528F00 timers | FIXED 2026-12-03 | `par_age_b4_*` |
+| Boot handler 0x22B6E0 flag-1 sites | FIXED 2026-11-29 | 0x250730 on tick updates, `win-bootB120.log` |
+| 0x2F4020 blink (flag-1, 0x2F40C6) | FIXED, not reached in game | `par_blink_2f4020`; 22 flag-1 calls at both rates changed no bit |
+| Whole-P sites at 144/165 (0x26C330, 0x26C1B2, 0x2F18DC, 0x472B00/37/6E, 0x422457) | OK | one-time or within one frame (`frame-timing.md`, item 3) |
+| 0x374950 slot callers | OK | `frame-timing.md`, item 1 |
+
+Open, not a site in this list: the field load after the refinery cutscene took 316 ticks at 60 fps against 1,072 at 120 (`analysis/retail-compare.md`, B3), but the 120 fps run was under heavy machine load. It needs a rerun at low load; the cutscene lane owns those runs.
