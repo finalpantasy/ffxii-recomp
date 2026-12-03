@@ -1,7 +1,8 @@
-From 1016afdf5a0441fd0db0dfc8bccf05fcb908de3e Mon Sep 17 00:00:00 2001
+From ebaf874d9f84bf2743f25c6186fc5acde72babb5 Mon Sep 17 00:00:00 2001
 From: finalpantasy <finalpantasy@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 11:50:55 -0500
-Subject: [PATCH] Win32: runtime renderer switch, D3D11 through DXVK on Windows
+Subject: [PATCH 47/47] Win32: runtime renderer switch, D3D11 through DXVK on
+ Windows
 
 HostD3d() resolves D3D11CreateDevice(AndSwapChain) and
 CreateDXGIFactory(1) from the system DLLs (default, <ID>_RENDERER=d3d11)

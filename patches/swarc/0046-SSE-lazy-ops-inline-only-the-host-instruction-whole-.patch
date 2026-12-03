@@ -1,8 +1,8 @@
-From d892b92e88b7df43af099e9df1f43d0e7335e5ff Mon Sep 17 00:00:00 2001
+From 490a5a838a3e434f91bbc52aacc221693a6d5e96 Mon Sep 17 00:00:00 2001
 From: finalpantasy <finalpantasy@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 10:49:29 -0500
-Subject: [PATCH] SSE: lazy ops inline only the host instruction; whole-vector
- Ld/St
+Subject: [PATCH 46/47] SSE: lazy ops inline only the host instruction;
+ whole-vector Ld/St
 
 The lz overloads of Arith, Sqrt and MinMax inlined the quiet path and the
 slow call at every site, although lifted code runs lazy by default: about
