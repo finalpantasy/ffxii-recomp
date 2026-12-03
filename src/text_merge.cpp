@@ -838,10 +838,15 @@ bool Merge(const Bytes& base, const std::vector<Source>& sources, MergeResult& r
     const DataTable& t = tables.at(table);
     std::vector<Bytes> records;
     size_t gone = 0;
+    bool moved = false;  // a kept record changes its number
     for (size_t i = 0; i < t.records.size(); ++i) {
       const std::string key = table + "r " + std::to_string(i);
-      if (removed.count(key)) ++gone;
-      else records.push_back(out.count(key) ? out.at(key) : t.records[i]);
+      if (removed.count(key)) {
+        ++gone;
+        continue;
+      }
+      moved = moved || gone;
+      records.push_back(out.count(key) ? out.at(key) : t.records[i]);
     }
     if (!gone && l.added.empty()) continue;
     const size_t kept = records.size();
@@ -856,6 +861,9 @@ bool Merge(const Bytes& base, const std::vector<Source>& sources, MergeResult& r
     res.changed += gone + l.added.size();
     for (size_t i = 0; i < l.added.size(); ++i)
       res.notes.push_back(table + "r " + std::to_string(kept + i) + ": new, " + l.added[i].first);
+    if (moved)
+      res.notes.push_back(table + "records: those after a removed one moved down; anything that names them by "
+                                  "number now reads a different record");
     if (l.mods.size() > 1)
       res.notes.push_back(table + "records: added or removed by " +
                           List(std::vector<std::string>(l.mods.begin(), l.mods.end())) + " (merged)");

@@ -8,6 +8,7 @@
 #include "../src/text_merge.h"
 #include "../src/text_mods.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <iterator>
@@ -297,6 +298,9 @@ static Source CopySource(const char* mod, Bytes file) {
   return s;
 }
 
+static const char* const kMoved =
+    "records: those after a removed one moved down; anything that names them by number now reads a different record";
+
 static void KeyedLists() {
   {
     std::vector<std::string> errs;
@@ -365,7 +369,10 @@ static void KeyedLists() {
   CHECK(HasNote(r, "r 3: new, banana (b)"));
   CHECK(HasNote(r, "r 4: new, apple (a)"));
   CHECK(HasNote(r, "records: added or removed by a, b (merged)"));
+  CHECK(HasNote(r, kMoved));
   CHECK(r.changed == 6);
+  CHECK(Merge(base, {PatchSource("last", "remove r 4\n")}, r, err));
+  CHECK(std::find(r.notes.begin(), r.notes.end(), kMoved) == r.notes.end());  // nothing behind the last record
 
   // The same addition and removal twice; different sets on one added record.
   Source d = PatchSource("d", "add r apple = r 1\nr apple 0 u8 = 100\nr apple 4 u8 = 1\nremove r 3\n");
