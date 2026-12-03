@@ -21,6 +21,13 @@
 //   <t> <button> <hold s>          button: a b x y up down left right start back lb rb ls rs
 //   <t> lstick <x> <y> <hold s>    x, y in -32768..32767
 //   <t> peek <va> <len>            log <len> bytes at guest VA <va> (hex)
+// Closed-loop queue lines start with '>' and run in file order, one after
+// another, counted in polls of pad 0 instead of seconds (tools/retail/
+// queue.md; the recomp runs the same lines through tools/retail/queue.luau):
+//   > idle <polls>
+//   > until <button> <va> <size> <op> <value> [hold 9] [gap 90] [max 60]
+//   > wait <va> <size> <op> <value> [timeout polls 36000]
+//   > peek <va> <len>   > peekp <va> <off> <len>   > mark <text>
 // ffxii_pad.log gets the script, patches, DirectInput/WMI calls, the first
 // poll, a poll count every 10 s, mutes and peeks.
 #define COBJMACROS
@@ -103,6 +110,155 @@ static void Log(const char* fmt, ...) {
   LeaveCriticalSection(&g_log_cs);
 }
 
+// ---- Closed-loop queue (same grammar and log lines as queue.luau) ----------
+
+enum { kMaxQueue = 1024, kRelease = 6 };
+typedef struct {
+  char op[8], cmp[4], text[64];
+  WORD button;
+  ULONGLONG va, value;
+  long long a, b, c;  // until: hold, gap, max; wait: timeout; idle: polls
+  int size, len, off;
+} QItem;
+static QItem g_q[kMaxQueue];
+static int g_nq, g_qi;
+static long long g_qpoll, g_qstart, g_qpress_at = -1;
+static int g_qpresses;
+
+static WORD ButtonBit(const char* name) {
+  for (size_t i = 0; i < sizeof kButtons / sizeof kButtons[0]; i++)
+    if (!_stricmp(name, kButtons[i].name)) return kButtons[i].bit;
+  return 0;
+}
+
+static int ParseQueue(const char* line) {
+  QItem q;
+  memset(&q, 0, sizeof q);
+  char btn[32];
+  const char* l = line + 1;
+  if (sscanf(l, " %7s", q.op) != 1 || g_nq >= kMaxQueue) return 0;
+  const char* rest = strstr(l, q.op) + strlen(q.op);
+  if (!strcmp(q.op, "idle")) {
+    if (sscanf(rest, "%lld", &q.a) != 1) return 0;
+  } else if (!strcmp(q.op, "until")) {
+    q.a = 9, q.b = 90, q.c = 60;
+    if (sscanf(rest, "%31s %llx %d %3s %lli %lld %lld %lld", btn, &q.va, &q.size, q.cmp, &q.value,
+               &q.a, &q.b, &q.c) < 5)
+      return 0;
+    if (!(q.button = ButtonBit(btn))) return 0;
+  } else if (!strcmp(q.op, "wait")) {
+    q.a = 36000;
+    if (sscanf(rest, "%llx %d %3s %lli %lld", &q.va, &q.size, q.cmp, &q.value, &q.a) < 4) return 0;
+  } else if (!strcmp(q.op, "peek")) {
+    if (sscanf(rest, "%llx %i", &q.va, &q.len) != 2) return 0;
+  } else if (!strcmp(q.op, "peekp")) {
+    if (sscanf(rest, "%llx %i %i", &q.va, &q.off, &q.len) != 3) return 0;
+  } else if (!strcmp(q.op, "mark")) {
+    while (*rest == ' ' || *rest == '\t') rest++;
+    snprintf(q.text, sizeof q.text, "%s", rest);
+    q.text[strcspn(q.text, "\r\n")] = 0;
+  } else {
+    return 0;
+  }
+  g_q[g_nq++] = q;
+  return 1;
+}
+
+static int ReadGuest(ULONGLONG va, void* out, SIZE_T len) {
+  const ULONGLONG at = (ULONGLONG)GetModuleHandleW(NULL) + va - kImageBase;
+  SIZE_T got = 0;
+  return ReadProcessMemory(GetCurrentProcess(), (void*)at, out, len, &got) && got == len;
+}
+
+static ULONGLONG ReadValue(ULONGLONG va, int size) {
+  ULONGLONG v = 0;
+  if (size < 1 || size > 8 || !ReadGuest(va, &v, (SIZE_T)size)) return ~0ull;
+  return v;
+}
+
+static int Compare(ULONGLONG v, const char* cmp, ULONGLONG want) {
+  if (!strcmp(cmp, "eq")) return v == want;
+  if (!strcmp(cmp, "ne")) return v != want;
+  if (!strcmp(cmp, "ge")) return v >= want;
+  if (!strcmp(cmp, "lt")) return v < want;
+  return 0;
+}
+
+// Logs <len> bytes in 256-byte lines "peek <VA>: hex", the format both sides share.
+static void PeekRange(ULONGLONG va, int len) {
+  static unsigned char buf[256];
+  static char hex[3 * 256 + 1];
+  for (int done = 0; done < len; done += 256) {
+    const int n = len - done < 256 ? len - done : 256;
+    if (!ReadGuest(va + done, buf, (SIZE_T)n)) {
+      Log("peek %llX: unreadable", va + done);
+      continue;
+    }
+    for (int i = 0; i < n; i++) snprintf(hex + 3 * i, 4, "%02X ", buf[i]);
+    Log("peek %llX: %s", va + done, hex);
+  }
+}
+
+// Runs once per poll of pad 0; returns the buttons the queue holds down.
+static WORD StepQueue(void) {
+  g_qpoll++;
+  while (g_qi < g_nq) {
+    QItem* q = &g_q[g_qi];
+    const long long in = g_qpoll - g_qstart;  // polls since this item started
+    if (!strcmp(q->op, "idle")) {
+      if (in < q->a) return 0;
+    } else if (!strcmp(q->op, "wait")) {
+      const ULONGLONG v = ReadValue(q->va, q->size);
+      if (Compare(v, q->cmp, q->value)) {
+        Log("q %d poll %lld: wait %llX met after %lld polls, value %llu", g_qi, g_qpoll, q->va,
+            in, v);
+      } else if (in >= q->a) {
+        Log("q %d poll %lld: wait %llX timed out, value %llu", g_qi, g_qpoll, q->va, v);
+      } else {
+        return 0;
+      }
+    } else if (!strcmp(q->op, "until")) {
+      const ULONGLONG v = ReadValue(q->va, q->size);
+      const int pressing = g_qpress_at >= 0 && g_qpoll - g_qpress_at < q->a;
+      if (!pressing && Compare(v, q->cmp, q->value)) {
+        Log("q %d poll %lld: until %llX met after %d presses, value %llu", g_qi, g_qpoll, q->va,
+            g_qpresses, v);
+        g_qpress_at = -1, g_qpresses = 0;
+      } else if (!pressing && g_qpresses >= q->c &&
+                 g_qpoll - g_qpress_at >= q->a + q->b) {
+        Log("q %d poll %lld: until %llX gave up after %d presses, value %llu", g_qi, g_qpoll,
+            q->va, g_qpresses, v);
+        g_qpress_at = -1, g_qpresses = 0;
+      } else {
+        // A step's first press waits kRelease polls, so it never merges with
+        // the previous step's press; later presses wait hold + gap.
+        if (!pressing && (g_qpress_at < 0 ? in >= kRelease : g_qpoll - g_qpress_at >= q->a + q->b)) {
+          g_qpress_at = g_qpoll;
+          g_qpresses++;
+          Log("q %d poll %lld: press %d, value %llu", g_qi, g_qpoll, g_qpresses, v);
+        }
+        return g_qpress_at >= 0 && g_qpoll - g_qpress_at < q->a ? q->button : 0;
+      }
+    } else if (!strcmp(q->op, "peek")) {
+      PeekRange(q->va, q->len);
+    } else if (!strcmp(q->op, "peekp")) {
+      ULONGLONG p = 0;
+      if (ReadGuest(q->va, &p, 8) && p) {
+        Log("peekp %llX -> %llX", q->va, p);
+        PeekRange(p + (ULONGLONG)q->off, q->len);
+      } else {
+        Log("peekp %llX: null", q->va);
+      }
+    } else if (!strcmp(q->op, "mark")) {
+      Log("q %d poll %lld: mark %s", g_qi, g_qpoll, q->text);
+    }
+    g_qi++;
+    g_qstart = g_qpoll;
+    if (g_qi == g_nq) Log("q done at poll %lld", g_qpoll);
+  }
+  return 0;
+}
+
 static void DirOf(HMODULE m, char* out, size_t n) {
   GetModuleFileNameA(m, out, (DWORD)n);
   char* s = strrchr(out, '\\');
@@ -123,6 +279,11 @@ static void LoadScript(HMODULE self) {
   while (fgets(line, sizeof line, f) && g_nev < kMaxEvents) {
     char* h = strchr(line, '#');
     if (h) *h = 0;
+    const char* first = line + strspn(line, " \t");
+    if (*first == '>') {
+      if (!ParseQueue(first)) Log("bad queue line: %s", first);
+      continue;
+    }
     Event e = {0};
     char name[32];
     int x, y;
@@ -146,7 +307,7 @@ static void LoadScript(HMODULE self) {
     g_ev[g_nev++] = e;
   }
   fclose(f);
-  Log("script: %d events", g_nev);
+  Log("script: %d events, %d queue items", g_nev, g_nq);
 }
 
 static void LoadSystem(void) {
@@ -561,6 +722,7 @@ __declspec(dllexport) DWORD WINAPI XInputGetState(DWORD user, State* st) {
     g_next_report += 10.0;
   }
   Gamepad p = {0};
+  p.wButtons = StepQueue();
   for (int i = 0; i < g_nev; i++) {
     const Event* e = &g_ev[i];
     if (e->peek || t < e->t || t >= e->t + e->hold) continue;

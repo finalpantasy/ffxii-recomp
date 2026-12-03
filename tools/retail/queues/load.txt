@@ -1,0 +1,19 @@
+# Save-load compare (closed loop). Title cursor starts on Load Game when saves
+# exist; B (confirm, DecideButton=Circle) until the save block's story value
+# (block 0x2164280 + 0x200) is set, then idle and dump state twice.
+> idle 300
+> mark load-wait
+> until b 2164480 2 ne 0 9 150 40
+> mark loaded
+> peek 2164480 4
+> peek 21654C4 4
+> idle 1200
+> mark snap1
+> peek 2164280 353936
+> peek 1FD36A0 32
+> idle 600
+> mark snap2
+> peek 2166480 18240
+> peek 21B290C 18240
+> peek 2164480 4
+> peek 21654C4 4

@@ -1,0 +1,34 @@
+# Title input compare (closed loop): 18 D-pad Down then 5 Up on the title menu.
+# Each step presses until the title input counter 0x1FD36B4 reaches its target.
+> idle 300
+> mark title-wait
+> until down 1FD36B4 4 ge 1 9 90 200
+> mark title-first-accepted
+> peek 1FD3680 128
+> peekp 1FD36A0 0 256
+> until down 1FD36B4 4 ge 2
+> until down 1FD36B4 4 ge 3
+> until down 1FD36B4 4 ge 4
+> until down 1FD36B4 4 ge 5
+> until down 1FD36B4 4 ge 6
+> until down 1FD36B4 4 ge 7
+> until down 1FD36B4 4 ge 8
+> until down 1FD36B4 4 ge 9
+> until down 1FD36B4 4 ge 10
+> until down 1FD36B4 4 ge 11
+> until down 1FD36B4 4 ge 12
+> until down 1FD36B4 4 ge 13
+> until down 1FD36B4 4 ge 14
+> until down 1FD36B4 4 ge 15
+> until down 1FD36B4 4 ge 16
+> until down 1FD36B4 4 ge 17
+> until down 1FD36B4 4 ge 18
+> until up 1FD36B4 4 ge 19
+> until up 1FD36B4 4 ge 20
+> until up 1FD36B4 4 ge 21
+> until up 1FD36B4 4 ge 22
+> until up 1FD36B4 4 ge 23
+> idle 60
+> mark title-end
+> peek 1FD3680 128
+> peekp 1FD36A0 0 256

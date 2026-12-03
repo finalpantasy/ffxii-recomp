@@ -1,6 +1,7 @@
 # Comparing the recomp against retail (plan, 2026-11-29)
 
-Nothing in this note has been run. It is the plan for checking gameplay parity
+Sections 1-6 are the 11-29 plan; the dated sections at the end record what
+has run since. It is the plan for checking gameplay parity
 between `ffxii_recomp` and the retail Steam game (`FFXII_TZA.exe` 1.0.4.0, the
 owner's own install at `E:/SteamLibrary/steamapps/common/FINAL FANTASY XII THE
 ZODIAC AGE/x64`). Every retail run needs the owner's go-ahead first; section 6
@@ -494,6 +495,88 @@ Retail pad input (2026-12-01): `tools/retail/xinput_proxy.c`, built as
   90 s. Retail accepted every press, the first one 20 s after DLL load, so it
   was on the title menu by then. The recomp needs about 40 s to the title.
 
-Next: script the same inputs on both sides from the title (closed-loop on
-0x1FD36B4 instead of fixed times), then a save load and the A-list
-comparisons above; the DXGI proxy if a frame capture is needed.
+## Closed-loop queue on both sides (2026-12-03, lane `retail`)
+
+Both games now play the same pad script, counted in XInput polls of pad 0
+(one per frame) instead of seconds, and wait on guest memory instead of
+fixed times:
+- Retail: `tools/retail/xinput_proxy.c` reads `>` lines from `ffxii_pad.txt`
+  (the old timed lines still work).
+- Recomp: `tools/retail/queue.luau`, a Luau mod hooking the lifted import
+  stub 0x861EA2 (XInputGetState; the pad poll 0x7A2140 calls it at 0x7A21C0
+  with ecx = user, rdx = state). After the original it ORs the queue's
+  buttons into `wButtons` (+4) and bumps `dwPacketNumber`. No rebuild: any
+  existing exe with Luau mods runs it. The FFXII_TEST_INPUT script needs one
+  pad line (`9999 pad a 0.1`) so the virtual pad is plugged in.
+- `tools/retail/make_queue_mod.sh <queue> <mods dir>` wraps a queue file into
+  that mod; `tools/retail/run_recomp.sh <tag> <queue> [secs]` runs the recomp
+  through ghost_launch (hidden desktop, muted, BelowNormal, killed by PID)
+  in `A:/AI/ffxii-win/lanes/retail-run`; `tools/retail/run_retail.sh <tag>
+  <queue> [secs]` is the retail twin (refuses to start if FFXII_TZA is
+  already running, launches only through Steam `-applaunch 595520` and the
+  `retail-wrap` launch option, removes `ffxii_pad.txt` on every exit).
+- Queue lines (same parser and same log lines on both sides):
+  `> idle <polls>`, `> until <button> <va> <size> <op> <value> [hold 9]
+  [gap 90] [max 60]` (press until the value holds; each step's first press
+  waits 6 released polls so it never merges with the previous step's press),
+  `> wait <va> <size> <op> <value> [timeout]`, `> peek <va> <len>` (any
+  length, logged in 256-byte `peek <VA>: hex` lines), `> peekp <va> <off>
+  <len>` (through a pointer), `> mark <name>` (starts a snapshot). Ops: eq,
+  ne, ge, lt.
+- `tools/retail/peekdiff` (Go): `peekdiff <retail log> <recomp log>` prints the
+  step results side by side and, per snapshot, the byte ranges that differ.
+- An offline harness (a fake game that counts Down presses from poll 400)
+  checked the proxy's queue before any game run; it found the merged-press
+  bug fixed above.
+
+Queues: `tools/retail/queues/title.txt` (18 Down then 5 Up on the title menu,
+each step `until` 0x1FD36B4 reaches its count, snapshots of 0x1FD3680..+0x80
+and of the object at [0x1FD36A0]) and `tools/retail/queues/load.txt` (B until
+the story value 0x2164480 is set, then the whole save block and both
+character tables at two times).
+
+Recomp results (exe `ffxii_recomp-hostrcp.exe`, run data
+`A:/AI/ffxii-win/lanes/retail-run/data`: the same 51 Steam saves as the retail
+save folder, byte for byte, and the retail `GameSetting.ini` with
+`FrameLimit=60`; other lanes kept the machine busy, so no timing is claimed):
+- Title (`logs/rc-title2.log`): the first Down was taken on the 4th try, at
+  poll 612; each of the other 22 steps took exactly one press, 15 polls
+  apart, and the counter ended at 23 (0x17). The `.data` words around it
+  changed from all zero to 0x1FD3680 = 1, 0x1FD3684 = 2, 0x1FD3688 = a heap
+  pointer; 0x1FD36B0 stayed 4. The 256 bytes at [0x1FD36A0] did not change,
+  so that object is not the menu.
+- Load (`logs/rc-load1.log`): 4 B presses from the title loaded the save the
+  Load list starts on: story 1270 (0x4F6), map 0x17C (ene_a02). Both
+  character tables (0x2166480 and 0x21B290C, 40 x 0x1C8 bytes each) were
+  identical at polls 1992 and 2592.
+
+**A2 match against retail.** The other FFXII chat's retail run of 12-03 10:39
+(`pad-a2`, timed B presses, then both character tables dumped at 100 and
+130 s; copy in `A:/AI/ffxii-win/lanes/retail-run/logs/rt-a2-otherchat.log`)
+loaded the same default save. Its 130 s dump and the recomp's poll-2592
+dump agree in all 36,480 bytes of both tables (`peekdiff`), so the stats
+the game computes at load (cached Attack, Defense, Magick Resist and evade,
++0x36..+0x3D) match retail for all 40 records of this save. The retail run
+logged no story or map value, so the save's identity rests on the
+36,480-byte match itself.
+
+Not run (retail was in use by another chat and the coordinator held retail
+runs): the retail side of `title.txt` and `load.txt`, so the title counter
+and the full save-block compare have only the recomp half. Commands, once
+retail is free:
+
+```
+bash tools/retail/run_retail.sh title1 tools/retail/queues/title.txt 300
+bash tools/retail/run_retail.sh load1 tools/retail/queues/load.txt 400
+A:/AI/ffxii-win/lanes/retail-run/peekdiff.exe logs/rt-title1.log logs/rc-title2.log
+A:/AI/ffxii-win/lanes/retail-run/peekdiff.exe logs/rt-load1.log logs/rc-load1.log
+```
+
+Expected differences in the save-block snapshot: playtime and clock fields
+(`analysis/formats/save.md`). The XInput proxy in the game folder is still the
+12-01 build; `run_retail.sh` copies the new one (it still plays the old timed
+scripts).
+
+Next: the two retail runs above; then A1 (save round trip to a spare slot)
+with the same queue tools, and A2 on 2-3 more saves (pick them by moving the
+Load list cursor with `until down` on a list counter, still to be found).
