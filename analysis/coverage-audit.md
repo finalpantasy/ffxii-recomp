@@ -141,7 +141,7 @@ printed FATAL, hit `recomp::Unimplemented`, or printed an `audit:` line.
 | Crystal save prompt | `cov-battle1`, `cov-crystal1-6` (c1-c5) | prompt opens (b1 3000-3900); no script confirmed it, every save file byte-identical to its seed | open (scripts) |
 | Crystal save to a spare slot and read back | retail-compare A1 (`tools/retail/queues/a2_009_a1.txt`) | yes, earlier: recomp wrote `FFXII_031`, same game state as retail's | covered there |
 | Shop buy/sell | `cov-shop1` (s1) | no: save 004 starts in a cutscene | open |
-| Game over | `cov-gameover1` + HP-1 Luau mod (go1, go2) | no: HUD stays at full HP; the mod's HP address (0x209B088) is not the live value | open |
+| Game over | `cov-gameover1` + HP-1 Luau mod (go1, go2) | no: HUD stays at full HP; the mod's HP address (0x209B088) is not the live value | open (see below) |
 
 Runtime lookups seen in these runs are the same six as above (atiadlxx/atiadlxy,
 nvapi64, xinput1_3, `RegOpenKeyExW`, `OpenDesktopA`/`SwitchDesktop`/`CloseDesktop`);
@@ -153,3 +153,36 @@ for 300 frames (1500 to 1800). Run one at a time on a quiet machine.
 Open: battle menu commands, Mist/Quickening, KO and revive, shop, game over. Game over
 and KO need the live HP address first (memory scan in a running field, matching HUD
 values against the 0xC0-stride table and the battle actors).
+
+### KO, revive and the battle menu (2026-12-04, coverage lane)
+
+Same exe and `run-win.sh`, one run at a time, 600-900 s each (the machine was still
+at 100% CPU from other jobs). These runs did not set `FFXII_AUDIT_IMPORTS`. None of
+the 8 runs (sc1, go3-go9) printed FATAL or hit `recomp::Unimplemented`.
+
+Live party HP (run sc1, a Luau scan of .data for the save-029 HUD values before and
+during a fight): each character has a struct with max HP (u32) at +0 and current HP
+(u32) at +0x24, stride 0x1C8: Ashe 0x21B2B00, Balthier 0x21B2E90, Basch 0x21B3058,
+Larsa (guest) 0x21B4060. Only +0x24 dropped in the fight. The 0xC0-stride arrays at
+0x209B088 and 0x22C80A0 changed too but are copies: writing them did not move the HUD.
+`examples/luau-coverage-hp1` now holds +0x24 at 1 and logs falls and revives.
+
+| scenario | script (run) | reached? (frame and log evidence) | result |
+|---|---|---|---|
+| KO in battle | `cov-gameover1` + HP-1 mod (go3) | yes: Basch to 0 HP, KO icon, "Select a new party leader" | clean |
+| New leader prompt | `cov-gameover2` (go4-go9) | yes (go7): Ashe became leader. Pad A never opened the Select Leader panel (go4, go6); Return opens it, pad d-pad moves it, keyboard Down does not (go8) | clean |
+| Revive by the party | go7 | yes: Balthier and Basch 0 HP to 1 HP (HP-1 mod) after party spells | clean |
+| Battle menu, cursor down to Gambits and Items | go7 | yes: Attack / Magicks & Technicks / Mist / Gambits ON / Items, cursor on Items | clean |
+| Mist submenu (Summon, Quickening) | go9 | yes: Mist panel, cursor on Quickening, 5088-5808 | clean |
+| Libra, Cura in the combat log | go9 | yes: "Basch uses Libra", Larsa casting Cura | clean |
+| Game over | go4-go9 | no: the party revives its fallen (gambits) before all three are down | open |
+
+Not the cause: the test clock. `FFXII_TEST_CLOCK=game` follows the tick counter
+0x208F570, which kept running through the leader prompt (go5 log), so scripted presses
+fire there. Do not hold a fallen character at 0 HP by writing +0x24: go9 left Basch
+alive and acting at 0 HP (HUD "0 2781", casting Libra), an invalid state.
+
+Next for game over: turn the party's gambits off through the battle menu (Gambits row,
+now reachable by script) or take the Phoenix Downs out of the inventory, then rerun
+`cov-gameover2`. The crystal save prompt likely needs the same Return-then-pad order
+as the leader prompt.

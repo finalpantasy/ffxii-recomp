@@ -1,0 +1,365 @@
+# Steam 029 with the HP-1 mod: cov-gameover1's walk into the panthers. After a KO the
+# 'Select a new party leader' prompt: Return opens the Select Leader panel (go8), pad d-pad moves its
+# cursor (keyboard Down did not, go8), Return confirms. Pad A alone never opened it (go6).
+40 key Return 0.15
+44 key Return 0.15
+48 key Return 0.15
+52 key Return 0.15
+56 key Return 0.15
+60 key Return 0.15
+64 key Return 0.15
+68 key Return 0.15
+72 key Return 0.15
+80 pad a 0.3
+81.5 pad a 0.3
+84 stick left 0 1 6
+100 stick left 1 0 6
+104 key Return 0.15
+105 pad dpdown 0.2
+107 key Return 0.15
+110 key Return 0.15
+111 pad dpdown 0.2
+113 key Return 0.15
+116 stick left 0 -1 6
+120 key Return 0.15
+121 pad dpdown 0.2
+123 key Return 0.15
+126 key Return 0.15
+127 pad dpdown 0.2
+129 key Return 0.15
+132 stick left -1 0 6
+136 key Return 0.15
+137 pad dpdown 0.2
+139 key Return 0.15
+142 key Return 0.15
+143 pad dpdown 0.2
+145 key Return 0.15
+148 stick left 0.7 0.7 6
+152 key Return 0.15
+153 pad dpdown 0.2
+155 key Return 0.15
+158 key Return 0.15
+159 pad dpdown 0.2
+161 key Return 0.15
+164 stick left -0.7 -0.7 6
+168 key Return 0.15
+169 pad dpdown 0.2
+171 key Return 0.15
+174 key Return 0.15
+175 pad dpdown 0.2
+177 key Return 0.15
+180 stick left 0 1 6
+184 key Return 0.15
+185 pad dpdown 0.2
+187 key Return 0.15
+190 key Return 0.15
+191 pad dpdown 0.2
+193 key Return 0.15
+196 stick left 1 0 6
+200 key Return 0.15
+201 pad dpdown 0.2
+203 key Return 0.15
+206 key Return 0.15
+207 pad dpdown 0.2
+209 key Return 0.15
+212 stick left 0 -1 6
+216 key Return 0.15
+217 pad dpdown 0.2
+219 key Return 0.15
+222 key Return 0.15
+223 pad dpdown 0.2
+225 key Return 0.15
+228 stick left -1 0 6
+232 key Return 0.15
+233 pad dpdown 0.2
+235 key Return 0.15
+238 key Return 0.15
+239 pad dpdown 0.2
+241 key Return 0.15
+244 stick left 0.7 0.7 6
+248 key Return 0.15
+249 pad dpdown 0.2
+251 key Return 0.15
+254 key Return 0.15
+255 pad dpdown 0.2
+257 key Return 0.15
+260 stick left -0.7 -0.7 6
+264 key Return 0.15
+265 pad dpdown 0.2
+267 key Return 0.15
+270 key Return 0.15
+271 pad dpdown 0.2
+273 key Return 0.15
+276 stick left 0 1 6
+280 key Return 0.15
+281 pad dpdown 0.2
+283 key Return 0.15
+286 key Return 0.15
+287 pad dpdown 0.2
+289 key Return 0.15
+292 stick left 1 0 6
+296 key Return 0.15
+297 pad dpdown 0.2
+299 key Return 0.15
+302 key Return 0.15
+303 pad dpdown 0.2
+305 key Return 0.15
+308 stick left 0 -1 6
+312 key Return 0.15
+313 pad dpdown 0.2
+315 key Return 0.15
+318 key Return 0.15
+319 pad dpdown 0.2
+321 key Return 0.15
+324 stick left -1 0 6
+328 key Return 0.15
+329 pad dpdown 0.2
+331 key Return 0.15
+334 key Return 0.15
+335 pad dpdown 0.2
+337 key Return 0.15
+340 stick left 0.7 0.7 6
+344 key Return 0.15
+345 pad dpdown 0.2
+347 key Return 0.15
+350 key Return 0.15
+351 pad dpdown 0.2
+353 key Return 0.15
+356 stick left -0.7 -0.7 6
+360 key Return 0.15
+361 pad dpdown 0.2
+363 key Return 0.15
+366 key Return 0.15
+367 pad dpdown 0.2
+369 key Return 0.15
+372 stick left 0 1 6
+376 key Return 0.15
+377 pad dpdown 0.2
+379 key Return 0.15
+382 key Return 0.15
+383 pad dpdown 0.2
+385 key Return 0.15
+388 stick left 1 0 6
+392 key Return 0.15
+393 pad dpdown 0.2
+395 key Return 0.15
+398 key Return 0.15
+399 pad dpdown 0.2
+401 key Return 0.15
+404 stick left 0 -1 6
+408 key Return 0.15
+409 pad dpdown 0.2
+411 key Return 0.15
+414 key Return 0.15
+415 pad dpdown 0.2
+417 key Return 0.15
+420 stick left -1 0 6
+424 key Return 0.15
+425 pad dpdown 0.2
+427 key Return 0.15
+430 key Return 0.15
+431 pad dpdown 0.2
+433 key Return 0.15
+436 stick left 0.7 0.7 6
+440 key Return 0.15
+441 pad dpdown 0.2
+443 key Return 0.15
+446 key Return 0.15
+447 pad dpdown 0.2
+449 key Return 0.15
+452 stick left -0.7 -0.7 6
+456 key Return 0.15
+457 pad dpdown 0.2
+459 key Return 0.15
+462 key Return 0.15
+463 pad dpdown 0.2
+465 key Return 0.15
+468 stick left 0 1 6
+472 key Return 0.15
+473 pad dpdown 0.2
+475 key Return 0.15
+478 key Return 0.15
+479 pad dpdown 0.2
+481 key Return 0.15
+484 stick left 1 0 6
+488 key Return 0.15
+489 pad dpdown 0.2
+491 key Return 0.15
+494 key Return 0.15
+495 pad dpdown 0.2
+497 key Return 0.15
+500 stick left 0 -1 6
+504 key Return 0.15
+505 pad dpdown 0.2
+507 key Return 0.15
+510 key Return 0.15
+511 pad dpdown 0.2
+513 key Return 0.15
+516 stick left -1 0 6
+520 key Return 0.15
+521 pad dpdown 0.2
+523 key Return 0.15
+526 key Return 0.15
+527 pad dpdown 0.2
+529 key Return 0.15
+532 stick left 0.7 0.7 6
+536 key Return 0.15
+537 pad dpdown 0.2
+539 key Return 0.15
+542 key Return 0.15
+543 pad dpdown 0.2
+545 key Return 0.15
+548 stick left -0.7 -0.7 6
+552 key Return 0.15
+553 pad dpdown 0.2
+555 key Return 0.15
+558 key Return 0.15
+559 pad dpdown 0.2
+561 key Return 0.15
+564 stick left 0 1 6
+568 key Return 0.15
+569 pad dpdown 0.2
+571 key Return 0.15
+574 key Return 0.15
+575 pad dpdown 0.2
+577 key Return 0.15
+580 stick left 1 0 6
+584 key Return 0.15
+585 pad dpdown 0.2
+587 key Return 0.15
+590 key Return 0.15
+591 pad dpdown 0.2
+593 key Return 0.15
+596 stick left 0 -1 6
+600 key Return 0.15
+601 pad dpdown 0.2
+603 key Return 0.15
+606 key Return 0.15
+607 pad dpdown 0.2
+609 key Return 0.15
+612 stick left -1 0 6
+616 key Return 0.15
+617 pad dpdown 0.2
+619 key Return 0.15
+622 key Return 0.15
+623 pad dpdown 0.2
+625 key Return 0.15
+628 stick left 0.7 0.7 6
+632 key Return 0.15
+633 pad dpdown 0.2
+635 key Return 0.15
+638 key Return 0.15
+639 pad dpdown 0.2
+641 key Return 0.15
+644 stick left -0.7 -0.7 6
+648 key Return 0.15
+649 pad dpdown 0.2
+651 key Return 0.15
+654 key Return 0.15
+655 pad dpdown 0.2
+657 key Return 0.15
+660 stick left 0 1 6
+664 key Return 0.15
+665 pad dpdown 0.2
+667 key Return 0.15
+670 key Return 0.15
+671 pad dpdown 0.2
+673 key Return 0.15
+676 stick left 1 0 6
+680 key Return 0.15
+681 pad dpdown 0.2
+683 key Return 0.15
+686 key Return 0.15
+687 pad dpdown 0.2
+689 key Return 0.15
+692 stick left 0 -1 6
+696 key Return 0.15
+697 pad dpdown 0.2
+699 key Return 0.15
+702 key Return 0.15
+703 pad dpdown 0.2
+705 key Return 0.15
+708 stick left -1 0 6
+712 key Return 0.15
+713 pad dpdown 0.2
+715 key Return 0.15
+718 key Return 0.15
+719 pad dpdown 0.2
+721 key Return 0.15
+724 stick left 0.7 0.7 6
+728 key Return 0.15
+729 pad dpdown 0.2
+731 key Return 0.15
+734 key Return 0.15
+735 pad dpdown 0.2
+737 key Return 0.15
+740 stick left -0.7 -0.7 6
+744 key Return 0.15
+745 pad dpdown 0.2
+747 key Return 0.15
+750 key Return 0.15
+751 pad dpdown 0.2
+753 key Return 0.15
+756 stick left 0 1 6
+760 key Return 0.15
+761 pad dpdown 0.2
+763 key Return 0.15
+766 key Return 0.15
+767 pad dpdown 0.2
+769 key Return 0.15
+772 stick left 1 0 6
+776 key Return 0.15
+777 pad dpdown 0.2
+779 key Return 0.15
+782 key Return 0.15
+783 pad dpdown 0.2
+785 key Return 0.15
+788 stick left 0 -1 6
+792 key Return 0.15
+793 pad dpdown 0.2
+795 key Return 0.15
+798 key Return 0.15
+799 pad dpdown 0.2
+801 key Return 0.15
+804 stick left -1 0 6
+808 key Return 0.15
+809 pad dpdown 0.2
+811 key Return 0.15
+814 key Return 0.15
+815 pad dpdown 0.2
+817 key Return 0.15
+820 stick left 0.7 0.7 6
+824 key Return 0.15
+825 pad dpdown 0.2
+827 key Return 0.15
+830 key Return 0.15
+831 pad dpdown 0.2
+833 key Return 0.15
+836 stick left -0.7 -0.7 6
+840 key Return 0.15
+841 pad dpdown 0.2
+843 key Return 0.15
+846 key Return 0.15
+847 pad dpdown 0.2
+849 key Return 0.15
+852 stick left 0 1 6
+856 key Return 0.15
+857 pad dpdown 0.2
+859 key Return 0.15
+862 key Return 0.15
+863 pad dpdown 0.2
+865 key Return 0.15
+868 stick left 1 0 6
+872 key Return 0.15
+873 pad dpdown 0.2
+875 key Return 0.15
+878 key Return 0.15
+879 pad dpdown 0.2
+881 key Return 0.15
+884 stick left 0 -1 6
+888 key Return 0.15
+889 pad dpdown 0.2
+891 key Return 0.15
+894 key Return 0.15
+895 pad dpdown 0.2
+897 key Return 0.15
