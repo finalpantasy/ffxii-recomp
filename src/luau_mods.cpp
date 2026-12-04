@@ -62,8 +62,19 @@ class Mod {
   int fixed = 0;  // L's stack height
   std::vector<size_t> slots;
   bool warned = false;
+  // Eval: E is the sandboxed thread whose globals every eval chunk shares
+  // (0 until the first Eval); capture collects print/ffxii.log lines while
+  // an Eval runs.
+  lua_State* E = nullptr;
+  std::string* capture = nullptr;
 
-  void Log(const std::string& s) const { api->log(api, s.c_str()); }
+  void Log(const std::string& s) const {
+    if (capture) {
+      capture->append(s);
+      capture->push_back('\n');
+    }
+    api->log(api, s.c_str());
+  }
 };
 
 namespace {
@@ -396,6 +407,55 @@ std::shared_ptr<Mod> LoadSource(const ffxii_api* api, const std::string& name, c
   auto m = NewMod(api, opt);
   if (!RunChunk(m.get(), name, source, opt, err)) return nullptr;
   return m;
+}
+
+bool Eval(const std::shared_ptr<Mod>& mod, const std::string& name, const std::string& source, std::string& out,
+          std::string& err) {
+  Mod* m = mod.get();
+  std::lock_guard<std::recursive_mutex> lock(m->mu);
+  if (!m->E) {
+    m->E = lua_newthread(m->L);
+    lua_ref(m->L, -1);  // kept for the mod's life
+    lua_pop(m->L, 1);
+    luaL_sandboxthread(m->E);  // E's own globals, reading through to the library
+  }
+  lua_CompileOptions co{};
+  co.optimizationLevel = 1;
+  co.debugLevel = 1;
+  size_t size = 0;
+  char* bc = luau_compile(source.data(), source.size(), &co, &size);
+  lua_State* T = lua_newthread(m->E);  // shares E's globals
+  const int tref = lua_ref(m->E, -1);
+  lua_pop(m->E, 1);
+  struct Unref {
+    lua_State* L;
+    int ref;
+    ~Unref() { lua_unref(L, ref); }
+  } unref{m->E, tref};
+  const std::string chunk = "=" + name;
+  int rc = luau_load(T, chunk.c_str(), bc, size, 0);
+  std::free(bc);
+  if (rc != 0) {
+    err = lua_tostring(T, -1) ? lua_tostring(T, -1) : "load failed";
+    return false;
+  }
+  m->capture = &out;
+  rc = lua_pcall(T, 0, LUA_MULTRET, 0);
+  m->capture = nullptr;
+  if (rc != LUA_OK) {
+    err = lua_tostring(T, -1) ? lua_tostring(T, -1) : "error";
+    return false;
+  }
+  const int n = lua_gettop(T);
+  for (int k = 1; k <= n; k++) {
+    size_t len = 0;
+    const char* s = luaL_tolstring(T, k, &len);
+    if (k > 1) out += '\t';
+    out.append(s, len);
+    lua_pop(T, 1);
+  }
+  if (n) out += '\n';
+  return true;
 }
 
 std::shared_ptr<Mod> Load(const ffxii_api* api, const std::vector<std::string>& files, const Options& opt,

@@ -106,6 +106,9 @@ void f_00184950_lifted(::recomp::Ctx& c);
 void f_001EDEC0_lifted(::recomp::Ctx& c);
 void f_0032AE70_lifted(::recomp::Ctx& c);
 
+// dev_server.cpp (FFXII_DEVPORT) sets this; f_006234A0 calls it each frame on the game thread.
+void (*g_dev_frame)() = nullptr;
+
 namespace {
 // Set at startup (0x1EDDC0) from the Frame Rate Limit choice saved by the
 // options menu (fps_menu.h), unless --fps (FFXII_FPS) or FFXII_SIM_MULT=k
@@ -1406,6 +1409,7 @@ void MaybeSnap() {
 }
 
 void f_006234A0(::recomp::Ctx& c) {
+  if (g_dev_frame) g_dev_frame();
   MaybeSnap();
   ++g_frames;
   recomp::ffxii::MaybeStartWatch(g_frames);

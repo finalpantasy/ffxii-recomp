@@ -1,0 +1,389 @@
+// Live dev port (FFXII_DEVPORT=<port>): lets a tool drive a running game
+// instead of replaying long input scripts. tools/ffxii-dev is the client
+// (command line and MCP server). Off unless the variable is set.
+//
+// TCP on 127.0.0.1 only, one client at a time. A request is one line,
+// `<command> <args...>`; `lua <n>` is followed by n bytes of Luau source.
+// Each reply is `ok <n>\n` or `err <n>\n` and n bytes of text.
+//
+//   ping                      version, frame count, paused or not
+//   lua <n>                   runs Luau on the game thread, in a mod state
+//                             ("dev") whose globals persist between calls;
+//                             the ffxii API of script mods (luau_mods.h),
+//                             including ffxii.hook; replies with what the
+//                             chunk printed and the values it returned
+//   read <va> <len>           guest bytes as hex (va hex, len decimal)
+//   write <va> <hex>          writes guest bytes (game thread)
+//   pad <buttons> <lx> <ly> <rx> <ry> <lt> <rt>
+//                             virtual pad state (buttons hex, XINPUT bits;
+//                             sticks -32768..32767; triggers 0..255)
+//   press <buttons> <secs>    holds pad buttons for secs, then releases them
+//   key <name> <secs>         presses an SDL-named key ("Return", "Escape")
+//   shot <path>               writes the next presented frame as PPM
+//   pause | resume | step <n> holds the game thread at the frame limiter;
+//                             step runs n frames, then holds again
+//
+// Game-thread work runs at the frame limiter (frame_rate.cpp, f_006234A0),
+// which runs every frame in every game mode. While paused the thread waits
+// there and still serves requests; a shot while paused steps two frames.
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+
+#if defined(_WIN32)
+#include <winsock2.h>
+#include <ws2tcpip.h>
+using Sock = SOCKET;
+#define CLOSESOCK closesocket
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+using Sock = int;
+#define CLOSESOCK close
+#define INVALID_SOCKET (-1)
+#endif
+
+#include "ffxii_mod.h"
+#include "luau_mods.h"
+#include "runtime/env.h"
+
+// Platform input and frame capture (SwARc win32/input_state.h).
+namespace recomp {
+struct TestPadState {
+  uint16_t buttons = 0;
+  uint8_t left_trigger = 0, right_trigger = 0;
+  int16_t lx = 0, ly = 0, rx = 0, ry = 0;
+};
+void SetTestPad(const TestPadState& state);
+bool GetTestPad(TestPadState* out);
+bool PushTestKey(const char* name, double secs);
+void RequestFrameDump(const char* path);
+uint64_t FrameDumpsDone();
+}  // namespace recomp
+
+namespace recomp::gen {
+extern void (*g_dev_frame)();
+}
+
+namespace ffxii {
+bool GuestRangeOk(uint64_t va, uint64_t len, bool write);
+}
+
+namespace ffxii::dev {
+namespace {
+
+const ffxii_api* g_api = nullptr;
+std::shared_ptr<luau::Mod> g_mod;
+
+struct Job {
+  std::function<void()> fn;
+  bool done = false;
+};
+std::mutex g_mu;
+std::condition_variable g_cv;
+std::deque<std::shared_ptr<Job>> g_jobs;
+std::atomic<bool> g_paused{false};
+std::atomic<int64_t> g_step{0};
+std::atomic<uint64_t> g_frames{0};
+std::mutex g_pad_mu;  // press releases
+
+void Drain() {
+  std::deque<std::shared_ptr<Job>> jobs;
+  {
+    std::lock_guard<std::mutex> l(g_mu);
+    jobs.swap(g_jobs);
+  }
+  if (jobs.empty()) return;
+  for (auto& j : jobs) j->fn();
+  {
+    std::lock_guard<std::mutex> l(g_mu);
+    for (auto& j : jobs) j->done = true;
+  }
+  g_cv.notify_all();
+}
+
+// Called by the frame limiter on the game thread.
+void Frame() {
+  g_frames.fetch_add(1, std::memory_order_relaxed);
+  Drain();
+  if (g_step.load() > 0) {
+    g_step.fetch_sub(1);
+    return;
+  }
+  while (g_paused.load() && g_step.load() == 0) {
+    Drain();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  if (g_step.load() > 0) g_step.fetch_sub(1);
+}
+
+// Runs fn on the game thread; false if no frame took it within the timeout
+// (it is then dropped, so fn may hold references to the caller's locals).
+bool OnGame(std::function<void()> fn, int timeout_ms = 15000) {
+  auto j = std::make_shared<Job>();
+  j->fn = std::move(fn);
+  std::unique_lock<std::mutex> l(g_mu);
+  g_jobs.push_back(j);
+  if (g_cv.wait_for(l, std::chrono::milliseconds(timeout_ms), [&] { return j->done; })) return true;
+  for (auto it = g_jobs.begin(); it != g_jobs.end(); ++it)
+    if (*it == j) {
+      g_jobs.erase(it);
+      return false;
+    }
+  g_cv.wait(l, [&] { return j->done; });  // already running: let it finish
+  return true;
+}
+
+bool SendAll(Sock s, const char* p, size_t n) {
+  while (n) {
+    const int k = send(s, p, int(n > (1 << 20) ? (1 << 20) : n), 0);
+    if (k <= 0) return false;
+    p += k;
+    n -= size_t(k);
+  }
+  return true;
+}
+bool Reply(Sock s, bool ok, const std::string& body) {
+  const std::string head = (ok ? "ok " : "err ") + std::to_string(body.size()) + "\n";
+  return SendAll(s, head.data(), head.size()) && SendAll(s, body.data(), body.size());
+}
+
+// Buffered reads from one client.
+struct Reader {
+  Sock s;
+  std::string buf;
+  bool Fill() {
+    char tmp[4096];
+    const int k = recv(s, tmp, sizeof tmp, 0);
+    if (k <= 0) return false;
+    buf.append(tmp, size_t(k));
+    return true;
+  }
+  bool Line(std::string& out) {
+    for (;;) {
+      const size_t nl = buf.find('\n');
+      if (nl != std::string::npos) {
+        out = buf.substr(0, nl);
+        if (!out.empty() && out.back() == '\r') out.pop_back();
+        buf.erase(0, nl + 1);
+        return true;
+      }
+      if (buf.size() > 65536 || !Fill()) return false;
+    }
+  }
+  bool Bytes(size_t n, std::string& out) {
+    while (buf.size() < n)
+      if (!Fill()) return false;
+    out = buf.substr(0, n);
+    buf.erase(0, n);
+    return true;
+  }
+};
+
+std::string Hex(const uint8_t* p, size_t n) {
+  static const char* d = "0123456789abcdef";
+  std::string s(n * 2, '0');
+  for (size_t i = 0; i < n; i++) {
+    s[2 * i] = d[p[i] >> 4];
+    s[2 * i + 1] = d[p[i] & 15];
+  }
+  return s;
+}
+bool Unhex(const std::string& h, std::string& out) {
+  if (h.size() % 2) return false;
+  out.resize(h.size() / 2);
+  for (size_t i = 0; i < out.size(); i++) {
+    char b[3] = {h[2 * i], h[2 * i + 1], 0};
+    char* end = nullptr;
+    out[i] = char(std::strtoul(b, &end, 16));
+    if (end != b + 2) return false;
+  }
+  return true;
+}
+
+// One request; false when the connection should close.
+bool Handle(Reader& r, const std::string& line) {
+  char cmd[16] = {};
+  std::sscanf(line.c_str(), "%15s", cmd);
+  const char* args = line.c_str() + std::strlen(cmd);
+  while (*args == ' ') args++;
+  const std::string c = cmd;
+  Sock s = r.s;
+
+  if (c == "ping") {
+    char b[160];
+    std::snprintf(b, sizeof b, "ffxii-dev 1 frames %llu paused %d\n",
+                  (unsigned long long)g_frames.load(), g_paused.load() ? 1 : 0);
+    return Reply(s, true, b);
+  }
+  if (c == "lua") {
+    const size_t n = std::strtoull(args, nullptr, 10);
+    std::string src;
+    if (n > (8u << 20) || !r.Bytes(n, src)) return false;
+    std::string out, err;
+    bool ok = false;
+    const bool ran = OnGame([&, src] { ok = luau::Eval(g_mod, "dev", src, out, err); });
+    if (!ran) return Reply(s, false, "game thread reached no frame in 15 s\n");
+    return Reply(s, ok, ok ? out : out + err + "\n");
+  }
+  if (c == "read") {
+    unsigned long long va = 0, len = 0;
+    if (std::sscanf(args, "%llx %llu", &va, &len) != 2 || len > (16u << 20))
+      return Reply(s, false, "usage: read <va hex> <len>\n");
+    if (!GuestRangeOk(va, len, false)) return Reply(s, false, "range not committed\n");
+    std::string hex;
+    const bool ran = OnGame([&] {
+      hex = Hex(static_cast<const uint8_t*>(g_api->guest_ptr(va)), size_t(len)) + "\n";
+    });
+    return ran ? Reply(s, true, hex) : Reply(s, false, "game thread reached no frame in 15 s\n");
+  }
+  if (c == "write") {
+    unsigned long long va = 0;
+
+    const char* sp = std::strchr(args, ' ');
+    std::string bytes;
+    if (std::sscanf(args, "%llx", &va) != 1 || !sp || !Unhex(sp + 1, bytes))
+      return Reply(s, false, "usage: write <va hex> <hex bytes>\n");
+    if (!GuestRangeOk(va, bytes.size(), true)) return Reply(s, false, "range not writable\n");
+    const bool ran = OnGame([&] { std::memcpy(g_api->guest_ptr(va), bytes.data(), bytes.size()); });
+    return ran ? Reply(s, true, "") : Reply(s, false, "game thread reached no frame in 15 s\n");
+  }
+  if (c == "pad") {
+    unsigned b = 0;
+    int lx = 0, ly = 0, rx = 0, ry = 0, lt = 0, rt = 0;
+    if (std::sscanf(args, "%x %d %d %d %d %d %d", &b, &lx, &ly, &rx, &ry, &lt, &rt) < 1)
+      return Reply(s, false, "usage: pad <buttons hex> [lx ly rx ry lt rt]\n");
+    recomp::TestPadState p;
+    p.buttons = uint16_t(b);
+    p.lx = int16_t(lx);
+    p.ly = int16_t(ly);
+    p.rx = int16_t(rx);
+    p.ry = int16_t(ry);
+    p.left_trigger = uint8_t(lt);
+    p.right_trigger = uint8_t(rt);
+    std::lock_guard<std::mutex> l(g_pad_mu);
+    recomp::SetTestPad(p);
+    return Reply(s, true, "");
+  }
+  if (c == "press") {
+    unsigned b = 0;
+    double secs = 0.15;
+    if (std::sscanf(args, "%x %lf", &b, &secs) < 1) return Reply(s, false, "usage: press <buttons hex> [secs]\n");
+    {
+      std::lock_guard<std::mutex> l(g_pad_mu);
+      recomp::TestPadState p;
+      recomp::GetTestPad(&p);
+      p.buttons |= uint16_t(b);
+      recomp::SetTestPad(p);
+    }
+    std::thread([b, secs] {
+      std::this_thread::sleep_for(std::chrono::duration<double>(secs));
+      std::lock_guard<std::mutex> l(g_pad_mu);
+      recomp::TestPadState p;
+      recomp::GetTestPad(&p);
+      p.buttons &= uint16_t(~b);
+      recomp::SetTestPad(p);
+    }).detach();
+    return Reply(s, true, "");
+  }
+  if (c == "key") {
+    char name[64] = {};
+    double secs = 0.15;
+    if (std::sscanf(args, "%63s %lf", name, &secs) < 1) return Reply(s, false, "usage: key <name> [secs]\n");
+    return recomp::PushTestKey(name, secs) ? Reply(s, true, "") : Reply(s, false, "unknown key name\n");
+  }
+  if (c == "shot") {
+    if (!*args) return Reply(s, false, "usage: shot <path>\n");
+    const uint64_t before = recomp::FrameDumpsDone();
+    recomp::RequestFrameDump(args);
+    if (g_paused.load()) g_step.fetch_add(2);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (recomp::FrameDumpsDone() == before && std::chrono::steady_clock::now() < end)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    if (recomp::FrameDumpsDone() == before) return Reply(s, false, "no frame presented in 20 s\n");
+    return Reply(s, true, std::string(args) + "\n");
+  }
+  if (c == "pause") {
+    g_paused.store(true);
+    g_step.store(0);
+    return Reply(s, true, "");
+  }
+  if (c == "resume") {
+    g_paused.store(false);
+    return Reply(s, true, "");
+  }
+  if (c == "step") {
+    const long long n = *args ? std::atoll(args) : 1;
+    if (n <= 0) return Reply(s, false, "usage: step <frames>\n");
+    const uint64_t target = g_frames.load() + uint64_t(n);
+    g_step.fetch_add(n);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (g_frames.load() < target && std::chrono::steady_clock::now() < end)
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    return Reply(s, true, "frames " + std::to_string(g_frames.load()) + "\n");
+  }
+  if (c == "quit") return false;
+  return Reply(s, false, "unknown command: " + c + "\n");
+}
+
+void Serve(int port) {
+#if defined(_WIN32)
+  WSADATA w;
+  WSAStartup(MAKEWORD(2, 2), &w);
+#endif
+  Sock ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  sockaddr_in a{};
+  a.sin_family = AF_INET;
+  a.sin_port = htons(uint16_t(port));
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  if (ls == INVALID_SOCKET || bind(ls, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0 || listen(ls, 4) != 0) {
+    std::fprintf(stderr, "[dev] cannot listen on 127.0.0.1:%d\n", port);
+    return;
+  }
+  std::fprintf(stderr, "[dev] listening on 127.0.0.1:%d\n", port);
+  for (;;) {
+    Sock cs = accept(ls, nullptr, nullptr);
+    if (cs == INVALID_SOCKET) continue;
+    Reader r{cs, {}};
+    std::string line;
+    while (r.Line(line))
+      if (!line.empty() && !Handle(r, line)) break;
+    CLOSESOCK(cs);
+  }
+}
+
+}  // namespace
+
+void Start(const ffxii_api* api) {
+  const char* e = recomp::Env("DEVPORT");
+  if (!e || !*e) return;
+  const int port = std::atoi(e);
+  if (port <= 0 || port > 65535) return;
+  g_api = api;
+  std::string err;
+  luau::Options opt;
+  g_mod = luau::LoadSource(api, "dev", "", opt, err);
+  if (!g_mod) {
+    std::fprintf(stderr, "[dev] Luau state failed: %s\n", err.c_str());
+    return;
+  }
+  // Plug the virtual pad in before the game enumerates devices.
+  recomp::SetTestPad(recomp::TestPadState{});
+  recomp::gen::g_dev_frame = Frame;
+  std::thread(Serve, port).detach();
+}
+
+}  // namespace ffxii::dev

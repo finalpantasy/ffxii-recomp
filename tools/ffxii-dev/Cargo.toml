@@ -1,0 +1,17 @@
+[package]
+name = "ffxii-dev"
+version = "0.1.0"
+edition = "2021"
+description = "Live dev tools for the FFXII recomp: drive a running game through its dev port (command line and MCP server)"
+license = "MIT"
+
+[dependencies]
+serde_json = "1"
+png = "0.17"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading"] }
+
+[profile.release]
+opt-level = 3
+debug = false

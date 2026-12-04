@@ -186,3 +186,35 @@ Next for game over: turn the party's gambits off through the battle menu (Gambit
 now reachable by script) or take the Phoenix Downs out of the inventory, then rerun
 `cov-gameover2`. The crystal save prompt likely needs the same Return-then-pad order
 as the leader prompt.
+
+### Game over and the dev port (2026-12-04, coverage lane)
+
+KO flag (go10, a Luau diff of the party structs across a fall): +0x40 is the status
+word, 1 when KO'd (alive was 0x20000000 or 0x60000000; Basch shows 0x40000000 in the
+field). +0x98 goes from 0xFF to 0 on KO, and 0x22C8478 looks like an alive count. The
+party's slots are 0-5 (Vaan 0x21B2938, Ashe, Penelo, Balthier, Basch, Fran) and 13 for
+the guest (Larsa 0x21B4060). `examples/luau-coverage-hp1` now also KOs the three
+reserves (HP 0, status 1) at frame 61.
+
+| scenario | run | reached? (frame and log evidence) | result |
+|---|---|---|---|
+| Active party wiped, reserves alive | go10 | yes: "Assign members to the party" panel, not GAME OVER | clean |
+| Wipe with reserves KO'd | go11, go12 (script) | no: go11 had the reserve guards swapped (fixed); go12 ended before the last member fell | open there |
+| GAME OVER and return to title | dev1 (dev port) | yes: reserves KO'd by write, a Luau hook held the active three at 1 HP, panther hits ended the fight; GAME OVER screen, Return goes to the title (flags 0x339F43) | clean |
+| Revive from a KO state | dev1 | yes: status 0 and HP restored by write, the party fought on | clean |
+
+None of go10-go12 or dev1 printed FATAL or hit `recomp::Unimplemented`. go11 and go12
+set `FFXII_AUDIT_IMPORTS=1` and printed no `audit:` lines.
+
+Do not KO active members by writing +0x40 directly: the HUD shows KO but the battle
+actors do not, and the game stalls (flags 0xAB6) until they are revived. Reserves can
+be KO'd by write.
+
+The dev port (`FFXII_DEVPORT`, `src/dev_server.cpp`) and the `tools/ffxii-dev` CLI and
+MCP server replace long input scripts for these scenarios: in dev1, live keys loaded
+save 029 in about 20 s (the scripted load takes 72 s), and the wipe above took a few
+commands. See `tools/ffxii-dev/README.md`.
+
+Still open: crystal save confirm (walking north from save 029 reaches the panthers, not
+the crystal; steer by the player position next), shop buy/sell, battle menu commands
+through the dev port.

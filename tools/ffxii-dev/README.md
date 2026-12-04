@@ -1,0 +1,121 @@
+# ffxii-dev
+
+Drive a running FFXII recomp from the command line or an MCP client: read and
+write guest memory, run Luau on the game thread, press pad buttons and keys,
+pause or step frames, and grab screenshots. Use it to set up a test scenario
+(a wipe, a low-HP fight, a menu state) in seconds instead of replaying a long
+input script.
+
+## How it works
+
+`ffxii_recomp` opens a TCP dev port on 127.0.0.1 when `FFXII_DEVPORT` is set
+(`src/dev_server.cpp`). Requests that touch game state run on the game thread
+from the frame limiter (`f_006234A0`), so they never race the game. Without
+`FFXII_DEVPORT` the port is not opened and nothing changes.
+
+Wire protocol, one client at a time: a request is one line (`lua <n>` is
+followed by n bytes of source); the reply is `ok <n>\n` or `err <n>\n` and an
+n-byte body.
+
+| request | does |
+|---|---|
+| `ping` | frame count, paused or not |
+| `lua <n>` | run Luau on the game thread with the mod API; globals persist |
+| `read <va> <len>` / `write <va> <hex>` | guest memory (range-checked) |
+| `pad <bits> lx ly rx ry lt rt` | hold the virtual pad state |
+| `press <bits> <secs>` | press and release pad buttons |
+| `key <name> <secs>` | SDL key down/up on the game window |
+| `shot <path>` | write the next presented frame as PPM |
+| `pause` / `resume` / `step <n>` | hold the game thread at the frame limiter |
+| `quit` | close the connection |
+
+## Build
+
+```
+cargo build --release
+```
+
+The recomp side builds with the normal CMake build (`src/dev_server.cpp`).
+The `key` and `shot` requests need the SwARc patch
+`patches/swarc/0048-Win32-dev-keys-and-on-demand-frame-dumps.patch`.
+
+## Commands
+
+```
+ffxii-dev launch --data <saves dir copy> --run-dir <dir> --secs 600
+ffxii-dev key Return            # open the title menu
+ffxii-dev party                 # HP and status of slots 0-5 and the guest
+ffxii-dev hp all 1              # every member to 1 HP
+ffxii-dev ko 2                  # KO Penelo
+ffxii-dev lua "return dev.flags()"
+ffxii-dev press dpdown+a 0.2
+ffxii-dev stick 0 1 6           # walk north for 6 s
+ffxii-dev shot out.png
+ffxii-dev stop
+```
+
+`ffxii-dev` with no arguments prints the full list. Port: `--port`,
+`FFXII_DEVPORT`, or 7750.
+
+`launch` reads its defaults from the environment:
+
+| variable | meaning |
+|---|---|
+| `FFXII_DEV_EXE` | recomp exe built with the dev server |
+| `FFXII_GAME_DIR` | game install folder |
+| `FFXII_DEV_GHOST` | path to `ghost_launch.py` (default `~/.claude/skills/ghost-godot/ghost_launch.py`) |
+| `FFXII_DEV_PATH` | folder prepended to PATH for the exe's DLLs |
+| `FFXII_INPUT_DIR` | where `--input` script names resolve |
+
+Safety rules `launch` enforces:
+
+- The game always starts on the hidden desktop through ghost_launch. If
+  ghost_launch is missing, `launch` refuses instead of opening a visible
+  window. `FFXII_BACKGROUND=1` is always set, so the mouse is never captured.
+- The process runs at BelowNormal priority. A detached watchdog kills it after
+  `--secs`, capped at 600 in MCP mode.
+- `stop` and the watchdog kill only the recorded PID, never by image name.
+- `launch` refuses when something already answers on the port.
+
+## MCP server
+
+`ffxii-dev mcp` serves MCP over stdio. Tools: `game_launch`, `game_stop`,
+`game_ping`, `game_lua`, `game_memory`, `game_party`, `game_input`,
+`game_shot` (returns the PNG as image content), `game_time`.
+
+Register it with Claude Code (local scope, run from the repo):
+
+```
+claude mcp add ffxii-dev --scope local \
+  -e FFXII_DEV_EXE=<path to ffxii_recomp.exe> \
+  -e FFXII_GAME_DIR=<game install folder> \
+  -- <path to ffxii-dev.exe> mcp
+```
+
+## Luau helpers
+
+Helper commands and `game_lua` load `src/prelude.luau` first, which defines a
+`dev` table:
+
+- `dev.party()`, `dev.flags()`, `dev.ticks()`, `dev.addr(slot)`
+- `dev.hp(sel, v)`, `dev.ko(sel)`, `dev.revive(sel, v)`; `sel` is a slot
+  number or `"all"`
+- `dev.watch(va)` and `dev.counts()` count calls of a lifted function
+
+`ffxii.hook` works from `lua` too, so a hook can hold state across frames (for
+example, keep every member at 1 HP so the next real hit ends the fight).
+
+## Game facts the helpers rely on
+
+- Party structs start at 0x21B2938, stride 0x1C8. Slots 0-5 are Vaan, Ashe,
+  Penelo, Balthier, Basch and Fran; slot 13 is the guest.
+- +0x00 max HP, +0x24 current HP, +0x40 status (1 = KO).
+- 0 HP alone does not KO; the member stays up at 0 HP.
+- Writing KO straight onto active members updates the HUD but not the battle
+  actors, and the game stalls. `dev.revive` recovers it. To get a real wipe,
+  KO the reserves directly, hold the active members at 1 HP with a hook, and
+  let an enemy land the hits.
+- If any reserve is alive when the active party falls, the game opens
+  "Assign members to the party" instead of GAME OVER.
+- `dev.flags()` is 0x339F43 at the title menu, 0x139203 while loading and
+  0x41 in the field.

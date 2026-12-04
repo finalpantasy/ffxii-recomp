@@ -188,6 +188,9 @@ void CloseLib(void* lib) {
 }  // namespace
 
 namespace ffxii {
+namespace dev {
+void Start(const ffxii_api* api);
+}
 
 namespace {
 
@@ -285,6 +288,16 @@ void LoadNativeModules() {
 #endif
     }
   }
+  // The live dev port (dev_server.cpp), when FFXII_DEVPORT is set.
+  mods::ModInfo dev_info;
+  dev_info.id = "dev";
+  dev::Start(ApiFor(dev_info));
 }
+
+}  // namespace ffxii
+
+namespace ffxii {
+
+bool GuestRangeOk(uint64_t va, uint64_t len, bool write) { return GuestRange(va, len, write); }
 
 }  // namespace ffxii

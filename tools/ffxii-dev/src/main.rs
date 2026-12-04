@@ -1,0 +1,416 @@
+//! ffxii-dev: drive a running FFXII recomp through its dev port
+//! (FFXII_DEVPORT, src/dev_server.cpp) instead of replaying input scripts.
+//! The same commands are MCP tools under `ffxii-dev mcp` (mcp.rs).
+
+mod mcp;
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+pub const PRELUDE: &str = include_str!("prelude.luau");
+pub const DEFAULT_PORT: u16 = 7750;
+
+const USAGE: &str = "\
+ffxii-dev [--port N] <command> ...   (port: --port, FFXII_DEVPORT, or 7750)
+
+Live game (needs a recomp started with FFXII_DEVPORT):
+  ping                         frames so far, paused or not
+  lua <code> | lua -f <file>   run Luau on the game thread (globals persist;
+                               the dev.* helpers load with the helper commands)
+  read <va> <len>              guest bytes as hex        write <va> <hex>
+  party                        party HP and status       state  (ticks, flags, party)
+  hp <slot|all> <value>        set current HP            ko <slot|all>   KO (status 1, HP 0)
+  revive <slot|all> [hp]       clear KO
+  watch <va>                   count calls of a lifted function; counts  lists them
+  press <buttons> [secs]       pad buttons: a b x y lb rb back start ls rs dpup dpdown
+                               dpleft dpright, joined with + (or hex bits)
+  stick <x> <y> [secs]         left stick, -1..1, up positive
+  key <name> [secs]            SDL key name (Return, Escape, Up, ...)
+  shot <out.png> [scale]       next presented frame as PNG (scale 2 = half size)
+  pause | resume | step [n]    hold the game thread at the frame limiter
+
+Process:
+  launch --data <dir> [--run-dir <dir>] [--secs 600] [--input <script>] [--exe <exe>]
+         [--game <dir>] [--env K=V]...
+                               start the recomp on the hidden desktop (ghost_launch),
+                               BelowNormal, FFXII_BACKGROUND=1, killed after --secs
+  stop                         kill the recomp this port's launch started (by PID)
+  mcp                          MCP server on stdio (tools game_*)
+
+Launch defaults come from FFXII_DEV_EXE, FFXII_GAME_DIR, FFXII_DEV_GHOST
+(default ~/.claude/skills/ghost-godot/ghost_launch.py), FFXII_DEV_PATH (prepended
+to PATH for the exe's DLLs) and FFXII_INPUT_DIR (where --input names resolve).
+";
+
+pub fn die(msg: impl AsRef<str>) -> ! {
+    eprintln!("ffxii-dev: {}", msg.as_ref());
+    std::process::exit(1);
+}
+
+/// One connection to the dev port.
+pub struct Client {
+    r: BufReader<TcpStream>,
+    w: TcpStream,
+}
+
+impl Client {
+    pub fn connect(port: u16) -> Result<Client, String> {
+        let s = TcpStream::connect(("127.0.0.1", port))
+            .map_err(|e| format!("no dev port on 127.0.0.1:{port} ({e}); start the game with FFXII_DEVPORT={port} (ffxii-dev launch)"))?;
+        s.set_read_timeout(Some(Duration::from_secs(90))).ok();
+        Ok(Client { r: BufReader::new(s.try_clone().map_err(|e| e.to_string())?), w: s })
+    }
+
+    /// Sends one request; Ok(body) on "ok", Err(body) on "err".
+    pub fn req(&mut self, line: &str, body: Option<&[u8]>) -> Result<String, String> {
+        let mut out = line.as_bytes().to_vec();
+        out.push(b'\n');
+        if let Some(b) = body {
+            out.extend_from_slice(b);
+        }
+        self.w.write_all(&out).map_err(|e| e.to_string())?;
+        let mut head = String::new();
+        self.r.read_line(&mut head).map_err(|e| e.to_string())?;
+        let head = head.trim_end();
+        let (status, n) = head.split_once(' ').ok_or_else(|| format!("bad reply: {head:?}"))?;
+        let n: usize = n.parse().map_err(|_| format!("bad reply: {head:?}"))?;
+        let mut buf = vec![0u8; n];
+        self.r.read_exact(&mut buf).map_err(|e| e.to_string())?;
+        let text = String::from_utf8_lossy(&buf).into_owned();
+        if status == "ok" { Ok(text) } else { Err(text) }
+    }
+
+    pub fn lua(&mut self, code: &str) -> Result<String, String> {
+        self.req(&format!("lua {}", code.len()), Some(code.as_bytes()))
+    }
+
+    /// Runs `code` after the dev.* prelude.
+    pub fn helper(&mut self, code: &str) -> Result<String, String> {
+        self.lua(PRELUDE)?;
+        self.lua(code)
+    }
+}
+
+pub fn buttons(spec: &str) -> Result<u16, String> {
+    if let Some(h) = spec.strip_prefix("0x") {
+        return u16::from_str_radix(h, 16).map_err(|e| e.to_string());
+    }
+    let mut b = 0u16;
+    for name in spec.split('+') {
+        b |= match name.to_ascii_lowercase().as_str() {
+            "dpup" => 0x1, "dpdown" => 0x2, "dpleft" => 0x4, "dpright" => 0x8,
+            "start" => 0x10, "back" => 0x20, "ls" => 0x40, "rs" => 0x80,
+            "lb" => 0x100, "rb" => 0x200, "a" => 0x1000, "b" => 0x2000, "x" => 0x4000, "y" => 0x8000,
+            other => return Err(format!("unknown button {other}")),
+        };
+    }
+    Ok(b)
+}
+
+pub fn stick(c: &mut Client, x: f64, y: f64, secs: f64) -> Result<String, String> {
+    let v = |f: f64| (f.clamp(-1.0, 1.0) * 32767.0).round() as i32;
+    c.req(&format!("pad 0 {} {}", v(x), v(y)), None)?;
+    std::thread::sleep(Duration::from_secs_f64(secs.max(0.0)));
+    c.req("pad 0 0 0", None)
+}
+
+/// Asks for the next frame as PPM, converts it to PNG at `out` (box-scaled
+/// down by `scale`), and returns the PNG's bytes.
+pub fn shot(c: &mut Client, out: &Path, scale: u32) -> Result<Vec<u8>, String> {
+    let ppm = out.with_extension("ppm");
+    let abs = std::path::absolute(&ppm).map_err(|e| e.to_string())?;
+    c.req(&format!("shot {}", abs.display()), None)?;
+    let data = std::fs::read(&abs).map_err(|e| format!("{}: {e}", abs.display()))?;
+    let png = ppm_to_png(&data, scale.max(1))?;
+    std::fs::write(out, &png).map_err(|e| e.to_string())?;
+    std::fs::remove_file(&abs).ok();
+    Ok(png)
+}
+
+fn ppm_to_png(data: &[u8], scale: u32) -> Result<Vec<u8>, String> {
+    // "P6\n<w> <h>\n255\n" then RGB bytes.
+    let mut fields = Vec::new();
+    let mut i = 0;
+    while fields.len() < 4 {
+        while i < data.len() && data[i].is_ascii_whitespace() { i += 1; }
+        let s = i;
+        while i < data.len() && !data[i].is_ascii_whitespace() { i += 1; }
+        if s == i { return Err("short PPM".into()); }
+        fields.push(String::from_utf8_lossy(&data[s..i]).into_owned());
+    }
+    i += 1;
+    let (w, h): (u32, u32) = (fields[1].parse().map_err(|_| "bad PPM")?, fields[2].parse().map_err(|_| "bad PPM")?);
+    let px = &data[i..];
+    if fields[0] != "P6" || px.len() < (w * h * 3) as usize { return Err("bad PPM".into()); }
+    let (ow, oh) = (w / scale, h / scale);
+    let mut rgb = vec![0u8; (ow * oh * 3) as usize];
+    for y in 0..oh {
+        for x in 0..ow {
+            let mut sum = [0u32; 3];
+            for dy in 0..scale {
+                for dx in 0..scale {
+                    let p = (((y * scale + dy) * w + x * scale + dx) * 3) as usize;
+                    for k in 0..3 { sum[k] += px[p + k] as u32; }
+                }
+            }
+            for k in 0..3 { rgb[((y * ow + x) * 3) as usize + k] = (sum[k] / (scale * scale)) as u8; }
+        }
+    }
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, ow, oh);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut wr = enc.write_header().map_err(|e| e.to_string())?;
+        wr.write_image_data(&rgb).map_err(|e| e.to_string())?;
+    }
+    Ok(out)
+}
+
+// ---- launch / stop ----
+
+#[derive(Default)]
+pub struct LaunchOpts {
+    pub data: Option<String>,
+    pub run_dir: Option<String>,
+    pub secs: u64,
+    pub input: Option<String>,
+    pub exe: Option<String>,
+    pub game: Option<String>,
+    pub env: Vec<(String, String)>,
+}
+
+fn state_file(port: u16) -> PathBuf {
+    std::env::temp_dir().join(format!("ffxii-dev-{port}.pid"))
+}
+
+fn env_or(key: &str, given: &Option<String>) -> Option<String> {
+    given.clone().or_else(|| std::env::var(key).ok()).filter(|s| !s.is_empty())
+}
+
+/// Starts the recomp hidden (ghost_launch), returns its PID once the dev port answers.
+pub fn launch(port: u16, o: &LaunchOpts) -> Result<String, String> {
+    if Client::connect(port).is_ok() {
+        return Err(format!("something already answers on port {port}; stop it first"));
+    }
+    let exe = env_or("FFXII_DEV_EXE", &o.exe).ok_or("no exe: --exe or FFXII_DEV_EXE")?;
+    let game = env_or("FFXII_GAME_DIR", &o.game).ok_or("no game dir: --game or FFXII_GAME_DIR")?;
+    let data = o.data.clone().ok_or("--data <dir> (the save/data folder, XDG_DATA_HOME) is required")?;
+    let ghost = std::env::var("FFXII_DEV_GHOST").ok().map(PathBuf::from).unwrap_or_else(|| {
+        let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default();
+        Path::new(&home).join(".claude/skills/ghost-godot/ghost_launch.py")
+    });
+    if !ghost.is_file() {
+        return Err(format!("ghost_launch.py not found at {} (FFXII_DEV_GHOST); refusing to start a visible window", ghost.display()));
+    }
+    let run_dir = PathBuf::from(o.run_dir.clone().unwrap_or_else(|| ".".into()));
+    std::fs::create_dir_all(&run_dir).map_err(|e| e.to_string())?;
+    let pidfile = run_dir.join(format!("dev-{port}.ghostpid"));
+    std::fs::remove_file(&pidfile).ok();
+    let log = std::fs::File::create(run_dir.join(format!("dev-{port}.log"))).map_err(|e| e.to_string())?;
+
+    let mut cmd = Command::new("python");
+    cmd.arg("-I").arg(&ghost).arg(&exe).arg("--game-dir").arg(&game);
+    cmd.current_dir(&run_dir)
+        .stdin(Stdio::null())
+        .stdout(log.try_clone().map_err(|e| e.to_string())?)
+        .stderr(log);
+    cmd.env("XDG_DATA_HOME", &data)
+        .env("SDL_AUDIO_DRIVER", "dummy")
+        .env("FFXII_PROBE", "1")
+        .env("FFXII_TEST_CLOCK", "game")
+        .env("GHOST_PIDFILE", &pidfile)
+        .env("GHOST_MEM_GB", "24");
+    if let Ok(p) = std::env::var("FFXII_DEV_PATH") {
+        let old = std::env::var("PATH").unwrap_or_default();
+        cmd.env("PATH", format!("{p};{old}"));
+    }
+    if let Some(i) = &o.input {
+        let dir = std::env::var("FFXII_INPUT_DIR").unwrap_or_default();
+        let p = if Path::new(i).is_file() || dir.is_empty() { PathBuf::from(i) } else { Path::new(&dir).join(i) };
+        cmd.env("FFXII_TEST_INPUT", p);
+    }
+    for (k, v) in &o.env {
+        cmd.env(k, v);
+    }
+    // Last, so nothing above can undo them: never grab the mouse, and the port.
+    cmd.env("FFXII_BACKGROUND", "1").env("FFXII_DEVPORT", port.to_string());
+    let mut child = cmd.spawn().map_err(|e| format!("python: {e}"))?;
+
+    let t0 = Instant::now();
+    let pid: u32 = loop {
+        if let Ok(s) = std::fs::read_to_string(&pidfile) {
+            if let Ok(p) = s.trim().parse() { break p; }
+        }
+        if let Ok(Some(st)) = child.try_wait() {
+            return Err(format!("ghost_launch exited ({st}) before the game started; see dev-{port}.log"));
+        }
+        if t0.elapsed() > Duration::from_secs(30) {
+            return Err("no game PID after 30 s".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    below_normal(pid);
+    // Watchdog: a detached copy of this tool kills the game after --secs.
+    // The state file holds "<game pid> <watchdog pid>"; stop ends both.
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut wd = Command::new(me);
+    wd.args(["_watchdog", &pid.to_string(), &o.secs.to_string(), &port.to_string()])
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        wd.creation_flags(0x0000_0008 | 0x0000_0200); // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    }
+    let wd_pid = wd.spawn().map_err(|e| format!("watchdog: {e}"))?.id();
+    std::fs::write(state_file(port), format!("{pid} {wd_pid}")).map_err(|e| e.to_string())?;
+
+    // Wait for the port (the server starts before the game's entry point).
+    while t0.elapsed() < Duration::from_secs(60) {
+        if let Ok(mut c) = Client::connect(port) {
+            let p = c.req("ping", None)?;
+            return Ok(format!("pid {pid}, killed after {} s; {}", o.secs, p.trim()));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Err(format!("pid {pid} started but port {port} never answered; see dev-{port}.log"))
+}
+
+#[cfg(windows)]
+fn below_normal(pid: u32) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, SetPriorityClass, BELOW_NORMAL_PRIORITY_CLASS, PROCESS_SET_INFORMATION};
+    unsafe {
+        let h = OpenProcess(PROCESS_SET_INFORMATION, 0, pid);
+        if !h.is_null() {
+            SetPriorityClass(h, BELOW_NORMAL_PRIORITY_CLASS);
+            CloseHandle(h);
+        }
+    }
+}
+#[cfg(not(windows))]
+fn below_normal(_pid: u32) {}
+
+fn kill_pid(pid: u32) -> bool {
+    Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdout(Stdio::null()).stderr(Stdio::null())
+        .status().map(|s| s.success()).unwrap_or(false)
+}
+
+/// Kills the process this port's launch started, by its PID only.
+fn recorded(port: u16) -> Option<(u32, u32)> {
+    let s = std::fs::read_to_string(state_file(port)).ok()?;
+    let mut it = s.split_whitespace().map(|t| t.parse::<u32>().ok());
+    Some((it.next()??, it.next().flatten().unwrap_or(0)))
+}
+
+pub fn stop(port: u16) -> Result<String, String> {
+    let (pid, wd) = recorded(port).ok_or_else(|| format!("no launch recorded for port {port}"))?;
+    let ok = kill_pid(pid);
+    if wd != 0 && wd != std::process::id() {
+        kill_pid(wd);
+    }
+    std::fs::remove_file(state_file(port)).ok();
+    Ok(if ok { format!("killed pid {pid}") } else { format!("pid {pid} already gone") })
+}
+
+fn watchdog(pid: u32, secs: u64, port: u16) {
+    std::thread::sleep(Duration::from_secs(secs));
+    // Only if this launch is still the recorded one.
+    if recorded(port).map(|(p, _)| p == pid).unwrap_or(false) {
+        kill_pid(pid);
+        std::fs::remove_file(state_file(port)).ok();
+    }
+}
+
+// ---- command line ----
+
+fn main() {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut port = std::env::var("FFXII_DEVPORT").ok().and_then(|p| p.parse().ok()).unwrap_or(DEFAULT_PORT);
+    if args.len() >= 2 && args[0] == "--port" {
+        port = args[1].parse().unwrap_or_else(|_| die("bad --port"));
+        args.drain(..2);
+    }
+    if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
+        print!("{USAGE}");
+        return;
+    }
+    let cmd = args.remove(0);
+    let a = |i: usize| args.get(i).map(String::as_str);
+    let need = |i: usize, what: &str| a(i).unwrap_or_else(|| die(format!("{cmd}: missing {what}")));
+
+    let result: Result<String, String> = match cmd.as_str() {
+        "mcp" => { mcp::serve(port); return; }
+        "_watchdog" => {
+            watchdog(need(0, "pid").parse().unwrap_or(0), need(1, "secs").parse().unwrap_or(600), need(2, "port").parse().unwrap_or(port));
+            return;
+        }
+        "launch" => {
+            let mut o = LaunchOpts { secs: 600, ..Default::default() };
+            let mut i = 0;
+            while i < args.len() {
+                let v = args.get(i + 1).cloned().unwrap_or_else(|| die(format!("{} needs a value", args[i])));
+                match args[i].as_str() {
+                    "--data" => o.data = Some(v),
+                    "--run-dir" => o.run_dir = Some(v),
+                    "--secs" => o.secs = v.parse().unwrap_or_else(|_| die("bad --secs")),
+                    "--input" => o.input = Some(v),
+                    "--exe" => o.exe = Some(v),
+                    "--game" => o.game = Some(v),
+                    "--env" => {
+                        let (k, val) = v.split_once('=').unwrap_or_else(|| die("--env K=V"));
+                        o.env.push((k.into(), val.into()));
+                    }
+                    other => die(format!("launch: unknown option {other}")),
+                }
+                i += 2;
+            }
+            launch(port, &o)
+        }
+        "stop" => stop(port),
+        _ => {
+            let mut c = Client::connect(port).unwrap_or_else(|e| die(e));
+            match cmd.as_str() {
+                "ping" | "pause" | "resume" => c.req(&cmd, None),
+                "step" => c.req(&format!("step {}", a(0).unwrap_or("1")), None),
+                "lua" => {
+                    let code = match need(0, "code") {
+                        "-f" => std::fs::read_to_string(need(1, "file")).unwrap_or_else(|e| die(e.to_string())),
+                        "-" => { let mut s = String::new(); std::io::stdin().read_to_string(&mut s).ok(); s }
+                        _ => args.join(" "),
+                    };
+                    c.lua(PRELUDE).and_then(|_| c.lua(&code))
+                }
+                "read" => c.req(&format!("read {} {}", need(0, "va").trim_start_matches("0x"), need(1, "len")), None),
+                "write" => c.req(&format!("write {} {}", need(0, "va").trim_start_matches("0x"), need(1, "hex")), None),
+                "party" | "state" => c.helper("return dev.party()"),
+                "hp" => c.helper(&format!("return dev.hp({:?}, {})", need(0, "slot"), need(1, "value"))),
+                "ko" => c.helper(&format!("return dev.ko({:?})", need(0, "slot"))),
+                "revive" => c.helper(&format!("return dev.revive({:?}, {})", need(0, "slot"), a(1).unwrap_or("nil"))),
+                "watch" => c.helper(&format!("return dev.watch(0x{})", need(0, "va").trim_start_matches("0x"))),
+                "counts" => c.helper("return dev.counts()"),
+                "press" => match buttons(need(0, "buttons")) {
+                    Ok(b) => c.req(&format!("press {b:x} {}", a(1).unwrap_or("0.15")), None),
+                    Err(e) => Err(e),
+                },
+                "stick" => stick(&mut c, need(0, "x").parse().unwrap_or(0.0), need(1, "y").parse().unwrap_or(0.0), a(2).and_then(|s| s.parse().ok()).unwrap_or(0.5)),
+                "key" => c.req(&format!("key {} {}", need(0, "name"), a(1).unwrap_or("0.15")), None),
+                "pad" => c.req(&format!("pad {}", args.join(" ")), None),
+                "shot" => {
+                    let out = PathBuf::from(need(0, "out.png"));
+                    let scale = a(1).and_then(|s| s.parse().ok()).unwrap_or(1);
+                    shot(&mut c, &out, scale).map(|png| format!("{} ({} bytes)\n", out.display(), png.len()))
+                }
+                other => die(format!("unknown command {other}; ffxii-dev --help")),
+            }
+        }
+    };
+    match result {
+        Ok(s) => { print!("{s}"); if !s.is_empty() && !s.ends_with('\n') { println!(); } }
+        Err(e) => die(e.trim_end()),
+    }
+}

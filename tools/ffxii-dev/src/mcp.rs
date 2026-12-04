@@ -1,0 +1,157 @@
+//! MCP server on stdio (newline-delimited JSON-RPC 2.0): the ffxii-dev
+//! commands as tools, so an agent can drive a live game run directly.
+
+use crate::{buttons, launch, shot, stick, stop, Client, LaunchOpts};
+use serde_json::{json, Value};
+use std::io::{BufRead, Write};
+
+fn tools() -> Value {
+    let port = json!({"type": "integer", "description": "dev port (default FFXII_DEVPORT or 7750)"});
+    json!([
+        {"name": "game_launch", "description": "Start the FFXII recomp on the hidden desktop (ghost_launch, BelowNormal, mouse never grabbed) with its dev port open; it is killed after `secs` (default 600). Returns once the port answers.",
+         "inputSchema": {"type": "object", "required": ["data"], "properties": {
+            "data": {"type": "string", "description": "data folder (XDG_DATA_HOME) holding the saves; use a copy per run"},
+            "run_dir": {"type": "string", "description": "working folder for logs and frame dumps"},
+            "secs": {"type": "integer"}, "input": {"type": "string", "description": "optional FFXII_TEST_INPUT script (name in FFXII_INPUT_DIR or a path), e.g. a load-the-save script"},
+            "exe": {"type": "string"}, "game": {"type": "string"},
+            "env": {"type": "object", "description": "extra environment, e.g. {\"FFXII_MODS_DIR\": \"...\"}"}, "port": port}}},
+        {"name": "game_stop", "description": "Kill the recomp that game_launch started on this port (by PID).",
+         "inputSchema": {"type": "object", "properties": {"port": port}}},
+        {"name": "game_ping", "description": "Frames so far and whether the game thread is paused.",
+         "inputSchema": {"type": "object", "properties": {"port": port}}},
+        {"name": "game_lua", "description": "Run Luau on the game thread with the ffxii mod API (ffxii.read_u32/write_u32/..., ffxii.call, ffxii.hook) and the dev.* helpers (dev.party(), dev.ko(slot|'all'), dev.hp, dev.revive, dev.flags(), dev.ticks(), dev.watch(va)). Globals persist between calls. Returns printed lines and return values.",
+         "inputSchema": {"type": "object", "required": ["code"], "properties": {"code": {"type": "string"}, "port": port}}},
+        {"name": "game_memory", "description": "Read (hex dump) or write guest memory. va is a guest virtual address in hex (image at 0x120000).",
+         "inputSchema": {"type": "object", "required": ["op", "va"], "properties": {
+            "op": {"enum": ["read", "write"]}, "va": {"type": "string"}, "len": {"type": "integer"}, "hex": {"type": "string"}, "port": port}}},
+        {"name": "game_party", "description": "Party members (slots 0-5 Vaan, Ashe, Penelo, Balthier, Basch, Fran; 13 the guest): show HP and status, set HP, KO (status 1 and 0 HP) or revive.",
+         "inputSchema": {"type": "object", "properties": {
+            "op": {"enum": ["show", "hp", "ko", "revive"]}, "slot": {"type": "string", "description": "slot number or 'all'"},
+            "value": {"type": "integer"}, "port": port}}},
+        {"name": "game_input", "description": "Input: press pad buttons (a b x y lb rb back start ls rs dpup dpdown dpleft dpright, joined with +), move the left stick (x, y in -1..1, up positive) for secs, or press a keyboard key by SDL name (Return, Escape, Up). Prompts in this game open with key Return, move with the pad d-pad.",
+         "inputSchema": {"type": "object", "required": ["kind"], "properties": {
+            "kind": {"enum": ["press", "stick", "key"]}, "buttons": {"type": "string"}, "key": {"type": "string"},
+            "x": {"type": "number"}, "y": {"type": "number"}, "secs": {"type": "number"}, "port": port}}},
+        {"name": "game_shot", "description": "Screenshot of the next presented frame (PNG). scale 2 (default) is half size.",
+         "inputSchema": {"type": "object", "properties": {"scale": {"type": "integer"}, "path": {"type": "string"}, "port": port}}},
+        {"name": "game_time", "description": "Pause the game thread at the frame limiter, resume it, or step n frames (requests still run while paused).",
+         "inputSchema": {"type": "object", "required": ["op"], "properties": {"op": {"enum": ["pause", "resume", "step"]}, "frames": {"type": "integer"}, "port": port}}}
+    ])
+}
+
+fn b64(data: &[u8]) -> String {
+    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut s = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for k in 0..4 {
+            if k <= c.len() { s.push(T[(n >> (18 - 6 * k) & 63) as usize] as char); } else { s.push('='); }
+        }
+    }
+    s
+}
+
+fn text(s: impl Into<String>) -> Value {
+    json!([{"type": "text", "text": s.into()}])
+}
+
+fn call(name: &str, a: &Value, default_port: u16) -> Result<Value, String> {
+    let port = a["port"].as_u64().map(|p| p as u16).unwrap_or(default_port);
+    let s = |k: &str| a[k].as_str().map(str::to_string);
+    match name {
+        "game_launch" => {
+            let mut o = LaunchOpts { data: s("data"), run_dir: s("run_dir"), secs: a["secs"].as_u64().unwrap_or(600).min(600),
+                                     input: s("input"), exe: s("exe"), game: s("game"), env: vec![] };
+            if let Some(m) = a["env"].as_object() {
+                for (k, v) in m { o.env.push((k.clone(), v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))); }
+            }
+            return launch(port, &o).map(text);
+        }
+        "game_stop" => return stop(port).map(text),
+        _ => {}
+    }
+    let mut c = Client::connect(port)?;
+    match name {
+        "game_ping" => c.req("ping", None).map(text),
+        "game_lua" => {
+            c.lua(crate::PRELUDE)?;
+            c.lua(a["code"].as_str().ok_or("code is required")?).map(text)
+        }
+        "game_memory" => {
+            let va = a["va"].as_str().ok_or("va is required")?.trim_start_matches("0x").to_string();
+            match a["op"].as_str() {
+                Some("read") => c.req(&format!("read {va} {}", a["len"].as_u64().unwrap_or(16)), None).map(text),
+                Some("write") => c.req(&format!("write {va} {}", a["hex"].as_str().ok_or("hex is required")?), None).map(|_| text("written")),
+                _ => Err("op must be read or write".into()),
+            }
+        }
+        "game_party" => {
+            let slot = a["slot"].as_str().map(str::to_string).or_else(|| a["slot"].as_u64().map(|n| n.to_string())).unwrap_or_else(|| "all".into());
+            let v = a["value"].as_i64();
+            let code = match a["op"].as_str().unwrap_or("show") {
+                "show" => "return dev.party()".to_string(),
+                "hp" => format!("return dev.hp({slot:?}, {})", v.ok_or("value is required")?),
+                "ko" => format!("return dev.ko({slot:?})"),
+                "revive" => format!("return dev.revive({slot:?}, {})", v.map(|n| n.to_string()).unwrap_or("nil".into())),
+                _ => return Err("op must be show, hp, ko or revive".into()),
+            };
+            c.helper(&code).map(text)
+        }
+        "game_input" => {
+            let secs = a["secs"].as_f64();
+            match a["kind"].as_str() {
+                Some("press") => c.req(&format!("press {:x} {}", buttons(a["buttons"].as_str().ok_or("buttons is required")?)?, secs.unwrap_or(0.15)), None).map(|_| text("pressed")),
+                Some("key") => c.req(&format!("key {} {}", a["key"].as_str().ok_or("key is required")?, secs.unwrap_or(0.15)), None).map(|_| text("pressed")),
+                Some("stick") => stick(&mut c, a["x"].as_f64().unwrap_or(0.0), a["y"].as_f64().unwrap_or(0.0), secs.unwrap_or(0.5)).map(|_| text("moved")),
+                _ => Err("kind must be press, stick or key".into()),
+            }
+        }
+        "game_shot" => {
+            let path = s("path").map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::env::temp_dir().join(format!("ffxii-dev-shot-{port}.png")));
+            let png = shot(&mut c, &path, a["scale"].as_u64().unwrap_or(2) as u32)?;
+            Ok(json!([{"type": "image", "data": b64(&png), "mimeType": "image/png"},
+                      {"type": "text", "text": path.display().to_string()}]))
+        }
+        "game_time" => match a["op"].as_str() {
+            Some("pause") => c.req("pause", None).map(|_| text("paused")),
+            Some("resume") => c.req("resume", None).map(|_| text("running")),
+            Some("step") => c.req(&format!("step {}", a["frames"].as_u64().unwrap_or(1)), None).map(text),
+            _ => Err("op must be pause, resume or step".into()),
+        },
+        other => Err(format!("unknown tool {other}")),
+    }
+}
+
+pub fn serve(port: u16) {
+    let stdin = std::io::stdin();
+    let mut out = std::io::stdout();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() { continue; }
+        let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+        let id = msg.get("id").cloned();
+        let Some(id) = id else { continue }; // notifications need no reply
+        let method = msg["method"].as_str().unwrap_or("");
+        let reply = match method {
+            "initialize" => json!({"jsonrpc": "2.0", "id": id, "result": {
+                "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "ffxii-dev", "version": env!("CARGO_PKG_VERSION")}}}),
+            "ping" => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
+            "tools/list" => json!({"jsonrpc": "2.0", "id": id, "result": {"tools": tools()}}),
+            "tools/call" => {
+                let name = msg["params"]["name"].as_str().unwrap_or("");
+                let args = msg["params"]["arguments"].clone();
+                let result = match call(name, &args, port) {
+                    Ok(content) => json!({"content": content}),
+                    Err(e) => json!({"content": text(e), "isError": true}),
+                };
+                json!({"jsonrpc": "2.0", "id": id, "result": result})
+            }
+            _ => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("unknown method {method}")}}),
+        };
+        let _ = writeln!(out, "{reply}");
+        let _ = out.flush();
+    }
+}

@@ -56,6 +56,15 @@ std::shared_ptr<Mod> Load(const ffxii_api* api, const std::vector<std::string>& 
 std::shared_ptr<Mod> LoadSource(const ffxii_api* api, const std::string& name, const std::string& source,
                                 const Options& opt, std::string& err);
 
+// Runs `source` in the mod's state (the dev port, dev_server.cpp). Every
+// Eval shares one sandboxed set of globals, so values a chunk defines stay
+// for later chunks. `out` gets what the chunk printed (print, ffxii.log) and
+// its return values; false with err on a compile or run error. ffxii.hook
+// works here too; a hook stays for the life of the process. Call it from
+// the game thread.
+bool Eval(const std::shared_ptr<Mod>& mod, const std::string& name, const std::string& source, std::string& out,
+          std::string& err);
+
 // True when this build can compile Luau to native code.
 bool NativeSupported();
 
