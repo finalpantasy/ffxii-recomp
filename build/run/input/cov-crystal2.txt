@@ -1,0 +1,28 @@
+# Steam 029: load, walk to the save crystal (probe walkto), talk, Yes, next slot, confirm.
+40 key Return 0.15
+44 key Return 0.15
+48 key Return 0.15
+52 key Return 0.15
+56 key Return 0.15
+60 key Return 0.15
+64 key Return 0.15
+68 key Return 0.15
+72 key Return 0.15
+80 pad a 0.3
+81.5 pad a 0.3
+85 pad a 0.3
+87 pad a 0.3
+89 pad a 0.3
+92 wait walkto 420.6,152.86,1.2 20
+93 wait talk - 5
+94 pad b 0.3
+97 pad dpup 0.2
+99 pad b 0.3
+103 pad dpdown 0.2
+105 pad b 0.3
+108 pad dpup 0.2
+110 pad b 0.3
+113 pad b 0.3
+116 pad b 0.3
+119 pad a 0.3
+121 pad a 0.3

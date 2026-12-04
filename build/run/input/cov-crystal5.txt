@@ -1,0 +1,35 @@
+# Steam 029: guarded load, wait for control, walk onto the save crystal, talk (Return), Yes, next slot, confirm.
+40 skipto 75 notflags 339f43
+40.1 key Return 0.15
+44 skipto 75 notflags 339f43
+44.1 key Return 0.15
+48 skipto 75 notflags 339f43
+48.1 key Return 0.15
+52 skipto 75 notflags 339f43
+52.1 key Return 0.15
+56 skipto 75 notflags 339f43
+56.1 key Return 0.15
+60 skipto 75 notflags 339f43
+60.1 key Return 0.15
+64 skipto 75 notflags 339f43
+64.1 key Return 0.15
+68 skipto 75 notflags 339f43
+68.1 key Return 0.15
+72 skipto 75 notflags 339f43
+72.1 key Return 0.15
+76 wait free - 240
+78 pad a 0.3
+80 wait walkto 420.6,153.9,0.8 20
+81 wait talk - 5
+82 key Return 0.15
+84 wait busy - 3
+85 pad dpup 0.2
+87 pad b 0.3
+90 pad dpdown 0.2
+92 pad b 0.3
+95 pad dpup 0.2
+97 pad b 0.3
+100 pad b 0.3
+103 pad b 0.3
+106 pad a 0.3
+108 pad a 0.3

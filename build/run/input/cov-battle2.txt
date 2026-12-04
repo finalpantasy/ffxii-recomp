@@ -1,0 +1,637 @@
+# Steam 029: as cov-battle1 to the panther ruin, then each loop opens the battle menu and
+# picks command 0-4 (Attack, then the ones below it) with its first entry and target.
+40 key Return 0.15
+44 key Return 0.15
+48 key Return 0.15
+52 key Return 0.15
+56 key Return 0.15
+60 key Return 0.15
+64 key Return 0.15
+68 key Return 0.15
+72 key Return 0.15
+80 pad a 0.3
+81.5 pad a 0.3
+84 stick left 0 1 6
+91 pad b 0.3
+92 pad b 0.3
+93 pad b 0.3
+97 pad a 0.3
+98 pad a 0.3
+100 stick left 1 0 6
+107 pad b 0.3
+108 pad b 0.3
+109 pad b 0.3
+113 pad a 0.3
+114 pad a 0.3
+116 stick left 0 -1 6
+123 pad b 0.3
+124 pad b 0.3
+125 pad b 0.3
+129 pad a 0.3
+130 pad a 0.3
+132 stick left -1 0 6
+139 pad b 0.3
+140 pad b 0.3
+141 pad b 0.3
+145 pad a 0.3
+146 pad a 0.3
+148 stick left 0.7 0.7 6
+155 pad b 0.3
+156 pad b 0.3
+157 pad b 0.3
+161 pad a 0.3
+162 pad a 0.3
+164 stick left -0.7 -0.7 6
+171 pad b 0.3
+172 pad b 0.3
+173 pad b 0.3
+177 pad a 0.3
+178 pad a 0.3
+180 stick left 0 1 6
+187 pad b 0.3
+188 pad b 0.3
+189 pad b 0.3
+193 pad a 0.3
+194 pad a 0.3
+196 stick left 1 0 6
+203 pad b 0.3
+204 pad b 0.3
+205 pad b 0.3
+209 pad a 0.3
+210 pad a 0.3
+212 stick left 0 -1 6
+219 pad b 0.3
+220 pad b 0.3
+221 pad b 0.3
+225 pad a 0.3
+226 pad a 0.3
+228 stick left -1 0 6
+235 pad b 0.3
+236 pad b 0.3
+237 pad b 0.3
+241 pad a 0.3
+242 pad a 0.3
+244 stick left 0.7 0.7 6
+251 pad b 0.3
+252 pad b 0.3
+253 pad b 0.3
+257 pad a 0.3
+258 pad a 0.3
+260 stick left -0.7 -0.7 6
+267 pad b 0.3
+268 pad b 0.3
+269 pad b 0.3
+273 pad a 0.3
+274 pad a 0.3
+276 stick left 0 1 6
+283 pad b 0.3
+284 pad b 0.3
+285 pad b 0.3
+289 pad a 0.3
+290 pad a 0.3
+292 stick left 1 0 6
+299 pad b 0.3
+300 pad b 0.3
+301 pad b 0.3
+305 pad a 0.3
+306 pad a 0.3
+308 stick left 0 -1 6
+315 pad b 0.3
+316 pad b 0.3
+317 pad b 0.3
+321 pad a 0.3
+322 pad a 0.3
+324 stick left -1 0 6
+331 pad b 0.3
+332 pad b 0.3
+333 pad b 0.3
+337 pad a 0.3
+338 pad a 0.3
+340 stick left 0.7 0.7 6
+347 pad b 0.3
+347.2 pad dpdown 0.1
+350 pad b 0.3
+351 pad b 0.3
+352 pad b 0.3
+353 pad b 0.3
+354 pad a 0.2
+354.6 pad a 0.2
+355.2 pad a 0.2
+356 stick left -0.7 -0.7 6
+363 pad b 0.3
+363.2 pad dpdown 0.1
+363.4 pad dpdown 0.1
+366 pad b 0.3
+367 pad b 0.3
+368 pad b 0.3
+369 pad b 0.3
+370 pad a 0.2
+370.6 pad a 0.2
+371.2 pad a 0.2
+372 stick left 0 1 6
+379 pad b 0.3
+379.2 pad dpdown 0.1
+379.4 pad dpdown 0.1
+379.6 pad dpdown 0.1
+382 pad b 0.3
+383 pad b 0.3
+384 pad b 0.3
+385 pad b 0.3
+386 pad a 0.2
+386.6 pad a 0.2
+387.2 pad a 0.2
+388 stick left 1 0 6
+395 pad b 0.3
+395.2 pad dpdown 0.1
+395.4 pad dpdown 0.1
+395.6 pad dpdown 0.1
+395.8 pad dpdown 0.1
+398 pad b 0.3
+399 pad b 0.3
+400 pad b 0.3
+401 pad b 0.3
+402 pad a 0.2
+402.6 pad a 0.2
+403.2 pad a 0.2
+404 stick left 0 -1 6
+411 pad b 0.3
+414 pad b 0.3
+415 pad b 0.3
+416 pad b 0.3
+417 pad b 0.3
+418 pad a 0.2
+418.6 pad a 0.2
+419.2 pad a 0.2
+420 stick left -1 0 6
+427 pad b 0.3
+427.2 pad dpdown 0.1
+430 pad b 0.3
+431 pad b 0.3
+432 pad b 0.3
+433 pad b 0.3
+434 pad a 0.2
+434.6 pad a 0.2
+435.2 pad a 0.2
+436 stick left 0.7 0.7 6
+443 pad b 0.3
+443.2 pad dpdown 0.1
+443.4 pad dpdown 0.1
+446 pad b 0.3
+447 pad b 0.3
+448 pad b 0.3
+449 pad b 0.3
+450 pad a 0.2
+450.6 pad a 0.2
+451.2 pad a 0.2
+452 stick left -0.7 -0.7 6
+459 pad b 0.3
+459.2 pad dpdown 0.1
+459.4 pad dpdown 0.1
+459.6 pad dpdown 0.1
+462 pad b 0.3
+463 pad b 0.3
+464 pad b 0.3
+465 pad b 0.3
+466 pad a 0.2
+466.6 pad a 0.2
+467.2 pad a 0.2
+468 stick left 0 1 6
+475 pad b 0.3
+475.2 pad dpdown 0.1
+475.4 pad dpdown 0.1
+475.6 pad dpdown 0.1
+475.8 pad dpdown 0.1
+478 pad b 0.3
+479 pad b 0.3
+480 pad b 0.3
+481 pad b 0.3
+482 pad a 0.2
+482.6 pad a 0.2
+483.2 pad a 0.2
+484 stick left 1 0 6
+491 pad b 0.3
+494 pad b 0.3
+495 pad b 0.3
+496 pad b 0.3
+497 pad b 0.3
+498 pad a 0.2
+498.6 pad a 0.2
+499.2 pad a 0.2
+500 stick left 0 -1 6
+507 pad b 0.3
+507.2 pad dpdown 0.1
+510 pad b 0.3
+511 pad b 0.3
+512 pad b 0.3
+513 pad b 0.3
+514 pad a 0.2
+514.6 pad a 0.2
+515.2 pad a 0.2
+516 stick left -1 0 6
+523 pad b 0.3
+523.2 pad dpdown 0.1
+523.4 pad dpdown 0.1
+526 pad b 0.3
+527 pad b 0.3
+528 pad b 0.3
+529 pad b 0.3
+530 pad a 0.2
+530.6 pad a 0.2
+531.2 pad a 0.2
+532 stick left 0.7 0.7 6
+539 pad b 0.3
+539.2 pad dpdown 0.1
+539.4 pad dpdown 0.1
+539.6 pad dpdown 0.1
+542 pad b 0.3
+543 pad b 0.3
+544 pad b 0.3
+545 pad b 0.3
+546 pad a 0.2
+546.6 pad a 0.2
+547.2 pad a 0.2
+548 stick left -0.7 -0.7 6
+555 pad b 0.3
+555.2 pad dpdown 0.1
+555.4 pad dpdown 0.1
+555.6 pad dpdown 0.1
+555.8 pad dpdown 0.1
+558 pad b 0.3
+559 pad b 0.3
+560 pad b 0.3
+561 pad b 0.3
+562 pad a 0.2
+562.6 pad a 0.2
+563.2 pad a 0.2
+564 stick left 0 1 6
+571 pad b 0.3
+574 pad b 0.3
+575 pad b 0.3
+576 pad b 0.3
+577 pad b 0.3
+578 pad a 0.2
+578.6 pad a 0.2
+579.2 pad a 0.2
+580 stick left 1 0 6
+587 pad b 0.3
+587.2 pad dpdown 0.1
+590 pad b 0.3
+591 pad b 0.3
+592 pad b 0.3
+593 pad b 0.3
+594 pad a 0.2
+594.6 pad a 0.2
+595.2 pad a 0.2
+596 stick left 0 -1 6
+603 pad b 0.3
+603.2 pad dpdown 0.1
+603.4 pad dpdown 0.1
+606 pad b 0.3
+607 pad b 0.3
+608 pad b 0.3
+609 pad b 0.3
+610 pad a 0.2
+610.6 pad a 0.2
+611.2 pad a 0.2
+612 stick left -1 0 6
+619 pad b 0.3
+619.2 pad dpdown 0.1
+619.4 pad dpdown 0.1
+619.6 pad dpdown 0.1
+622 pad b 0.3
+623 pad b 0.3
+624 pad b 0.3
+625 pad b 0.3
+626 pad a 0.2
+626.6 pad a 0.2
+627.2 pad a 0.2
+628 stick left 0.7 0.7 6
+635 pad b 0.3
+635.2 pad dpdown 0.1
+635.4 pad dpdown 0.1
+635.6 pad dpdown 0.1
+635.8 pad dpdown 0.1
+638 pad b 0.3
+639 pad b 0.3
+640 pad b 0.3
+641 pad b 0.3
+642 pad a 0.2
+642.6 pad a 0.2
+643.2 pad a 0.2
+644 stick left -0.7 -0.7 6
+651 pad b 0.3
+654 pad b 0.3
+655 pad b 0.3
+656 pad b 0.3
+657 pad b 0.3
+658 pad a 0.2
+658.6 pad a 0.2
+659.2 pad a 0.2
+660 stick left 0 1 6
+667 pad b 0.3
+667.2 pad dpdown 0.1
+670 pad b 0.3
+671 pad b 0.3
+672 pad b 0.3
+673 pad b 0.3
+674 pad a 0.2
+674.6 pad a 0.2
+675.2 pad a 0.2
+676 stick left 1 0 6
+683 pad b 0.3
+683.2 pad dpdown 0.1
+683.4 pad dpdown 0.1
+686 pad b 0.3
+687 pad b 0.3
+688 pad b 0.3
+689 pad b 0.3
+690 pad a 0.2
+690.6 pad a 0.2
+691.2 pad a 0.2
+692 stick left 0 -1 6
+699 pad b 0.3
+699.2 pad dpdown 0.1
+699.4 pad dpdown 0.1
+699.6 pad dpdown 0.1
+702 pad b 0.3
+703 pad b 0.3
+704 pad b 0.3
+705 pad b 0.3
+706 pad a 0.2
+706.6 pad a 0.2
+707.2 pad a 0.2
+708 stick left -1 0 6
+715 pad b 0.3
+715.2 pad dpdown 0.1
+715.4 pad dpdown 0.1
+715.6 pad dpdown 0.1
+715.8 pad dpdown 0.1
+718 pad b 0.3
+719 pad b 0.3
+720 pad b 0.3
+721 pad b 0.3
+722 pad a 0.2
+722.6 pad a 0.2
+723.2 pad a 0.2
+724 stick left 0.7 0.7 6
+731 pad b 0.3
+734 pad b 0.3
+735 pad b 0.3
+736 pad b 0.3
+737 pad b 0.3
+738 pad a 0.2
+738.6 pad a 0.2
+739.2 pad a 0.2
+740 stick left -0.7 -0.7 6
+747 pad b 0.3
+747.2 pad dpdown 0.1
+750 pad b 0.3
+751 pad b 0.3
+752 pad b 0.3
+753 pad b 0.3
+754 pad a 0.2
+754.6 pad a 0.2
+755.2 pad a 0.2
+756 stick left 0 1 6
+763 pad b 0.3
+763.2 pad dpdown 0.1
+763.4 pad dpdown 0.1
+766 pad b 0.3
+767 pad b 0.3
+768 pad b 0.3
+769 pad b 0.3
+770 pad a 0.2
+770.6 pad a 0.2
+771.2 pad a 0.2
+772 stick left 1 0 6
+779 pad b 0.3
+779.2 pad dpdown 0.1
+779.4 pad dpdown 0.1
+779.6 pad dpdown 0.1
+782 pad b 0.3
+783 pad b 0.3
+784 pad b 0.3
+785 pad b 0.3
+786 pad a 0.2
+786.6 pad a 0.2
+787.2 pad a 0.2
+788 stick left 0 -1 6
+795 pad b 0.3
+795.2 pad dpdown 0.1
+795.4 pad dpdown 0.1
+795.6 pad dpdown 0.1
+795.8 pad dpdown 0.1
+798 pad b 0.3
+799 pad b 0.3
+800 pad b 0.3
+801 pad b 0.3
+802 pad a 0.2
+802.6 pad a 0.2
+803.2 pad a 0.2
+804 stick left -1 0 6
+811 pad b 0.3
+814 pad b 0.3
+815 pad b 0.3
+816 pad b 0.3
+817 pad b 0.3
+818 pad a 0.2
+818.6 pad a 0.2
+819.2 pad a 0.2
+820 stick left 0.7 0.7 6
+827 pad b 0.3
+827.2 pad dpdown 0.1
+830 pad b 0.3
+831 pad b 0.3
+832 pad b 0.3
+833 pad b 0.3
+834 pad a 0.2
+834.6 pad a 0.2
+835.2 pad a 0.2
+836 stick left -0.7 -0.7 6
+843 pad b 0.3
+843.2 pad dpdown 0.1
+843.4 pad dpdown 0.1
+846 pad b 0.3
+847 pad b 0.3
+848 pad b 0.3
+849 pad b 0.3
+850 pad a 0.2
+850.6 pad a 0.2
+851.2 pad a 0.2
+852 stick left 0 1 6
+859 pad b 0.3
+859.2 pad dpdown 0.1
+859.4 pad dpdown 0.1
+859.6 pad dpdown 0.1
+862 pad b 0.3
+863 pad b 0.3
+864 pad b 0.3
+865 pad b 0.3
+866 pad a 0.2
+866.6 pad a 0.2
+867.2 pad a 0.2
+868 stick left 1 0 6
+875 pad b 0.3
+875.2 pad dpdown 0.1
+875.4 pad dpdown 0.1
+875.6 pad dpdown 0.1
+875.8 pad dpdown 0.1
+878 pad b 0.3
+879 pad b 0.3
+880 pad b 0.3
+881 pad b 0.3
+882 pad a 0.2
+882.6 pad a 0.2
+883.2 pad a 0.2
+884 stick left 0 -1 6
+891 pad b 0.3
+894 pad b 0.3
+895 pad b 0.3
+896 pad b 0.3
+897 pad b 0.3
+898 pad a 0.2
+898.6 pad a 0.2
+899.2 pad a 0.2
+900 stick left -1 0 6
+907 pad b 0.3
+907.2 pad dpdown 0.1
+910 pad b 0.3
+911 pad b 0.3
+912 pad b 0.3
+913 pad b 0.3
+914 pad a 0.2
+914.6 pad a 0.2
+915.2 pad a 0.2
+916 stick left 0.7 0.7 6
+923 pad b 0.3
+923.2 pad dpdown 0.1
+923.4 pad dpdown 0.1
+926 pad b 0.3
+927 pad b 0.3
+928 pad b 0.3
+929 pad b 0.3
+930 pad a 0.2
+930.6 pad a 0.2
+931.2 pad a 0.2
+932 stick left -0.7 -0.7 6
+939 pad b 0.3
+939.2 pad dpdown 0.1
+939.4 pad dpdown 0.1
+939.6 pad dpdown 0.1
+942 pad b 0.3
+943 pad b 0.3
+944 pad b 0.3
+945 pad b 0.3
+946 pad a 0.2
+946.6 pad a 0.2
+947.2 pad a 0.2
+948 stick left 0 1 6
+955 pad b 0.3
+955.2 pad dpdown 0.1
+955.4 pad dpdown 0.1
+955.6 pad dpdown 0.1
+955.8 pad dpdown 0.1
+958 pad b 0.3
+959 pad b 0.3
+960 pad b 0.3
+961 pad b 0.3
+962 pad a 0.2
+962.6 pad a 0.2
+963.2 pad a 0.2
+964 stick left 1 0 6
+971 pad b 0.3
+974 pad b 0.3
+975 pad b 0.3
+976 pad b 0.3
+977 pad b 0.3
+978 pad a 0.2
+978.6 pad a 0.2
+979.2 pad a 0.2
+980 stick left 0 -1 6
+987 pad b 0.3
+987.2 pad dpdown 0.1
+990 pad b 0.3
+991 pad b 0.3
+992 pad b 0.3
+993 pad b 0.3
+994 pad a 0.2
+994.6 pad a 0.2
+995.2 pad a 0.2
+996 stick left -1 0 6
+1003 pad b 0.3
+1003.2 pad dpdown 0.1
+1003.4 pad dpdown 0.1
+1006 pad b 0.3
+1007 pad b 0.3
+1008 pad b 0.3
+1009 pad b 0.3
+1010 pad a 0.2
+1010.6 pad a 0.2
+1011.2 pad a 0.2
+1012 stick left 0.7 0.7 6
+1019 pad b 0.3
+1019.2 pad dpdown 0.1
+1019.4 pad dpdown 0.1
+1019.6 pad dpdown 0.1
+1022 pad b 0.3
+1023 pad b 0.3
+1024 pad b 0.3
+1025 pad b 0.3
+1026 pad a 0.2
+1026.6 pad a 0.2
+1027.2 pad a 0.2
+1028 stick left -0.7 -0.7 6
+1035 pad b 0.3
+1035.2 pad dpdown 0.1
+1035.4 pad dpdown 0.1
+1035.6 pad dpdown 0.1
+1035.8 pad dpdown 0.1
+1038 pad b 0.3
+1039 pad b 0.3
+1040 pad b 0.3
+1041 pad b 0.3
+1042 pad a 0.2
+1042.6 pad a 0.2
+1043.2 pad a 0.2
+1044 stick left 0 1 6
+1051 pad b 0.3
+1054 pad b 0.3
+1055 pad b 0.3
+1056 pad b 0.3
+1057 pad b 0.3
+1058 pad a 0.2
+1058.6 pad a 0.2
+1059.2 pad a 0.2
+1060 stick left 1 0 6
+1067 pad b 0.3
+1067.2 pad dpdown 0.1
+1070 pad b 0.3
+1071 pad b 0.3
+1072 pad b 0.3
+1073 pad b 0.3
+1074 pad a 0.2
+1074.6 pad a 0.2
+1075.2 pad a 0.2
+1076 stick left 0 -1 6
+1083 pad b 0.3
+1083.2 pad dpdown 0.1
+1083.4 pad dpdown 0.1
+1086 pad b 0.3
+1087 pad b 0.3
+1088 pad b 0.3
+1089 pad b 0.3
+1090 pad a 0.2
+1090.6 pad a 0.2
+1091.2 pad a 0.2
+1092 stick left -1 0 6
+1099 pad b 0.3
+1099.2 pad dpdown 0.1
+1099.4 pad dpdown 0.1
+1099.6 pad dpdown 0.1
+1102 pad b 0.3
+1103 pad b 0.3
+1104 pad b 0.3
+1105 pad b 0.3
+1106 pad a 0.2
+1106.6 pad a 0.2
+1107.2 pad a 0.2

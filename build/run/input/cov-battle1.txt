@@ -1,0 +1,198 @@
+# Steam 029: load, then walk and Attack (B B B) until 580 s; changes zone and fights panthers.
+40 key Return 0.15
+44 key Return 0.15
+48 key Return 0.15
+52 key Return 0.15
+56 key Return 0.15
+60 key Return 0.15
+64 key Return 0.15
+68 key Return 0.15
+72 key Return 0.15
+80 pad a 0.3
+81.5 pad a 0.3
+84 stick left 0 1 6
+91 pad b 0.3
+92 pad b 0.3
+93 pad b 0.3
+97 pad a 0.3
+98 pad a 0.3
+100 stick left 1 0 6
+107 pad b 0.3
+108 pad b 0.3
+109 pad b 0.3
+113 pad a 0.3
+114 pad a 0.3
+116 stick left 0 -1 6
+123 pad b 0.3
+124 pad b 0.3
+125 pad b 0.3
+129 pad a 0.3
+130 pad a 0.3
+132 stick left -1 0 6
+139 pad b 0.3
+140 pad b 0.3
+141 pad b 0.3
+145 pad a 0.3
+146 pad a 0.3
+148 stick left 0.7 0.7 6
+155 pad b 0.3
+156 pad b 0.3
+157 pad b 0.3
+161 pad a 0.3
+162 pad a 0.3
+164 stick left -0.7 -0.7 6
+171 pad b 0.3
+172 pad b 0.3
+173 pad b 0.3
+177 pad a 0.3
+178 pad a 0.3
+180 stick left 0 1 6
+187 pad b 0.3
+188 pad b 0.3
+189 pad b 0.3
+193 pad a 0.3
+194 pad a 0.3
+196 stick left 1 0 6
+203 pad b 0.3
+204 pad b 0.3
+205 pad b 0.3
+209 pad a 0.3
+210 pad a 0.3
+212 stick left 0 -1 6
+219 pad b 0.3
+220 pad b 0.3
+221 pad b 0.3
+225 pad a 0.3
+226 pad a 0.3
+228 stick left -1 0 6
+235 pad b 0.3
+236 pad b 0.3
+237 pad b 0.3
+241 pad a 0.3
+242 pad a 0.3
+244 stick left 0.7 0.7 6
+251 pad b 0.3
+252 pad b 0.3
+253 pad b 0.3
+257 pad a 0.3
+258 pad a 0.3
+260 stick left -0.7 -0.7 6
+267 pad b 0.3
+268 pad b 0.3
+269 pad b 0.3
+273 pad a 0.3
+274 pad a 0.3
+276 stick left 0 1 6
+283 pad b 0.3
+284 pad b 0.3
+285 pad b 0.3
+289 pad a 0.3
+290 pad a 0.3
+292 stick left 1 0 6
+299 pad b 0.3
+300 pad b 0.3
+301 pad b 0.3
+305 pad a 0.3
+306 pad a 0.3
+308 stick left 0 -1 6
+315 pad b 0.3
+316 pad b 0.3
+317 pad b 0.3
+321 pad a 0.3
+322 pad a 0.3
+324 stick left -1 0 6
+331 pad b 0.3
+332 pad b 0.3
+333 pad b 0.3
+337 pad a 0.3
+338 pad a 0.3
+340 stick left 0.7 0.7 6
+347 pad b 0.3
+348 pad b 0.3
+349 pad b 0.3
+353 pad a 0.3
+354 pad a 0.3
+356 stick left -0.7 -0.7 6
+363 pad b 0.3
+364 pad b 0.3
+365 pad b 0.3
+369 pad a 0.3
+370 pad a 0.3
+372 stick left 0 1 6
+379 pad b 0.3
+380 pad b 0.3
+381 pad b 0.3
+385 pad a 0.3
+386 pad a 0.3
+388 stick left 1 0 6
+395 pad b 0.3
+396 pad b 0.3
+397 pad b 0.3
+401 pad a 0.3
+402 pad a 0.3
+404 stick left 0 -1 6
+411 pad b 0.3
+412 pad b 0.3
+413 pad b 0.3
+417 pad a 0.3
+418 pad a 0.3
+420 stick left -1 0 6
+427 pad b 0.3
+428 pad b 0.3
+429 pad b 0.3
+433 pad a 0.3
+434 pad a 0.3
+436 stick left 0.7 0.7 6
+443 pad b 0.3
+444 pad b 0.3
+445 pad b 0.3
+449 pad a 0.3
+450 pad a 0.3
+452 stick left -0.7 -0.7 6
+459 pad b 0.3
+460 pad b 0.3
+461 pad b 0.3
+465 pad a 0.3
+466 pad a 0.3
+468 stick left 0 1 6
+475 pad b 0.3
+476 pad b 0.3
+477 pad b 0.3
+481 pad a 0.3
+482 pad a 0.3
+484 stick left 1 0 6
+491 pad b 0.3
+492 pad b 0.3
+493 pad b 0.3
+497 pad a 0.3
+498 pad a 0.3
+500 stick left 0 -1 6
+507 pad b 0.3
+508 pad b 0.3
+509 pad b 0.3
+513 pad a 0.3
+514 pad a 0.3
+516 stick left -1 0 6
+523 pad b 0.3
+524 pad b 0.3
+525 pad b 0.3
+529 pad a 0.3
+530 pad a 0.3
+532 stick left 0.7 0.7 6
+539 pad b 0.3
+540 pad b 0.3
+541 pad b 0.3
+545 pad a 0.3
+546 pad a 0.3
+548 stick left -0.7 -0.7 6
+555 pad b 0.3
+556 pad b 0.3
+557 pad b 0.3
+561 pad a 0.3
+562 pad a 0.3
+564 stick left 0 1 6
+571 pad b 0.3
+572 pad b 0.3
+573 pad b 0.3
+577 pad a 0.3
+578 pad a 0.3

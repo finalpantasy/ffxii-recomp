@@ -1,0 +1,12 @@
+# Load the only save, close the menu the extra Returns open, idle (location check).
+40 key Return 0.15
+44 key Return 0.15
+48 key Return 0.15
+52 key Return 0.15
+56 key Return 0.15
+60 key Return 0.15
+64 key Return 0.15
+68 key Return 0.15
+72 key Return 0.15
+80 pad a 0.3
+81.5 pad a 0.3

@@ -120,3 +120,36 @@ reached combat.
   `FFXII_AUDIT_IMPORTS=1 FFXII_IMPORT_STATS=1`, and a script that presses
   Return every 5 s (`perf-run/loadlong.txt`; its `field` guard never fires
   on this save, see above).
+
+## Combat, events and menus (2026-12-03, coverage lane)
+
+Exe `A:/AI/ffxii-win/lanes/coverage-run/ffxii_recomp-base.exe` (lane at 93035e3, linked
+with the main tree's `generated/full` objects). 17 runs through the lane `run-win.sh`
+(hidden desktop, muted, `FFXII_BACKGROUND=1`), `FFXII_AUDIT_IMPORTS=1`,
+`FFXII_TEST_CLOCK=game`, frames dumped every 100-300 frames. Scripts are
+`build/run/input/cov-*.txt`. Every run ended on the run timer (240-1200 s); none
+printed FATAL, hit `recomp::Unimplemented`, or printed an `audit:` line.
+
+| scenario | script (run) | reached? (frame evidence) | result |
+|---|---|---|---|
+| Battle: walk, zone change, target, fight | `cov-battle1` (b1) | yes: panther target list at 6600, combat log, spell effects and party HP falling (Basch 2781 to 2683) at 6900 | clean |
+| Battle menu commands 0-4 (Magicks, Mist, Gambits, Items) | `cov-battle2/3` (b2, b3) | not shown: b2 dumped 1 frame, b3 was stopped at 3 frames | open |
+| Zone change (field to ruin) | `cov-battle1` (b1) | yes: fade 4800, new zone 5100 | clean |
+| Opening FMV (New Game) | `cov-newgame1` (n1) | yes: title, Dalan/Rabanastre FMV and wedding FMV, 800-2400 | clean |
+| Story cutscene with subtitles | `cov-shop1` (s1; save 004 loads into one) | yes: Bhujerba skyferry dialogue, 1950-4200, two scene cuts | clean |
+| Menus: party, equip, weapon change, license board | `cov-menu2` (m2), `cov-menu1` (m1) | yes: equip list and swap 2520-3240, license board 3840-4080 | clean |
+| Crystal save prompt | `cov-battle1`, `cov-crystal1-6` (c1-c5) | prompt opens (b1 3000-3900); no script confirmed it, every save file byte-identical to its seed | open (scripts) |
+| Crystal save to a spare slot and read back | retail-compare A1 (`tools/retail/queues/a2_009_a1.txt`) | yes, earlier: recomp wrote `FFXII_031`, same game state as retail's | covered there |
+| Shop buy/sell | `cov-shop1` (s1) | no: save 004 starts in a cutscene | open |
+| Game over | `cov-gameover1` + HP-1 Luau mod (go1, go2) | no: HUD stays at full HP; the mod's HP address (0x209B088) is not the live value | open |
+
+Runtime lookups seen in these runs are the same six as above (atiadlxx/atiadlxy,
+nvapi64, xinput1_3, `RegOpenKeyExW`, `OpenDesktopA`/`SwitchDesktop`/`CloseDesktop`);
+combat, cutscenes, the FMV and the menus added none.
+
+Speed: the runs shared the machine with other jobs at 100% CPU. go2 took 10 minutes
+for 300 frames (1500 to 1800). Run one at a time on a quiet machine.
+
+Open: battle menu commands, Mist/Quickening, KO and revive, shop, game over. Game over
+and KO need the live HP address first (memory scan in a running field, matching HUD
+values against the 0xC0-stride table and the battle actors).

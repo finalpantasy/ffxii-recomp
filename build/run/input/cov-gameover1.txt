@@ -1,0 +1,63 @@
+# Steam 029 with the all-HP-1 mod (game over): walk as cov-battle1 into the panthers, no attacks.
+40 key Return 0.15
+44 key Return 0.15
+48 key Return 0.15
+52 key Return 0.15
+56 key Return 0.15
+60 key Return 0.15
+64 key Return 0.15
+68 key Return 0.15
+72 key Return 0.15
+80 pad a 0.3
+81.5 pad a 0.3
+84 stick left 0 1 6
+100 stick left 1 0 6
+116 stick left 0 -1 6
+132 stick left -1 0 6
+148 stick left 0.7 0.7 6
+164 stick left -0.7 -0.7 6
+180 stick left 0 1 6
+196 stick left 1 0 6
+212 stick left 0 -1 6
+228 stick left -1 0 6
+244 stick left 0.7 0.7 6
+260 stick left -0.7 -0.7 6
+276 stick left 0 1 6
+292 stick left 1 0 6
+308 stick left 0 -1 6
+324 stick left -1 0 6
+340 stick left 0.7 0.7 6
+356 stick left -0.7 -0.7 6
+372 stick left 0 1 6
+388 stick left 1 0 6
+404 stick left 0 -1 6
+420 stick left -1 0 6
+436 stick left 0.7 0.7 6
+452 stick left -0.7 -0.7 6
+468 stick left 0 1 6
+484 stick left 1 0 6
+500 stick left 0 -1 6
+516 stick left -1 0 6
+532 stick left 0.7 0.7 6
+548 stick left -0.7 -0.7 6
+564 stick left 0 1 6
+580 stick left 1 0 6
+596 stick left 0 -1 6
+612 stick left -1 0 6
+628 stick left 0.7 0.7 6
+644 stick left -0.7 -0.7 6
+660 stick left 0 1 6
+676 stick left 1 0 6
+692 stick left 0 -1 6
+708 stick left -1 0 6
+724 stick left 0.7 0.7 6
+740 stick left -0.7 -0.7 6
+756 stick left 0 1 6
+772 stick left 1 0 6
+788 stick left 0 -1 6
+804 stick left -1 0 6
+820 stick left 0.7 0.7 6
+836 stick left -0.7 -0.7 6
+852 stick left 0 1 6
+868 stick left 1 0 6
+884 stick left 0 -1 6

@@ -1,0 +1,33 @@
+# Steam 029: guarded load, walk north into the save crystal, B opens the prompt, Yes, next slot, confirm.
+40 skipto 75 notflags 339f43
+40.1 key Return 0.15
+44 skipto 75 notflags 339f43
+44.1 key Return 0.15
+48 skipto 75 notflags 339f43
+48.1 key Return 0.15
+52 skipto 75 notflags 339f43
+52.1 key Return 0.15
+56 skipto 75 notflags 339f43
+56.1 key Return 0.15
+60 skipto 75 notflags 339f43
+60.1 key Return 0.15
+64 skipto 75 notflags 339f43
+64.1 key Return 0.15
+68 skipto 75 notflags 339f43
+68.1 key Return 0.15
+72 skipto 75 notflags 339f43
+72.1 key Return 0.15
+78 pad a 0.3
+80 stick left 0 1 5
+86 pad b 0.3
+88 wait busy - 3
+89 pad dpup 0.2
+91 pad b 0.3
+94 pad dpdown 0.2
+96 pad b 0.3
+99 pad dpup 0.2
+101 pad b 0.3
+104 pad b 0.3
+107 pad b 0.3
+110 pad a 0.3
+112 pad a 0.3

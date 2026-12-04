@@ -1,0 +1,27 @@
+# Steam 029: load, close menus, walk onto the save crystal, confirm with Return (talk), Yes, next slot, confirm.
+40 key Return 0.15
+44 key Return 0.15
+48 key Return 0.15
+52 key Return 0.15
+56 key Return 0.15
+60 key Return 0.15
+64 key Return 0.15
+68 key Return 0.15
+72 key Return 0.15
+80 pad a 0.3
+81.5 pad a 0.3
+83 pad a 0.3
+85 wait walkto 420.6,153.6,0.5 25
+86 wait talk - 5
+87 key Return 0.15
+89 wait busy - 4
+90 pad dpup 0.2
+92 pad b 0.3
+95 pad dpdown 0.2
+97 pad b 0.3
+100 pad dpup 0.2
+102 pad b 0.3
+105 pad b 0.3
+108 pad b 0.3
+111 pad a 0.3
+113 pad a 0.3

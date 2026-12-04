@@ -1,0 +1,303 @@
+# Load the only save; main menu: Equip (change a weapon), License board, Gambits; then town walk with talks.
+40 key Return 0.15
+44 key Return 0.15
+48 key Return 0.15
+52 key Return 0.15
+56 key Return 0.15
+60 key Return 0.15
+64 key Return 0.15
+68 key Return 0.15
+72 key Return 0.15
+80 pad a 0.3
+81.5 pad a 0.3
+95 pad y 0.3
+97 pad dpdown 0.2
+98 pad dpdown 0.2
+100 pad b 0.3
+103 pad b 0.3
+106 pad b 0.3
+109 pad dpdown 0.2
+111 pad b 0.3
+114 pad a 0.3
+116 pad a 0.3
+118 pad a 0.3
+121 pad dpdown 0.2
+123 pad b 0.3
+126 pad b 0.3
+129 pad dpright 0.2
+130 pad dpright 0.2
+131 pad dpup 0.2
+132 pad dpleft 0.2
+134 pad b 0.3
+137 pad b 0.3
+140 pad a 0.3
+142 pad a 0.3
+144 pad a 0.3
+147 pad dpdown 0.2
+149 pad b 0.3
+152 pad b 0.3
+155 pad a 0.3
+157 pad a 0.3
+159 pad a 0.3
+161 pad a 0.3
+170 stick left 0 1 3
+173.5 wait talk - 4
+174 pad b 0.3
+176 pad b 0.3
+178 pad b 0.3
+180 pad b 0.3
+182 pad a 0.3
+183 pad a 0.3
+184 pad a 0.3
+185 stick left 1 0 3
+188.5 wait talk - 4
+189 pad b 0.3
+191 pad b 0.3
+193 pad b 0.3
+195 pad b 0.3
+197 pad a 0.3
+198 pad a 0.3
+199 pad a 0.3
+200 stick left 0 -1 3
+203.5 wait talk - 4
+204 pad b 0.3
+206 pad b 0.3
+208 pad b 0.3
+210 pad b 0.3
+212 pad a 0.3
+213 pad a 0.3
+214 pad a 0.3
+215 stick left -1 0 3
+218.5 wait talk - 4
+219 pad b 0.3
+221 pad b 0.3
+223 pad b 0.3
+225 pad b 0.3
+227 pad a 0.3
+228 pad a 0.3
+229 pad a 0.3
+230 stick left 0.7 0.7 3
+233.5 wait talk - 4
+234 pad b 0.3
+236 pad b 0.3
+238 pad b 0.3
+240 pad b 0.3
+242 pad a 0.3
+243 pad a 0.3
+244 pad a 0.3
+245 stick left -0.7 -0.7 3
+248.5 wait talk - 4
+249 pad b 0.3
+251 pad b 0.3
+253 pad b 0.3
+255 pad b 0.3
+257 pad a 0.3
+258 pad a 0.3
+259 pad a 0.3
+260 stick left 0.7 -0.7 3
+263.5 wait talk - 4
+264 pad b 0.3
+266 pad b 0.3
+268 pad b 0.3
+270 pad b 0.3
+272 pad a 0.3
+273 pad a 0.3
+274 pad a 0.3
+275 stick left -0.7 0.7 3
+278.5 wait talk - 4
+279 pad b 0.3
+281 pad b 0.3
+283 pad b 0.3
+285 pad b 0.3
+287 pad a 0.3
+288 pad a 0.3
+289 pad a 0.3
+290 stick left 0 1 3
+293.5 wait talk - 4
+294 pad b 0.3
+296 pad b 0.3
+298 pad b 0.3
+300 pad b 0.3
+302 pad a 0.3
+303 pad a 0.3
+304 pad a 0.3
+305 stick left 1 0 3
+308.5 wait talk - 4
+309 pad b 0.3
+311 pad b 0.3
+313 pad b 0.3
+315 pad b 0.3
+317 pad a 0.3
+318 pad a 0.3
+319 pad a 0.3
+320 stick left 0 -1 3
+323.5 wait talk - 4
+324 pad b 0.3
+326 pad b 0.3
+328 pad b 0.3
+330 pad b 0.3
+332 pad a 0.3
+333 pad a 0.3
+334 pad a 0.3
+335 stick left -1 0 3
+338.5 wait talk - 4
+339 pad b 0.3
+341 pad b 0.3
+343 pad b 0.3
+345 pad b 0.3
+347 pad a 0.3
+348 pad a 0.3
+349 pad a 0.3
+350 stick left 0.7 0.7 3
+353.5 wait talk - 4
+354 pad b 0.3
+356 pad b 0.3
+358 pad b 0.3
+360 pad b 0.3
+362 pad a 0.3
+363 pad a 0.3
+364 pad a 0.3
+365 stick left -0.7 -0.7 3
+368.5 wait talk - 4
+369 pad b 0.3
+371 pad b 0.3
+373 pad b 0.3
+375 pad b 0.3
+377 pad a 0.3
+378 pad a 0.3
+379 pad a 0.3
+380 stick left 0.7 -0.7 3
+383.5 wait talk - 4
+384 pad b 0.3
+386 pad b 0.3
+388 pad b 0.3
+390 pad b 0.3
+392 pad a 0.3
+393 pad a 0.3
+394 pad a 0.3
+395 stick left -0.7 0.7 3
+398.5 wait talk - 4
+399 pad b 0.3
+401 pad b 0.3
+403 pad b 0.3
+405 pad b 0.3
+407 pad a 0.3
+408 pad a 0.3
+409 pad a 0.3
+410 stick left 0 1 3
+413.5 wait talk - 4
+414 pad b 0.3
+416 pad b 0.3
+418 pad b 0.3
+420 pad b 0.3
+422 pad a 0.3
+423 pad a 0.3
+424 pad a 0.3
+425 stick left 1 0 3
+428.5 wait talk - 4
+429 pad b 0.3
+431 pad b 0.3
+433 pad b 0.3
+435 pad b 0.3
+437 pad a 0.3
+438 pad a 0.3
+439 pad a 0.3
+440 stick left 0 -1 3
+443.5 wait talk - 4
+444 pad b 0.3
+446 pad b 0.3
+448 pad b 0.3
+450 pad b 0.3
+452 pad a 0.3
+453 pad a 0.3
+454 pad a 0.3
+455 stick left -1 0 3
+458.5 wait talk - 4
+459 pad b 0.3
+461 pad b 0.3
+463 pad b 0.3
+465 pad b 0.3
+467 pad a 0.3
+468 pad a 0.3
+469 pad a 0.3
+470 stick left 0.7 0.7 3
+473.5 wait talk - 4
+474 pad b 0.3
+476 pad b 0.3
+478 pad b 0.3
+480 pad b 0.3
+482 pad a 0.3
+483 pad a 0.3
+484 pad a 0.3
+485 stick left -0.7 -0.7 3
+488.5 wait talk - 4
+489 pad b 0.3
+491 pad b 0.3
+493 pad b 0.3
+495 pad b 0.3
+497 pad a 0.3
+498 pad a 0.3
+499 pad a 0.3
+500 stick left 0.7 -0.7 3
+503.5 wait talk - 4
+504 pad b 0.3
+506 pad b 0.3
+508 pad b 0.3
+510 pad b 0.3
+512 pad a 0.3
+513 pad a 0.3
+514 pad a 0.3
+515 stick left -0.7 0.7 3
+518.5 wait talk - 4
+519 pad b 0.3
+521 pad b 0.3
+523 pad b 0.3
+525 pad b 0.3
+527 pad a 0.3
+528 pad a 0.3
+529 pad a 0.3
+530 stick left 0 1 3
+533.5 wait talk - 4
+534 pad b 0.3
+536 pad b 0.3
+538 pad b 0.3
+540 pad b 0.3
+542 pad a 0.3
+543 pad a 0.3
+544 pad a 0.3
+545 stick left 1 0 3
+548.5 wait talk - 4
+549 pad b 0.3
+551 pad b 0.3
+553 pad b 0.3
+555 pad b 0.3
+557 pad a 0.3
+558 pad a 0.3
+559 pad a 0.3
+560 stick left 0 -1 3
+563.5 wait talk - 4
+564 pad b 0.3
+566 pad b 0.3
+568 pad b 0.3
+570 pad b 0.3
+572 pad a 0.3
+573 pad a 0.3
+574 pad a 0.3
+575 stick left -1 0 3
+578.5 wait talk - 4
+579 pad b 0.3
+581 pad b 0.3
+583 pad b 0.3
+585 pad b 0.3
+587 pad a 0.3
+588 pad a 0.3
+589 pad a 0.3
+590 stick left 0.7 0.7 3
+593.5 wait talk - 4
+594 pad b 0.3
+596 pad b 0.3
+598 pad b 0.3
+600 pad b 0.3
+602 pad a 0.3
+603 pad a 0.3
+604 pad a 0.3

@@ -1,0 +1,24 @@
+# Steam 000 (refinery, story 1270): loads straight into a story cutscene; Returns at 40-70 load it,
+# then a few Returns page the subtitled dialog.
+40 key Return 0.15
+46 key Return 0.15
+52 key Return 0.15
+58 key Return 0.15
+64 key Return 0.15
+70 key Return 0.15
+150 key Return 0.15
+160 key Return 0.15
+170 key Return 0.15
+180 key Return 0.15
+190 key Return 0.15
+200 key Return 0.15
+210 key Return 0.15
+220 key Return 0.15
+230 key Return 0.15
+240 key Return 0.15
+250 key Return 0.15
+260 key Return 0.15
+270 key Return 0.15
+280 key Return 0.15
+290 key Return 0.15
+300 key Return 0.15
