@@ -106,7 +106,8 @@ Set a run up for a scenario instead of grinding to it. CLI commands below; the
 same ops are the MCP tool `game_cheat` (`op`, `args`).
 
 ```
-ffxii-dev chars                  # level, EXP, LP, licenses, max HP of slots 0-5
+ffxii-dev chars                  # level, EXP, LP, licenses, HP, MP of slots 0-5
+ffxii-dev heal                   # HP and MP to max (KO stays: use revive)
 ffxii-dev gil 9999999            # or +5000 / -100
 ffxii-dev lp all 9999            # or lp 0 +500
 ffxii-dev level all 50           # the game's own level-up: stats grow as in play

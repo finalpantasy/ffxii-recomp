@@ -89,7 +89,9 @@ save offset 0x4E68C (VA 0x21B290C). Records 0-26 hold the party and guests,
 | Offset | Type | Meaning |
 |---|---|---|
 | +0x2C | u32 | Max HP |
+| +0x30 | u16 | Max MP |
 | +0x50 | u32 | Current HP |
+| +0x54 | u16 | Current MP |
 | +0x36 | u8 | Attack Power: weapon + off-hand attack (+0x1A in section 13), capped at 255 |
 | +0x37 | u8 | Defense: head + body + accessory +0x18 |
 | +0x38 | u8 | Magick Resist: head + body + accessory +0x19 |

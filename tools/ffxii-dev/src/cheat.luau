@@ -4,7 +4,8 @@
 --
 -- Character record rec = 0x21B2914 + slot * 0x1C8 (slots 0-5 Vaan, Ashe,
 -- Fran, Balthier, Basch, Penelo):
---   +0x24 u32 max HP   +0x18C u32 EXP   +0x190 u32 LP
+--   +0x24 u32 max HP   +0x28 u16 max MP   +0x48 u32 HP   +0x4C u16 MP
+--   +0x18C u32 EXP   +0x190 u32 LP
 --   +0x194 46 bytes license bits (368)   +0x1C2 u8 level
 -- Gil: u32 at 0x2164288. Inventory: the game's own give handlers, one per id
 -- category, in the table at 0x1EEBCC0 (stride 0x58, index id >> 12, +0x48 the
@@ -50,11 +51,21 @@ function dev.chars(sel)
   local out = {}
   for _, i in ipairs(dev.pick(sel or "all")) do
     local r = dev.rec(i)
-    out[#out + 1] = string.format("%d %-8s lv %2d  exp %9d  lp %6d  licenses %3d/368  maxhp %5d",
+    out[#out + 1] = string.format("%d %-8s lv %2d  exp %9d  lp %6d  licenses %3d/368  hp %5d/%-5d mp %4d/%d",
       i, dev.names[i], ffxii.read_u8(r + 0x1C2), ffxii.read_u32(r + 0x18C), ffxii.read_u32(r + 0x190),
-      licbits(r), ffxii.read_u32(r + 0x24))
+      licbits(r), ffxii.read_u32(r + 0x48), ffxii.read_u32(r + 0x24), ffxii.read_u16(r + 0x4C), ffxii.read_u16(r + 0x28))
   end
   return table.concat(out, "\n")
+end
+
+-- HP and MP to max (status untouched: use revive for KO).
+function dev.heal(sel)
+  for _, i in ipairs(dev.pick(sel or "all")) do
+    local r = dev.rec(i)
+    ffxii.write_u32(r + 0x48, ffxii.read_u32(r + 0x24))
+    ffxii.write_u16(r + 0x4C, ffxii.read_u16(r + 0x28))
+  end
+  return dev.chars(sel or "all")
 end
 
 function dev.gil(v)

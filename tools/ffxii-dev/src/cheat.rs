@@ -9,7 +9,8 @@ pub const CHEAT: &str = include_str!("cheat.luau");
 
 pub const HELP: &str = "\
 Dev powers (slot: 0-5 Vaan Ashe Fran Balthier Basch Penelo, a list 0,3, or all):
-  chars [slot]                 level, EXP, LP, licenses, max HP
+  chars [slot]                 level, EXP, LP, licenses, HP, MP
+  heal [slot]                  HP and MP to max (KO stays: revive)
   gil [n|+n|-n]                show or set gil (0..99,999,999)
   lp <slot> <n|+n>             set or add LP (0..99,999)
   level <slot> <L>             level up to L through the game's own level-up
@@ -106,7 +107,7 @@ fn item_id(c: &mut Client, name: &str) -> Result<u32, String> {
 pub fn run(c: &mut Client, cmd: &str, args: &[String]) -> Option<Result<String, String>> {
     let a = |i: usize| args.get(i).map(String::as_str);
     let need = |i: usize, what: &str| a(i).ok_or_else(|| format!("{cmd}: missing {what}"));
-    let known = ["chars", "gil", "lp", "level", "exp", "licenses", "maxout", "give", "items", "gear", "names"];
+    let known = ["chars", "heal", "gil", "lp", "level", "exp", "licenses", "maxout", "give", "items", "gear", "names"];
     if !known.contains(&cmd) {
         return None;
     }
@@ -114,6 +115,7 @@ pub fn run(c: &mut Client, cmd: &str, args: &[String]) -> Option<Result<String, 
         load(c)?;
         match cmd {
             "chars" => c.lua(&format!("return dev.chars({})", q(a(0).unwrap_or("all")))),
+            "heal" => c.lua(&format!("return dev.heal({})", q(a(0).unwrap_or("all")))),
             "gil" => match a(0) {
                 None => c.lua("return dev.gil()"),
                 Some(v) if v.starts_with('+') || v.starts_with('-') => {
