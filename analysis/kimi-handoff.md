@@ -23,6 +23,7 @@ All work below is committed. The lane was not pushed or merged. No retail proces
 | `685cb27` | Story-4000 aerodrome trace and runtime Archades-counter verification | `0x10002A` is placed at `(30.13,0,110.19)` with a valid talk point. 3,408 known + 37 discovered-only entries, no FATAL/Unimplemented. Seven-scenario union: 5,509 reached, 29,674 zero; all 12 remaining candidates stay zero. No flight claim. |
 | `53f6fc7` | Airship fare/map-transition trace and eight-scenario map | Counter confirmation reached map `0x7C`; flags stayed `0x139F43`, so no playable-interior/flight claim. 1,985 known + 13 discovered-only entries, no FATAL/Unimplemented. Eight-scenario union: 5,691 reached, 29,492 zero; all 12 remaining candidates stay zero. |
 | `8e6b856` | Save-crystal UI traces and ten-scenario map | Visible save list plus slot-selection/confirmation paths, no FATAL/Unimplemented. No `FFXII_001` was created, so no save-write/readback claim. Ten-trace union: 5,743 reached, 29,440 zero; all 12 remaining candidates stay zero. |
+| `01ea411` | Rust `lift-route-audit` and expanded instruction proof boundary | 2/2 tests. Full disassembly/generated audit: zero Unimplemented in Ghidra-entry functions, 688 distinct discovered-only trap addresses. 110,388 missing linear-disassembly comments (100,629 `int3`) remain as an explicit exact-chunk/CFG proof gap. |
 
 No generated code, saves, game assets, executables, or run artifacts are tracked. Final source changes are new Rust tools, opt-in entry tracing, one isolated SwARc patch, and `analysis/kimi-*.md`; the rejected override and temporary C2 changes are absent.
 
@@ -47,14 +48,15 @@ If cherry-picking instead, use ancestry order:
 13. `685cb27` — story-locked Archades counter verification and seven-scenario map.
 14. `53f6fc7` — airship map-transition trace and eight-scenario map.
 15. `8e6b856` — save-crystal UI traces; no save-write claim.
-16. Final `kimi-lane` HEAD — this handoff, docs only.
+16. `01ea411` — per-site route auditor and exact-chunk/CFG proof gap.
+17. Final `kimi-lane` HEAD — this handoff, docs only.
 
 There are no source-level dependencies among the tool commits. The order above preserves ancestry and keeps all analysis with its corresponding implementation.
 
 ## Open work and limitations
 
 1. **Coverage beyond ten traces:** the union reaches 5,743 known functions with 29,440 zero in every trace. Add a confirmed save write/readback, playable airship interiors/arrival, Trial stage clear/save flow, Bazaar recipes, hunts, and more battle effects before claiming a broader never-executed set. `0x2CF940` is closed by the menu; 12 original candidates remain zero in every completed observation.
-2. **Instruction proof:** add a lifter-emitted per-site route TSV tied to exact Ghidra chunks and hashes. Existing form oracles exclude control flow, system instructions, some RSP/segment shapes, MMX, LDMXCSR, approximate reciprocals, and some x87 environment forms; dedicated tests plus zero-Unimplemented evidence cover these only as documented, not as one unified mechanical proof.
+2. **Instruction proof:** `lift-route-audit` mechanically confirms zero traps in Ghidra-entry functions and reports 688 distinct discovered-only trap addresses. A complete emission proof still needs exact Ghidra chunks and control-flow reachability: 110,388 linear-disassembly sites lack emitted comments, but 100,629 are `int3` padding/data and the current bounding ranges cannot classify the rest reliably. Existing semantic oracle exclusions remain documented in `analysis/kimi-instruction-coverage.md`.
 3. **Conversion follow-up:** patch `0053` passes every oracle mode and improves the full lazy oracle by 2.71%, but one comparable C2 owner regresses and the live launch harness failed before initialization. Repeat the timing and profile real field/battle conversions before considering an inline variant that rebuilds generated objects.
 4. **Profiling quality:** the established battle ranking was captured at 100% machine load, and the fresh menu tail has only 206 busy game-thread samples. Repeat on a quiet machine before using small share differences for optimization. Rejected fresh battle attempts are not evidence.
 5. **Story state:** the save tool verifies specific placement gates, not a coherent late-game playthrough. Party, inventory, hunts, and unrelated dialogue flags may remain inconsistent. No single story value places every special and ordinary NPC simultaneously.
