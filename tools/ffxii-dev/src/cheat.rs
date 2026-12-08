@@ -10,7 +10,7 @@ pub const CHEAT: &str = include_str!("cheat.luau");
 pub const HELP: &str = "\
 Dev powers (slot: 0-5 Vaan Ashe Fran Balthier Basch Penelo, a list 0,3, or all):
   chars [slot]                 level, EXP, LP, licenses, HP, MP
-  heal [slot]                  HP and MP to max (KO stays: revive)
+  heal [slot]                  HP, MP and Mist bars to max (KO stays: revive)
   status [slot] [name|bit] [off] [raw]  show the status masks, or inflict (off: cure) one
                                through the game (0x30E360); raw writes rec8 +0x64 directly
                                (ko petrify stone stop blind poison silence oil slow disease

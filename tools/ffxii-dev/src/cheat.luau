@@ -64,6 +64,7 @@ function dev.heal(sel)
     local r = dev.rec(i)
     ffxii.write_u32(r + 0x48, ffxii.read_u32(r + 0x24))
     ffxii.write_u16(r + 0x4C, ffxii.read_u16(r + 0x28))
+    ffxii.write_u8(r + 0x4E, ffxii.read_u8(r + 0x20))  -- Mist bars: current = charge level
   end
   return dev.chars(sel or "all")
 end
