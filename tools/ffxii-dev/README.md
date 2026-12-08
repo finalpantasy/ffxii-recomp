@@ -106,13 +106,13 @@ Set a run up for a scenario instead of grinding to it. CLI commands below; the
 same ops are the MCP tool `game_cheat` (`op`, `args`).
 
 ```
-ffxii-dev chars                  # level, EXP, LP, licenses, HP, MP of slots 0-5
+ffxii-dev chars                  # level, EXP, LP, licenses, HP, MP, Mist charge of slots 0-5
 ffxii-dev heal                   # HP and MP to max (KO stays: use revive)
 ffxii-dev gil 9999999            # or +5000 / -100
 ffxii-dev lp all 9999            # or lp 0 +500
 ffxii-dev level all 50           # the game's own level-up: stats grow as in play
 ffxii-dev exp 1 500000           # EXP, then up to the level it reaches (39)
-ffxii-dev licenses all all       # every board square (none, or 92 hex digits)
+ffxii-dev licenses all all       # learn every square the game allows: 3 Quickenings each, owned Espers (none, or 92 hex = raw bits)
 ffxii-dev maxout 5               # Penelo to level 99 with every license
 ffxii-dev items pelt             # givable ids: 2069 loot Wolf Pelt, ...
 ffxii-dev give Wolf Pelt 5       # by name, through the game's give handler

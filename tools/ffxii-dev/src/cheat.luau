@@ -17,7 +17,7 @@
 -- gets); dev.job queues it, dev.take collects the result.
 
 dev.REC, dev.GIL = 0x21B2914, 0x2164288
-dev.LEVELUP, dev.EXPFOR, dev.RECALC = 0x30C650, 0x2F8F20, 0x30FED0
+dev.LEVELUP, dev.EXPFOR, dev.RECALC, dev.QCOUNT, dev.LEARN = 0x30C650, 0x2F8F20, 0x30FED0, 0x324020, 0x323910
 dev.CATS = 0x1EEBCC0
 
 function dev.rec(i) return dev.REC + i * dev.STRIDE end
@@ -51,9 +51,9 @@ function dev.chars(sel)
   local out = {}
   for _, i in ipairs(dev.pick(sel or "all")) do
     local r = dev.rec(i)
-    out[#out + 1] = string.format("%d %-8s lv %2d  exp %9d  lp %6d  licenses %3d/368  hp %5d/%-5d mp %4d/%d",
+    out[#out + 1] = string.format("%d %-8s lv %2d  exp %9d  lp %6d  licenses %3d/368  hp %5d/%-5d mp %4d/%-4d mist %d",
       i, dev.names[i], ffxii.read_u8(r + 0x1C2), ffxii.read_u32(r + 0x18C), ffxii.read_u32(r + 0x190),
-      licbits(r), ffxii.read_u32(r + 0x48), ffxii.read_u32(r + 0x24), ffxii.read_u16(r + 0x4C), ffxii.read_u16(r + 0x28))
+      licbits(r), ffxii.read_u32(r + 0x48), ffxii.read_u32(r + 0x24), ffxii.read_u16(r + 0x4C), ffxii.read_u16(r + 0x28), ffxii.read_u8(r + 0x20))
   end
   return table.concat(out, "\n")
 end
@@ -143,20 +143,52 @@ function dev.exp(cpu, sel, n)
   return dev.chars(sel)
 end
 
--- how: "all" (every license bit), "none", or 92 hex digits.
+-- how: "all", "none", or 92 hex digits (raw bits, no side effects).
+-- "all" learns each missing license through the board's own routine
+-- 0x323910(rec8, id, 1, flags 1 = no LP cost), so its side effects run: the
+-- Quickening abilities, the Mist charge level, Espers. It keeps the game's
+-- rules: a Quickening (ids 0-0x11) belongs to one character and each holds at
+-- most 3; an Esper (0x12-0x1E) needs the Esper. Plain licenses it refuses are
+-- then set directly.
+local function hasbit(r, id)
+  return bit32.band(ffxii.read_u8(r + 0x194 + bit32.rshift(id, 3)), bit32.lshift(1, id % 8)) ~= 0
+end
 function dev.licenses(cpu, sel, how)
+  local out = {}
   for _, i in ipairs(dev.pick(sel)) do
     local r = dev.rec(i)
+    if how == "all" then
+      local forced = 0
+      for id = 0, 367 do
+        if not hasbit(r, id) then ffxii.call(cpu, dev.LEARN, r, id, 1, 1) end
+        if id >= 0x1F and not hasbit(r, id) then
+          local a = r + 0x194 + bit32.rshift(id, 3)
+          ffxii.write_u8(a, bit32.bor(ffxii.read_u8(a), bit32.lshift(1, id % 8)))
+          forced = forced + 1
+        end
+      end
+      local q, e = 0, 0
+      for id = 0, 0x11 do if hasbit(r, id) then q = q + 1 end end
+      for id = 0x12, 0x1E do if hasbit(r, id) then e = e + 1 end end
+      out[#out + 1] = string.format("%s: %d Quickenings, %d Espers, %d set directly", dev.names[i], q, e, forced)
+    end
     for k = 0, 45 do
+      if how == "all" then break end
       local b
-      if how == "all" then b = 0xFF
-      elseif how == "none" then b = 0
+      if how == "none" then b = 0
       else b = tonumber(string.sub(how, k * 2 + 1, k * 2 + 2), 16) or error("licenses: all, none or 92 hex digits") end
       ffxii.write_u8(r + 0x194 + k, b)
     end
+    -- Mist charge level (rec8+0x20, 0-3) gates Quickenings. Only the board's
+    -- learn routine 0x323910 raises it, to min(3, 0x324020 = count of learned
+    -- Quickening licenses, ids 0-0x11); it never lowers it. Do the same here.
+    local q = u32(ffxii.call(cpu, dev.QCOUNT, r))
+    if q > 3 then q = 3 end
+    if ffxii.read_u8(r + 0x20) < q then ffxii.write_u8(r + 0x20, q) end
     ffxii.call(cpu, dev.RECALC, r, 0)
   end
-  return dev.chars(sel)
+  out[#out + 1] = dev.chars(sel)
+  return table.concat(out, "\n")
 end
 
 -- Gives n of each id in [lo, hi] (mode set: set the count instead of adding).

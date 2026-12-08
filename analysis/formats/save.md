@@ -207,6 +207,16 @@ Found on the running recomp with write watches and the game's own menus;
   raise only); 0x2F8F20(level - 1) returns the EXP for a level;
   0x30FED0(record + 8, 0) recomputes stats from licenses and gear. The
   Status screen keeps its own copy and updates when it opens.
+- License learn (retail disassembly, 2026-12-08): 0x323910(record + 8, id,
+  learn 1 / unlearn 0, flags; bit 0 = no LP cost) returns 0 or -1. It asks
+  0x323D10 first (1 = already learned, 3 = a Quickening or Esper another
+  character holds, 4 = this character holds 3 Quickenings, 5 = Esper not
+  obtained, 2 = LP short; no board adjacency test), takes the cost byte
+  (entry + 4) from LP (record + 8 + 0x190, cap 99,999), sets the bit at
+  +0x194, teaches the ability for Quickening ids 0-0x11 (0x300B80) and the
+  Esper for 0x12-0x1E, then raises the Mist charge level byte at record + 8
+  + 0x20 to min(3, 0x324020) (0x324020 counts bits 0-17, the Quickenings);
+  it never lowers it. Ends with 0x30FED0(record + 8, 0x97).
 - Inventory counts: u16 array at VA 0x21B7054 (save copy VA 0x216ABC8);
   low 10 bits owned (cap 99), high 6 bits equipped. Index: items 0x00-0x3F
   as is, gear 0x1000-0x11A3 at id - 0x1000 + 0x40, loot from 0x2000 at

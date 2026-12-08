@@ -16,8 +16,9 @@ Dev powers (slot: 0-5 Vaan Ashe Fran Balthier Basch Penelo, a list 0,3, or all):
   level <slot> <L>             level up to L through the game's own level-up
                                (stat growth); EXP rises to L's threshold
   exp <slot> <n>               set EXP and level up to the level it reaches
-  licenses <slot> all|none|<92 hex>   license bits, then the game's stat
-                               recompute (all = every board square)
+  licenses <slot> all|none|<92 hex>   all learns through the board routine
+                               (Quickenings, Espers, Mist charge as in play);
+                               none or hex set raw bits; then stat recompute
   maxout [slot]                level 99 and every license
   give <id|lo-hi|name> [n] [set]   give n (1) through the game's handlers;
                                ids hex: 00xx items, 10xx-11xx weapons/armor/
