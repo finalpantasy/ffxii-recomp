@@ -23,7 +23,7 @@ The sole emitted `AddSub` occurrence at guest `0x787017` is another false-code e
 
 ## Slow generic paths with call sites
 
-The significant remaining generic gap is float-to-integer conversion. These helpers always use SoftFloat, even under lazy SSE flags:
+The significant generic gap found by this audit was float-to-integer conversion. Before the later `0053` lane patch, these helpers always used SoftFloat, even under lazy SSE flags:
 
 | Helper | Raw emitted calls | Hot owning function and exact guest sites |
 |---|---:|---|
@@ -35,7 +35,7 @@ Raw call counts include duplicate and discovered-only candidates; they are not e
 
 In the existing `prof-ab-generic.txt`, `f_004D7BF0` owns 20.02% and `f_0048AF70` 7.21% of game-thread busy samples. Conversion-related leaves total 12.10%: `CvtToI32Ool` 3.46%, `CvtToDqOol` 1.99%, `softfloat_roundToI32` 4.25%, and `f32_to_i32` 2.40%. On the render thread, `f_0020F3E0` owns 8.04% and `CvtToI64Ool` is 0.77%. Owner and leaf rankings are separate, so this does not attribute every conversion sample to a particular instruction. The machine was loaded; use these shares, not its FPS.
 
-Recommended optimization: add lazy native paths for all three helpers, retaining SoftFloat for exact MXCSR behavior. This is preferable to another single-routine override and belongs with the profiling work.
+Patch `0053` now adds lazy native paths while retaining SoftFloat for exact MXCSR behavior. All integer/SSE oracle modes pass and the full lazy oracle is 2.71% faster, but one C2 owner regresses and live validation is unavailable. See `analysis/kimi-conversion-fast-path.md`; this is a reviewable patch, not an FPS claim.
 
 ## Generic names that do not imply a slow path
 
