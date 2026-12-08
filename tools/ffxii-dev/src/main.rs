@@ -130,9 +130,32 @@ pub fn buttons(spec: &str) -> Result<u16, String> {
 
 pub fn stick(c: &mut Client, x: f64, y: f64, secs: f64) -> Result<String, String> {
     let v = |f: f64| (f.clamp(-1.0, 1.0) * 32767.0).round() as i32;
+    // Held for game frames, not wall time (30 per second of `secs`): under
+    // machine load the game drops to a few fps and a wall-time hold moves the
+    // player almost nowhere. Wall time is capped at 20x secs (min 30 s).
+    let want = (secs.max(0.0) * 30.0).round().max(1.0) as u64;
+    let start = frames(c)?;
     c.req(&format!("pad 0 {} {}", v(x), v(y)), None)?;
-    std::thread::sleep(Duration::from_secs_f64(secs.max(0.0)));
-    c.req("pad 0 0 0", None)
+    let t = Instant::now();
+    let cap = Duration::from_secs_f64((secs * 20.0).max(30.0));
+    let mut done = Ok(());
+    loop {
+        std::thread::sleep(Duration::from_millis(15));
+        match frames(c) {
+            Ok(f) if f >= start + want => break,
+            Ok(_) if t.elapsed() > cap => break,
+            Ok(_) => {}
+            Err(e) => { done = Err(e); break; }
+        }
+    }
+    c.req("pad 0 0 0", None)?;
+    done.map(|_| String::new())
+}
+
+/// Presented frames so far (from ping).
+pub fn frames(c: &mut Client) -> Result<u64, String> {
+    let p = c.req("ping", None)?;
+    p.split_whitespace().skip_while(|t| *t != "frames").nth(1).and_then(|n| n.parse().ok()).ok_or_else(|| format!("bad ping: {p}"))
 }
 
 /// Asks for the next frame as PPM, converts it to PNG at `out` (box-scaled
