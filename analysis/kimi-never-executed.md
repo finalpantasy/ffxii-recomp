@@ -170,6 +170,18 @@ The save-copy tool produced a story-4000, map `0x314`, entrance-0 save. It loade
 
 The seven-scenario union reaches **5,509** known functions; **29,674** are zero in every trace, with 12,280,900 bounding-span bytes. All 12 remaining original candidates stay zero. This covers the map and counter placement, not an actual airship flight.
 
+### Airship fare and map-transition trace
+
+A fare-path attempt with tracing enabled at the counter remained on map `0x314` with transition flags and was rejected as a flight. A second run completed the counter confirmation without tracing and reached map `0x7C`; tracing then ran for 30 seconds and stopped by PID 21700, with no FATAL or Unimplemented line.
+
+| Metric | Airship map-transition trace |
+|---|---:|
+| Known functions reached | 1,985 |
+| Additional discovered-only rows | 13 |
+| Known functions zero | 33,198 |
+
+Flags remained `0x139F43`, so this is evidence for the fare/map-transition path only, not a playable airship interior or completed flight. The eight-scenario union reaches **5,691** known functions; **29,492** are zero in every trace, with 12,212,481 bounding-span bytes. All 12 remaining original candidates stay zero.
+
 ## Requested systems and how to reach the next evidence
 
 Use `ffxii-dev` on ports 7770–7779. These setups are for new runs with entry watches armed before the action. They do not retrofit function coverage onto old logs.
