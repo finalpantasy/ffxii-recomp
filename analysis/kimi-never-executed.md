@@ -206,6 +206,18 @@ The write closes five more candidates: `0x581DA0` (6 calls), `0x583D60` (1), `0x
 
 This verifies a real crystal save write and codec-valid output, but not yet readback from that slot.
 
+### Save-slot readback
+
+The readback run showed the new slot 001 selected, loaded it with tracing active, and reached **“Load complete”** in `readback-loaded.png`. It stopped by PID 59696 with no FATAL or Unimplemented line.
+
+| Metric | Readback trace |
+|---|---:|
+| Known functions reached | 2,931 |
+| Additional discovered-only rows | 15 |
+| Known functions zero | 32,252 |
+
+A post-overlay field-position check was too early and returned no position. A second attempt stayed on the title and is rejected. Accordingly, this proves slot readback through load completion, **not** a verified return to the field. The 12-trace union reaches **6,295** known functions; **28,888** are zero in every trace, with 11,909,790 bounding-span bytes. None of the seven remaining original candidates ran in this readback.
+
 ## Requested systems and how to reach the next evidence
 
 Use `ffxii-dev` on ports 7770–7779. These setups are for new runs with entry watches armed before the action. They do not retrofit function coverage onto old logs.
