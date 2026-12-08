@@ -179,8 +179,15 @@ pub fn warp(c: &mut Client, map: u32, ent: u32, reload: bool) -> Result<String, 
     tap(c, 0x2000)?; // B: confirm
     wait_flags(c, |f| f == "339F43", 120)?;
     std::thread::sleep(std::time::Duration::from_secs(3));
-    for _ in 0..3 {
-        tap(c, 0x2000)?; // Continue, newest slot, Yes
+    // B for Continue, newest slot and Yes, then again for any "Load
+    // complete." box: keep tapping while the flags still read title. The
+    // flags stay 339F43 until that box is closed (c84 stalled there).
+    let t = Instant::now();
+    while flags(c)? == "339F43" {
+        if t.elapsed().as_secs() > 120 {
+            return Err("warp: still on the title or load screen after 120 s".into());
+        }
+        tap(c, 0x2000)?;
         std::thread::sleep(std::time::Duration::from_secs(3));
     }
     wait_flags(c, |f| f != "339F43" && f != "139B43", 180)?;
