@@ -452,13 +452,38 @@ end
 dev.ACTEXEC = 0x385F60
 function dev.actwatch()
   if ACT_HOOK then return "already watching" end
-  dev.acts = {}
+  dev.acts, dev.foes = {}, {}
   ACT_HOOK = ffxii.hook(dev.ACTEXEC, function(cpu, original)
     local id = cpu.rcx % 65536
     dev.acts[id] = (dev.acts[id] or 0) + 1
+    -- rdx = user record, r8 = target record; foe records have byte +5 = 1
+    -- (same layout as party records: max HP +0x24, HP +0x48)
+    for _, v in ipairs({cpu.rdx, cpu.r8}) do
+      if v > 0x10000 and v < 0x100000000 then
+        local ok, f = pcall(ffxii.read_u8, v + 5)
+        if ok and f == 1 then
+          dev.foes[v] = true
+          if dev.pin and ffxii.read_u32(v + 0x48) > 0 then
+            ffxii.write_u32(v + 0x24, dev.pin)
+            ffxii.write_u32(v + 0x48, dev.pin)
+          end
+        end
+      end
+    end
     return original(cpu)
   end)
   return ACT_HOOK and "watching actions" or "could not hook 0x385F60"
+end
+-- Keep every foe seen by the executor at hp (max and current) so it survives
+-- a sweep; dev.pinfoes() stops. Foes already at 0 HP are left dead.
+function dev.pinfoes(hp)
+  dev.actwatch()
+  dev.pin = hp
+  local o = {}
+  for v in pairs(dev.foes) do
+    o[#o + 1] = string.format("foe %X hp %d/%d", v, ffxii.read_u32(v + 0x48), ffxii.read_u32(v + 0x24))
+  end
+  return (hp and ("pinning foes at " .. hp) or "foes unpinned") .. "\n" .. table.concat(o, "\n")
 end
 function dev.actcounts()
   local ids = {}
