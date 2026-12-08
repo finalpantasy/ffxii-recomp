@@ -144,6 +144,20 @@ The five-scenario union reaches **4,970** known functions; **30,213** are zero i
 
 This verifies the late map's executed code, not a coherent full late-game playthrough or all of its optional events.
 
+### Trial Mode combat trace
+
+The title UI entered Trial Mode from Load with one D-pad-down step. The run selected the Ozmone save, accepted the load-complete prompt, and transitioned through map `0x483` loading into visible live combat against Dire Rat. `trial-stage3.png` confirms the battle, party, and combat log; state flags were 0. Tracing ran for 30 seconds and stopped by PID 47156, with no FATAL or Unimplemented line.
+
+| Metric | Trial trace |
+|---|---:|
+| Known functions reached | 4,610 |
+| Additional discovered-only rows | 58 |
+| Known functions zero | 30,573 |
+
+The six-scenario union reaches **5,465** known functions; **29,718** are zero in every trace, with 12,285,661 bounding-span bytes. All 12 remaining original candidates stay zero in Trial Mode too. The six-column map covers title/loading, field, menu, ordinary battle, late-story field, and Trial combat.
+
+This verifies Trial entry and live stage combat, not a stage clear, Trial save warning, or every stage.
+
 ## Requested systems and how to reach the next evidence
 
 Use `ffxii-dev` on ports 7770–7779. These setups are for new runs with entry watches armed before the action. They do not retrofit function coverage onto old logs.
