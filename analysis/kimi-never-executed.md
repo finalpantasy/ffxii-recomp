@@ -20,7 +20,7 @@ Byte span is `max - min + 1` from `analysis/maps/functions.tsv`, including trail
 
 | Rank | Function | Bytes | Group confidence | Static reachability / next trigger |
 |---:|---|---:|---|---|
-| 1 | `0x002CF940` | 929 | Unassigned | Task handler created by `0x2CF8B0`; creators at `0x280E78`, `0x281A16`, `0x57B965`. Exercise the associated task/menu lifecycle. |
+| 1 | `0x002CF940` | 929 | Menus/task; reached later | Task handler created by `0x2CF8B0`; creators at `0x280E78`, `0x281A16`, `0x57B965`. **Reached 7,204 times in the later menu trace.** |
 | 2 | `0x00581DA0` | 640 | Save/load UI, probable | Save-block consumer called by `0x581B70`; drive different UI state/index branches. |
 | 3 | `0x00583D60` | 622 | Save/load UI, probable | Called at `0x581EE7` and `0x5844BE`; try empty/occupied slots, overwrite, and selections. |
 | 4 | `0x00394130` | 530 | Unassigned | Task handler created at `0x39464D`; feature not identified. |
@@ -101,6 +101,20 @@ The field log has no FATAL or Unimplemented line. All 13 original candidates are
 Merging `full.tsv` and `field-on-demand.tsv` gives 3,527 known functions reached in the union and **31,656 zero in both** (17,327,205 bounding-span bytes). The combined TSV retains separate `run_1` and `run_2` call counts, so later merges can distinguish scenario-specific zeroes. The largest shared-zero single-chunk entries are the title/loading table above except `0x25E4C0`, which ran in the field and is no longer in the shared-zero set.
 
 This is now a reproducible title/loading + field map, not yet battle, menu, Trial Mode, or full-campaign coverage.
+
+### On-demand menu trace
+
+A separate run loaded save 029, opened the party-assignment menu, and confirmed flags `0x100203` on map `0x215` before tracing. It ran for 30 seconds and stopped by PID 63532, with no FATAL or Unimplemented line.
+
+| Metric | Menu trace |
+|---|---:|
+| Known functions reached | 1,421 |
+| Additional discovered-only rows | 12 |
+| Known functions zero | 33,762 |
+
+The title/loading + field + menu union reaches **3,560** known functions; **31,623** are zero in all three. Per-scenario columns are retained in `title-field-menu-map.tsv`.
+
+`0x2CF940` ran **7,204 times** in the menu, closing the largest original zero-entry candidate and confirming its task/menu lifecycle. The other 12 original candidates remain zero in every completed observation. The current shared-zero set therefore excludes `0x2CF940`.
 
 ## Requested systems and how to reach the next evidence
 
