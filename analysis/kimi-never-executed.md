@@ -21,14 +21,14 @@ Byte span is `max - min + 1` from `analysis/maps/functions.tsv`, including trail
 | Rank | Function | Bytes | Group confidence | Static reachability / next trigger |
 |---:|---|---:|---|---|
 | 1 | `0x002CF940` | 929 | Menus/task; reached later | Task handler created by `0x2CF8B0`; creators at `0x280E78`, `0x281A16`, `0x57B965`. **Reached 7,204 times in the later menu trace.** |
-| 2 | `0x00581DA0` | 640 | Save/load UI, probable | Save-block consumer called by `0x581B70`; drive different UI state/index branches. |
-| 3 | `0x00583D60` | 622 | Save/load UI, probable | Called at `0x581EE7` and `0x5844BE`; try empty/occupied slots, overwrite, and selections. |
+| 2 | `0x00581DA0` | 640 | Save/load UI; reached | **6 calls in the confirmed save write.** |
+| 3 | `0x00583D60` | 622 | Save/load UI; reached | **1 call in the confirmed save write.** |
 | 4 | `0x00394130` | 530 | Unassigned | Task handler created at `0x39464D`; feature not identified. |
-| 5 | `0x00581B70` | 514 | Save/load UI, probable | Callback registered at `0x581B2A`; exercise its eight state branches. |
-| 6 | `0x00580CD0` | 472 | Menus/UI, probable | `message == 15` branch at `0x5804D0`; open/close the owning UI and its message-15 lifecycle. |
+| 5 | `0x00581B70` | 514 | Save/load UI; reached | **7 calls in the confirmed save write.** |
+| 6 | `0x00580CD0` | 472 | Menus/UI; reached | **1 call in the confirmed save write.** |
 | 7 | `0x00229B40` | 469 | Save/load | Conditional call at `0x3147BB`; compare New Game, ordinary load, and Trial save 027. |
 | 8 | `0x0057E310` | 436 | Menus/UI, probable | Task lifecycle helper called at `0x57E51B`/`0x57E5E6`; enter and leave the owning task/UI. |
-| 9 | `0x005819F0` | 372 | Save/load UI, probable | Child task handler created around `0x580FFF`; exercise the parent UI flow. |
+| 9 | `0x005819F0` | 372 | Save/load UI; reached | **44 calls in the confirmed save write.** |
 | 10 | `0x005844A0` | 223 | Save/load | Called at `0x27F953` and `0x3147DF`; repeat load variants with `0x229B40`. |
 | 11 | `0x00583C00` | 166 | Save/load UI, probable | Conditional on global `0x2CA99B8`; activate the corresponding UI/object branch. |
 | 12 | `0x002EF300` | 65 | Unassigned | Content-specific call at `0x50D9C1`; not demonstrably save-screen code. |
@@ -114,7 +114,7 @@ A separate run loaded save 029, opened the party-assignment menu, and confirmed 
 
 The title/loading + field + menu union reaches **3,560** known functions; **31,623** are zero in all three. Per-scenario columns are retained in `title-field-menu-map.tsv`.
 
-`0x2CF940` ran **7,204 times** in the menu, closing the largest original zero-entry candidate and confirming its task/menu lifecycle. The other 12 original candidates remain zero in every completed observation. The current shared-zero set therefore excludes `0x2CF940`.
+`0x2CF940` ran **7,204 times** in the menu, closing the largest original zero-entry candidate and confirming its task/menu lifecycle. The other 12 original candidates remained zero through the title/loading, field, and menu observations. The later confirmed save write closes five of them.
 
 ### On-demand battle trace
 
@@ -188,7 +188,23 @@ The known crystal `0x100014` opened a visible file list on unused slot 001, conf
 
 A second run traced slot selection and confirmation input for 30 seconds, reaching 1,690 known functions and 13 discovered-only rows, with no FATAL or Unimplemented line. **No `FFXII_001` was created**, so this is not save-write or readback evidence. That attempt remains a UI-interaction trace only.
 
-The ten-trace union reaches **5,743** known functions; **29,440** are zero in every trace, with 12,199,079 bounding-span bytes. All 12 remaining original candidates stay zero. Actual save write/readback remains open and needs a less timing-sensitive confirmation sequence.
+The ten-trace union reaches **5,743** known functions; **29,440** are zero in every trace, with 12,199,079 bounding-span bytes. All 12 remaining original candidates stay zero. Actual readback remains open. The later interactive write below succeeded where these fixed-delay attempts failed.
+
+### Confirmed crystal save write
+
+The successful interactive sequence exposed the exact blockers in the earlier fixed scripts: after choosing the crystal's Yes, a **“Checking save data”** modal must finish before slot input. Selecting unused slot 001 then opens a confirmation that defaults to **No**; one D-pad-up followed by B selects Yes. Tracing was active from the ready slot list through the write.
+
+`save-write-complete.png` shows “Save complete” and the Ozmone entry in slot 001. The process stopped by PID 62528. The new `FFXII_001` is 9,987 bytes encoded and passes `ffxii-story inspect`: 353,936 bytes decoded, rotation 17, story 1660, map `0x215`, entrance 9, CRC `EE36DE09`. The run has no FATAL or Unimplemented line.
+
+| Metric | Confirmed save-write trace |
+|---|---:|
+| Known functions reached | 1,923 |
+| Additional discovered-only rows | 13 |
+| Known functions zero | 33,260 |
+
+The write closes five more candidates: `0x581DA0` (6 calls), `0x583D60` (1), `0x581B70` (7), `0x580CD0` (1), and `0x5819F0` (44). **Seven** original candidates remain unreached. The 11-trace union reaches **5,803** known functions, with **29,380** zero in every trace and 12,185,466 bounding-span bytes.
+
+This verifies a real crystal save write and codec-valid output, but not yet readback from that slot.
 
 ## Requested systems and how to reach the next evidence
 
