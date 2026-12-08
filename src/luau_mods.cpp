@@ -22,6 +22,11 @@
 
 namespace ffxii::luau {
 
+// Optional guest range check for ffxii.read_*/write_* (native build:
+// committed pages, writable for writes). Null: no check (the mod lab arena).
+bool (*g_range_ok)(uint64_t va, uint64_t len, bool write) = nullptr;
+void SetRangeCheck(bool (*ok)(uint64_t, uint64_t, bool)) { g_range_ok = ok; }
+
 namespace {
 
 constexpr int kCpuTag = 1;
@@ -275,8 +280,10 @@ int Call(lua_State* L) {
 
 template <class T>
 int Read(lua_State* L) {
+  const uint64_t va = ToU64(luaL_checknumber(L, 1));
+  if (g_range_ok && !g_range_ok(va, sizeof(T), false)) luaL_error(L, "read of unmapped guest address 0x%llx", (unsigned long long)va);
   T v;
-  std::memcpy(&v, ModOf(L)->api->guest_ptr(ToU64(luaL_checknumber(L, 1))), sizeof v);
+  std::memcpy(&v, ModOf(L)->api->guest_ptr(va), sizeof v);
   lua_pushnumber(L, double(v));
   return 1;
 }
@@ -288,6 +295,7 @@ int Write(lua_State* L) {
   T v;
   if constexpr (std::is_floating_point_v<T>) v = T(d);
   else v = T(ToU64(d));
+  if (g_range_ok && !g_range_ok(va, sizeof(T), true)) luaL_error(L, "write to unmapped or read-only guest address 0x%llx", (unsigned long long)va);
   std::memcpy(ModOf(L)->api->guest_ptr(va), &v, sizeof v);
   return 0;
 }

@@ -42,6 +42,10 @@ void SetTestClock(TestClock fn);
 namespace {
 
 std::atomic<uint64_t> g_player_pos{0};  // guest address of the player's x, y, z
+// Talk-search candidates (actor b -> its position pb, steady ns last seen),
+// for the dev port's `npcs`.
+std::mutex g_cand_mu;
+std::map<uint64_t, std::pair<uint64_t, int64_t>> g_cand;
 std::atomic<uint64_t> g_talk_target{0};  // last value 2647D0 returned
 std::atomic<uint32_t> g_flags{~0u};      // last value 2E0FA0 returned
 std::atomic<int64_t> g_search_ns{0};     // steady-clock time of the last talk search
@@ -123,6 +127,26 @@ namespace recomp::ffxii {
 // Guest address of the player's x, y, z (floats), 0 until the first talk
 // search runs in the field. Read by the dev port's `pos`.
 uint64_t PlayerPosVa() { return g_player_pos.load(std::memory_order_relaxed); }
+
+// Actors the talk search compared with the player in the last 2 s: {actor,
+// guest address of its x, y, z}. Older entries are dropped.
+std::vector<std::pair<uint64_t, uint64_t>> TalkCandidates() {
+  std::vector<std::pair<uint64_t, uint64_t>> v;
+  const int64_t now = NowNs();
+  std::lock_guard<std::mutex> lk(g_cand_mu);
+  for (auto it = g_cand.begin(); it != g_cand.end();) {
+    if (now - it->second.second > 2'000'000'000) {
+      it = g_cand.erase(it);
+    } else {
+      v.emplace_back(it->first, it->second.first);
+      ++it;
+    }
+  }
+  return v;
+}
+
+// Last value the talk-target query (2647D0) returned; 0 = nothing in range.
+uint64_t TalkTarget() { return g_talk_target.load(std::memory_order_relaxed); }
 
 // FFXII_SPEEDLOG=1: once per 60 ticks (1 s of game time), log the camera's
 // path length and the camera's summed turn over those ticks, with the frames
@@ -387,8 +411,10 @@ void f_002647D0(Ctx& c) {
   if (!On()) return;
   static uint64_t prev = ~0ull;
   if (c.rax != prev) {
-    std::fprintf(stderr, "[probe] talk target 0x%llx -> 0x%llx\n", (unsigned long long)prev,
-                 (unsigned long long)c.rax);
+    float px = 0, pz = 0;
+    PlayerXZ(&px, &pz);
+    std::fprintf(stderr, "[probe] talk target 0x%llx -> 0x%llx at player %.2f %.2f\n", (unsigned long long)prev,
+                 (unsigned long long)c.rax, px, pz);
     prev = c.rax;
   }
   MaybeFlush();
@@ -402,6 +428,10 @@ void f_003DA5A0(Ctx& c) {
   if (ret == 0x25BC76) {  // talk search: a = player
     g_player_pos.store(c.r8, std::memory_order_relaxed);
     g_search_ns.store(NowNs(), std::memory_order_relaxed);
+    uint64_t cb;
+    std::memcpy(&cb, recomp::g_guest_base + c.rsp + 0x28, 8);
+    std::lock_guard<std::mutex> lk(g_cand_mu);
+    g_cand[c.r9] = {cb, NowNs()};
   }
   if (!On()) return f_003DA5A0_lifted(c);
   const uint64_t a = c.rdx, pa = c.r8, b = c.r9;

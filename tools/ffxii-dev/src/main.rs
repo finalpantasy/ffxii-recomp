@@ -3,6 +3,7 @@
 //! The same commands are MCP tools under `ffxii-dev mcp` (mcp.rs).
 
 mod mcp;
+mod walk;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -32,6 +33,17 @@ Live game (needs a recomp started with FFXII_DEVPORT):
                                use this in menus: wall-time presses drop or repeat
                                when the game runs slowly
   stick <x> <y> [secs]         left stick, -1..1, up positive
+  walkto <x> <z> [tol] [secs]  walk to a ground point with pos feedback (tol 1.0,
+                               secs 60); the stick map is measured, not assumed
+  walk <dx> <dz> [tol] [secs]  same, relative to the current position
+  warp <map hex> [ent] [armed] load map (ids: analysis maps.tsv) at entrance ent by
+                               exiting to title and reloading the newest save;
+                               armed: only arm it for the next map load
+  tp <x> <z> [y]               short teleport in open ground, y kept (pauses,
+                               rewrites the position
+                               record, runs one frame)
+  npcs                         actors the talk search sees: address of x y z, distance
+  find <lo> <hi> <hex> [align] guest addresses holding a byte pattern (64 max)
   key <name> [secs]            SDL key name (Return, Escape, Up, ...)
   shot <out.png> [scale]       next presented frame as PNG (scale 2 = half size)
   pause | resume | step [n]    hold the game thread at the frame limiter
@@ -440,7 +452,16 @@ fn main() {
         _ => {
             let mut c = Client::connect(port).unwrap_or_else(|e| die(e));
             match cmd.as_str() {
-                "ping" | "pause" | "resume" | "pos" => c.req(&cmd, None),
+                "ping" | "pause" | "resume" | "pos" | "npcs" => c.req(&cmd, None),
+                "find" => c.req(&format!("find {}", args.join(" ")), None),
+                "tp" => (|| -> Result<String, String> {
+                    let n = |i: usize, w: &str| need(i, w).parse::<f64>().map_err(|e| e.to_string());
+                    walk::tp(&mut c, n(0, "x")?, n(1, "z")?, a(2).and_then(|s| s.parse().ok()))
+                })(),
+                "warp" => match u32::from_str_radix(need(0, "map hex").trim_start_matches("0x"), 16) {
+                    Ok(m) => walk::warp(&mut c, m, a(1).and_then(|s| s.parse().ok()).unwrap_or(0), a(2) != Some("armed")),
+                    Err(e) => Err(e.to_string()),
+                },
                 "step" => c.req(&format!("step {}", a(0).unwrap_or("1")), None),
                 "lua" => {
                     let code = match need(0, "code") {
@@ -467,6 +488,17 @@ fn main() {
                     Err(e) => Err(e),
                 },
                 "stick" => stick(&mut c, need(0, "x").parse().unwrap_or(0.0), need(1, "y").parse().unwrap_or(0.0), a(2).and_then(|s| s.parse().ok()).unwrap_or(0.5)),
+                "walkto" | "walk" => (|| -> Result<String, String> {
+                    let f = |i: usize, d: f64| a(i).and_then(|s| s.parse::<f64>().ok()).unwrap_or(d);
+                    let (mut x, mut z) = (need(0, "x").parse::<f64>().map_err(|e| e.to_string())?, need(1, "z").parse::<f64>().map_err(|e| e.to_string())?);
+                    if cmd == "walk" {
+                        let p = walk::pos(&mut c)?;
+                        x += p[0];
+                        z += p[2];
+                    }
+                    walk::walkto(&mut c, x, z, f(2, 1.0), f(3, 60.0)).map(|s| s + "
+")
+                })(),
                 "key" => c.req(&format!("key {} {}", need(0, "name"), a(1).unwrap_or("0.15")), None),
                 "pad" => c.req(&format!("pad {}", args.join(" ")), None),
                 "shot" => {

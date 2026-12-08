@@ -31,11 +31,13 @@ fn tools() -> Value {
         {"name": "game_input", "description": "Input: press pad buttons (a b x y lb rb back start ls rs dpup dpdown dpleft dpright, joined with +; press counts game frames: hold (3) then gap (4), reliable at any frame rate), move the left stick (x, y in -1..1, up positive) for secs, or press a keyboard key by SDL name (Return, Escape, Up). Prompts in this game open with key Return, move with the pad d-pad.",
          "inputSchema": {"type": "object", "required": ["kind"], "properties": {
             "kind": {"enum": ["press", "stick", "key"]}, "buttons": {"type": "string"}, "key": {"type": "string"},
-            "x": {"type": "number"}, "y": {"type": "number"}, "secs": {"type": "number"}, "hold": {"type": "integer"}, "gap": {"type": "integer"}, "port": port}}},
+            "y": {"type": "number"}, "x": {"type": "number"}, "y": {"type": "number"}, "secs": {"type": "number"}, "hold": {"type": "integer"}, "gap": {"type": "integer"}, "port": port}}},
         {"name": "game_shot", "description": "Screenshot of the next presented frame (PNG). scale 2 (default) is half size.",
          "inputSchema": {"type": "object", "properties": {"scale": {"type": "integer"}, "path": {"type": "string"}, "port": port}}},
         {"name": "game_time", "description": "Pause the game thread at the frame limiter, resume it, or step n frames (requests still run while paused).",
-         "inputSchema": {"type": "object", "required": ["op"], "properties": {"op": {"enum": ["pause", "resume", "step"]}, "frames": {"type": "integer"}, "port": port}}}
+         "inputSchema": {"type": "object", "required": ["op"], "properties": {"op": {"enum": ["pause", "resume", "step"]}, "frames": {"type": "integer"}, "port": port}}},
+        {"name": "game_nav", "description": "Move around without playing. warp: load map `map` (hex id from coverage-run/maps.tsv, e.g. 122 = Rabanastre Muthru Bazaar) at entrance `ent` by exiting to title and reloading the newest save (armed: true only arms it for the next map load). tp: teleport the player to ground point x, z (y kept unless given). walkto: walk to ground point x, z with position feedback (camera-calibrated stick). npcs: actors the talk search sees near the player with their positions, nearest first, plus the current talk target (non-zero = pressing B talks). find: guest addresses in [lo, hi) holding hex bytes.",
+         "inputSchema": {"type": "object", "required": ["op"], "properties": {"op": {"enum": ["warp", "tp", "walkto", "npcs", "find"]}, "map": {"type": "string"}, "ent": {"type": "integer"}, "armed": {"type": "boolean"}, "x": {"type": "number"}, "z": {"type": "number"}, "tol": {"type": "number"}, "secs": {"type": "number"}, "lo": {"type": "string"}, "hi": {"type": "string"}, "hex": {"type": "string"}, "align": {"type": "integer"}, "port": port}}}
     ])
 }
 
@@ -78,6 +80,20 @@ fn call(name: &str, a: &Value, default_port: u16) -> Result<Value, String> {
             let pos = c.req("pos", None).unwrap_or_else(|e| e);
             Ok(text(format!("{}player {}", p, pos)))
         }
+        "game_nav" => match a["op"].as_str() {
+            Some("warp") => {
+                let m = a["map"].as_str().ok_or("map is required")?.trim_start_matches("0x");
+                let m = u32::from_str_radix(m, 16).map_err(|e| e.to_string())?;
+                crate::walk::warp(&mut c, m, a["ent"].as_u64().unwrap_or(0) as u32, !a["armed"].as_bool().unwrap_or(false)).map(text)
+            }
+            Some("walkto") => crate::walk::walkto(&mut c, a["x"].as_f64().ok_or("x is required")?, a["z"].as_f64().ok_or("z is required")?,
+                                                  a["tol"].as_f64().unwrap_or(1.0), a["secs"].as_f64().unwrap_or(60.0)).map(text),
+            Some("tp") => crate::walk::tp(&mut c, a["x"].as_f64().ok_or("x is required")?, a["z"].as_f64().ok_or("z is required")?, a["y"].as_f64()).map(text),
+            Some("npcs") => c.req("npcs", None).map(text),
+            Some("find") => c.req(&format!("find {} {} {} {}", a["lo"].as_str().unwrap_or("1000000"), a["hi"].as_str().unwrap_or("16000000"),
+                                           a["hex"].as_str().ok_or("hex is required")?, a["align"].as_u64().unwrap_or(1)), None).map(text),
+            _ => Err("op must be warp, tp, walkto, npcs or find".into()),
+        },
         "game_lua" => {
             c.lua(crate::PRELUDE)?;
             c.lua(a["code"].as_str().ok_or("code is required")?).map(text)

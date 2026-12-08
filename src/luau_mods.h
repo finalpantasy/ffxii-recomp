@@ -72,4 +72,8 @@ bool NativeSupported();
 // (the mod lab resets its hook table first); the game never unloads.
 void Unload(std::shared_ptr<Mod>& mod);
 
+// Installs the guest range check used by ffxii.read_* and ffxii.write_*;
+// a failed check raises a Luau error instead of touching the memory.
+void SetRangeCheck(bool (*ok)(uint64_t va, uint64_t len, bool write));
+
 }  // namespace ffxii::luau

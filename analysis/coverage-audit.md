@@ -228,7 +228,7 @@ Runs dev2-dev6 in `lanes/coverage-run`, hidden, muted, 800x600 low settings. 0 F
 | Save crystal: save to slot 001, exit to title, load it back | Clean (dev4). Same position (421.65, 0, 157.18), party intact. |
 | Battle Items command (Hi-Potion on a party member) | Clean (dev4). HP 500 -> 2597. |
 | Battle menu: Magicks & Technicks categories, Items list, target select | Navigation works. Balthier's magick lists do not open (likely empty). A player-cast magick is still unchecked. |
-| Shop buy/sell | Not reached. Warp works (0x121 North End, 0x314 Aerodrome, 0x122 spawns at 32.9, -9, 63.0); no shop walked to yet. |
+| Shop buy/sell | Clean (dev9). Muthru Bazaar (map 122) Clan Provisioner at (33.7, 101.8): bought an accessory (gil 76845 -> 75645), sold a bow (75645 -> 75870), shop closed back to the field. Reached with `warp 122 0 armed` and `walkto`. |
 
 Gotchas:
 - Slot FFXII_000 is the autosave; zone changes overwrite it. Seed dirs copied from a run can carry a stale autosave. data-029 was restored from `build/run/saves/steam/FFXII_029`.

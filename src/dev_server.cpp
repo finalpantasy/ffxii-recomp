@@ -21,6 +21,8 @@
 //   pos                       player x y z (field only)
 //   tap <buttons> [hold] [gap] holds pad buttons for hold game frames (3), releases,
 //                             waits gap frames (4); reliable at any frame rate
+//   npcs                      actors the talk search sees, nearest first
+//   find <lo> <hi> <hex> [al] guest addresses of a byte pattern (64 max)
 //   key <name> <secs>         presses an SDL-named key ("Return", "Escape")
 //   shot <path>               writes the next presented frame as PPM
 //   pause | resume | step <n> holds the game thread at the frame limiter;
@@ -30,8 +32,10 @@
 // which runs every frame in every game mode. While paused the thread waits
 // there and still serves requests; a shot while paused steps two frames.
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -43,6 +47,8 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #if defined(_WIN32)
 #include <winsock2.h>
@@ -79,6 +85,8 @@ uint64_t FrameDumpsDone();
 
 namespace recomp::ffxii {
 uint64_t PlayerPosVa();  // probe.cpp
+std::vector<std::pair<uint64_t, uint64_t>> TalkCandidates();
+uint64_t TalkTarget();
 }
 
 namespace recomp::gen {
@@ -246,6 +254,84 @@ bool Handle(Reader& r, const std::string& line) {
     char b[128];
     std::snprintf(b, sizeof b, "%.2f %.2f %.2f @%llX\n", p[0], p[1], p[2], (unsigned long long)va);
     return Reply(s, true, b);
+  }
+  if (c == "npcs") {
+    // Actors the talk search compared with the player in the last 2 s,
+    // nearest first: actor, address of its x y z, position, distance.
+    const uint64_t pva = ::recomp::ffxii::PlayerPosVa();
+    if (!pva || !GuestRangeOk(pva, 12, false)) return Reply(s, false, "no player position yet (field only)\n");
+    std::string out;
+    const bool ran = OnGame([&] {
+      float p[3];
+      std::memcpy(p, g_api->guest_ptr(pva), sizeof p);
+      struct Row { double d; uint64_t b, pb; float q[3]; };
+      std::vector<Row> rows;
+      for (const auto& [b, pb] : ::recomp::ffxii::TalkCandidates()) {
+        // The actor's x y z sit at +0xB0; the fifth search argument is not a
+        // position.
+        (void)pb;
+        if (!GuestRangeOk(b + 0xB0, 12, false)) continue;
+        Row r{0, b, b + 0xB0, {}};
+        std::memcpy(r.q, g_api->guest_ptr(b + 0xB0), sizeof r.q);
+        const double dx = r.q[0] - p[0], dz = r.q[2] - p[2];
+        r.d = std::sqrt(dx * dx + dz * dz);
+        rows.push_back(r);
+      }
+      std::sort(rows.begin(), rows.end(), [](const Row& x, const Row& y) { return x.d < y.d; });
+      char b[160];
+      std::snprintf(b, sizeof b, "player %.2f %.2f %.2f talk-target %llx\n", p[0], p[1], p[2],
+                    (unsigned long long)::recomp::ffxii::TalkTarget());
+      out = b;
+      for (const Row& r : rows) {
+        std::snprintf(b, sizeof b, "%llx @%llx %.2f %.2f %.2f d=%.2f\n", (unsigned long long)r.b,
+                      (unsigned long long)r.pb, r.q[0], r.q[1], r.q[2], r.d);
+        out += b;
+      }
+    });
+    return ran ? Reply(s, true, out) : Reply(s, false, "game thread reached no frame in 15 s\n");
+  }
+  if (c == "find") {
+    // find <lo hex> <hi hex> <hex bytes> [align]: searches committed guest
+    // pages in [lo, hi) for the bytes; up to 64 hits, at multiples of align.
+    unsigned long long lo = 0, hi = 0;
+    unsigned align = 1;
+    char pat[1024] = {};
+    std::string needle;
+    if (std::sscanf(args, "%llx %llx %1023s %u", &lo, &hi, pat, &align) < 3 || hi <= lo ||
+        !Unhex(pat, needle) || needle.empty())
+      return Reply(s, false, "usage: find <lo hex> <hi hex> <hex bytes> [align]\n");
+    if (!align) align = 1;
+    std::string out;
+    int hits = 0;
+    const bool ran = OnGame([&] {
+      constexpr uint64_t kPg = 0x1000;
+      const std::boyer_moore_horspool_searcher se(needle.begin(), needle.end());
+      for (uint64_t a = lo & ~(kPg - 1); a < hi && hits < 64;) {
+        if (!GuestRangeOk(a, kPg, false)) {
+          a += kPg;
+          continue;
+        }
+        uint64_t e = a;
+        while (e < hi && GuestRangeOk(e, kPg, false)) e += kPg;
+        const char* base = static_cast<const char*>(g_api->guest_ptr(a));
+        const char* end = base + (e - a);
+        for (const char* q = base; hits < 64;) {
+          q = std::search(q, end, se);
+          if (q == end) break;
+          const uint64_t va = a + uint64_t(q - base);
+          if (va >= lo && va < hi && va % align == 0) {
+            char b[32];
+            std::snprintf(b, sizeof b, "%llX\n", (unsigned long long)va);
+            out += b;
+            ++hits;
+          }
+          ++q;
+        }
+        a = e;
+      }
+    });
+    if (!ran) return Reply(s, false, "game thread reached no frame in 15 s\n");
+    return Reply(s, true, out.empty() ? "no hits\n" : out);
   }
   if (c == "lua") {
     const size_t n = std::strtoull(args, nullptr, 10);
@@ -426,6 +512,7 @@ void Start(const ffxii_api* api) {
   g_api = api;
   std::string err;
   luau::Options opt;
+  luau::SetRangeCheck(GuestRangeOk);
   g_mod = luau::LoadSource(api, "dev", "", opt, err);
   if (!g_mod) {
     std::fprintf(stderr, "[dev] Luau state failed: %s\n", err.c_str());

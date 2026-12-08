@@ -25,6 +25,8 @@ n-byte body.
 | `pad <bits> lx ly rx ry lt rt` | hold the virtual pad state |
 | `press <bits> <secs>` | press and release pad buttons |
 | `tap <bits> [hold] [gap]` | press for `hold` game frames (3), release, wait `gap` frames (4); blocks until done |
+| `npcs` | actors the talk search compared with the player in the last 2 s, nearest first (address of x y z, position, distance), plus the current talk target |
+| `find <lo> <hi> <hex> [align]` | guest addresses in [lo, hi) holding the bytes, committed pages only, 64 hits max |
 | `key <name> <secs>` | SDL key down/up on the game window |
 | `shot <path>` | write the next presented frame as PPM |
 | `pause` / `resume` / `step <n>` | hold the game thread at the frame limiter |
@@ -134,3 +136,13 @@ long, auto-repeat in lists. Use `tap` for menus: it counts game frames, so it
 behaves the same at any frame rate, and it works while paused. MCP
 `game_input` `press` uses `tap`. Keys still work for the title and load
 screens; give them 0.5 s or more under load.
+
+## Getting around
+
+- `ffxii-dev warp 122 [ent]` loads a map by id (`lanes/coverage-run/maps.tsv`; 122 is Rabanastre / Muthru Bazaar) through Exit to Title and the newest save. `warp 122 0 armed` only arms it, so the next map load (for example the first load from the title screen) lands there. The hook rewrites the save block's map id (+0x1244) and entrance (+0x1240) as 0x233C10 runs, once.
+- `ffxii-dev walkto <x> <z>` and `walk <dx> <dz>` walk with `pos` feedback. The stick is camera-relative, so the tool measures the stick-to-ground map with two short pushes and corrects it every step; when blocked it sidesteps.
+- `ffxii-dev npcs` lists who is near; the talk target is non-zero when B would talk to someone.
+- The position `pos` reports is a per-frame copy (a second copy sits at +0x10): writing it does not move the player.
+- Luau `ffxii.read_*`/`write_*` raise an error on unmapped guest addresses instead of crashing the game.
+- `ffxii-dev tp <x> <z> [y]` rewrites every copy of the player's x y z (found by value in 0x2000000..0x3000000) while paused. There is no gravity, so keep y at ground height, and the game keeps the player's navigation cell separately: a jump outside the current cell leaves the stick dead until you `tp` back. Use it for short hops; use `warp` and `walkto` for distance.
+- Talk targets show up in the game log as `[probe] talk target 0x0 -> 0x500016 at player 33.07 100.72`. Walking a sweep and reading these lines finds the shopkeepers; `npcs` shows the current target. Example: the Muthru Bazaar Clan Provisioner answers at (33.7, 101.8) on map 122.

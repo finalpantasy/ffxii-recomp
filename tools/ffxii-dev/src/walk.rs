@@ -1,0 +1,228 @@
+//! Field walking with position feedback. The left stick is camera-relative,
+//! so `walkto` measures how the stick maps to ground motion (two short
+//! pushes), steers with that 2x2 map, and keeps it current from each step
+//! (Broyden update) so a turning camera does not throw it off.
+
+use crate::{stick, Client};
+use std::time::Instant;
+
+/// Player x, y, z (y is up) from the dev port's `pos`.
+pub fn pos(c: &mut Client) -> Result<[f64; 3], String> {
+    let r = c.req("pos", None)?;
+    let v: Vec<f64> = r.split_whitespace().take(3).filter_map(|t| t.parse().ok()).collect();
+    if v.len() == 3 { Ok([v[0], v[1], v[2]]) } else { Err(format!("pos: {}", r.trim())) }
+}
+
+fn ground(a: [f64; 3], b: [f64; 3]) -> [f64; 2] {
+    [b[0] - a[0], b[2] - a[2]]
+}
+
+fn len(v: [f64; 2]) -> f64 {
+    (v[0] * v[0] + v[1] * v[1]).sqrt()
+}
+
+/// Pushes the stick (x, y) for `secs` and returns the ground displacement.
+fn push(c: &mut Client, s: [f64; 2], secs: f64) -> Result<[f64; 2], String> {
+    let a = pos(c)?;
+    stick(c, s[0], s[1], secs)?;
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    Ok(ground(a, pos(c)?))
+}
+
+/// Stick-to-ground-velocity map (columns: right, forward) from the measured
+/// pushes. A push a wall blocked, or a right push running nearly parallel
+/// to forward, is replaced by the other one turned 90 degrees (the camera's
+/// right is forward turned clockwise seen from above, y up); the per-step
+/// correction in `walkto` fixes the rest.
+fn stick_map(fwd: [f64; 2], right: [f64; 2], secs: f64) -> [[f64; 2]; 2] {
+    let ok = |v: [f64; 2]| len(v) >= 0.05;
+    let cross = fwd[0] * right[1] - fwd[1] * right[0];
+    let (f, r) = if ok(fwd) && ok(right) && cross.abs() >= 0.3 * len(fwd) * len(right) {
+        (fwd, right)
+    } else if ok(fwd) {
+        (fwd, [-fwd[1], fwd[0]])
+    } else {
+        ([right[1], -right[0]], right)
+    };
+    [[r[0] / secs, f[0] / secs], [r[1] / secs, f[1] / secs]]
+}
+
+/// Walks to ground point (tx, tz). Stops within `tol` units, after
+/// `max_secs` of wall time, or when stuck. Returns a one-line report.
+pub fn walkto(c: &mut Client, tx: f64, tz: f64, tol: f64, max_secs: f64) -> Result<String, String> {
+    const CAL: f64 = 0.4;
+    let fwd = push(c, [0.0, 1.0], CAL)?;
+    let right = push(c, [1.0, 0.0], CAL)?;
+    if len(fwd) < 0.05 && len(right) < 0.05 {
+        return Err("stick does not move the player (menu open, cutscene, or not in the field?)".into());
+    }
+    // m maps stick (sx, sy) to ground velocity: columns are right and fwd.
+    let mut m = stick_map(fwd, right, CAL);
+    let start = Instant::now();
+    let (mut steps, mut stuck, mut side) = (0u32, 0u32, 1.0f64);
+    loop {
+        let p = pos(c)?;
+        let w = [tx - p[0], tz - p[2]];
+        let dist = len(w);
+        if dist <= tol {
+            return Ok(format!("reached {:.2} {:.2} {:.2} (off by {:.2}) in {steps} steps", p[0], p[1], p[2], dist));
+        }
+        if start.elapsed().as_secs_f64() > max_secs || stuck > 8 {
+            let why = if stuck > 8 { "stuck" } else { "out of time" };
+            return Ok(format!("{why} at {:.2} {:.2} {:.2}, {:.2} from target after {steps} steps", p[0], p[1], p[2], dist));
+        }
+        let det = m[0][0] * m[1][1] - m[0][1] * m[1][0];
+        if det.abs() < 1e-9 {
+            // Degenerate after many corrections: measure forward again.
+            let f = push(c, [0.0, 1.0], CAL)?;
+            m = stick_map(f, [0.0, 0.0], CAL);
+            continue;
+        }
+        // s = m^-1 w, scaled so the larger axis is full deflection.
+        let mut s = [(m[1][1] * w[0] - m[0][1] * w[1]) / det, (-m[1][0] * w[0] + m[0][0] * w[1]) / det];
+        let big = s[0].abs().max(s[1].abs()).max(1e-9);
+        s = [s[0] / big, s[1] / big];
+        let pred = [m[0][0] * s[0] + m[0][1] * s[1], m[1][0] * s[0] + m[1][1] * s[1]];
+        let secs = (dist / len(pred).max(1e-3)).clamp(0.12, 0.6);
+        let d = push(c, s, secs)?;
+        steps += 1;
+        if len(d) < 0.15 * len(pred) * secs {
+            // Blocked: step sideways (alternating) and try again.
+            stuck += 1;
+            side = -side;
+            push(c, [-s[1] * side, s[0] * side], 0.35)?;
+            continue;
+        }
+        stuck = 0;
+        // Broyden: m += ((v - m s) s^T) / (s . s), v = observed velocity.
+        let v = [d[0] / secs, d[1] / secs];
+        let err = [v[0] - pred[0], v[1] - pred[1]];
+        let ss = s[0] * s[0] + s[1] * s[1];
+        for i in 0..2 {
+            for j in 0..2 {
+                m[i][j] += 0.5 * err[i] * s[j] / ss;
+            }
+        }
+    }
+}
+
+/// The 2E0FA0 flags word from `state` (title 339F43, loading 139B43).
+fn flags(c: &mut Client) -> Result<String, String> {
+    let r = c.req("state", None)?;
+    let f = r.split_whitespace().skip_while(|t| *t != "flags").nth(1).unwrap_or("").to_uppercase();
+    Ok(f.trim_start_matches("0X").to_string())
+}
+
+fn wait_flags(c: &mut Client, want: impl Fn(&str) -> bool, secs: u64) -> Result<String, String> {
+    let t = Instant::now();
+    loop {
+        let f = flags(c)?;
+        if want(&f) {
+            return Ok(f);
+        }
+        if t.elapsed().as_secs() > secs {
+            return Err(format!("timed out after {secs} s (flags {f})"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
+/// Luau for the warp hook: 0x233C10 runs as a map loads; before it runs,
+/// the save block's map id (+0x1244) and entrance (+0x1240) are replaced
+/// by WARP once, then WARP clears so later zone changes are untouched.
+const WARP_HOOK: &str = r#"
+if not WARPED then
+  WARPED = ffxii.hook(0x233C10, function(cpu, original)
+    if WARP then
+      local B = 0x2164280
+      ffxii.log(string.format("warp: map %x ent %d -> %x %d", ffxii.read_u32(B + 0x1244), ffxii.read_u32(B + 0x1240), WARP[1], WARP[2]))
+      ffxii.write_u32(B + 0x1244, WARP[1]); ffxii.write_u32(B + 0x1240, WARP[2])
+      WARP = nil
+    end
+    original(cpu)
+  end)
+end
+return WARPED
+"#;
+
+fn lua(c: &mut Client, src: &str) -> Result<String, String> {
+    c.lua(src)
+}
+
+fn tap(c: &mut Client, bits: u16) -> Result<String, String> {
+    c.req(&format!("tap {bits:x} 3 4"), None)
+}
+
+/// Arms the warp for the next map load. With `reload`, also goes through
+/// Exit to Title (pause menu) and loads the first save slot entry, so the
+/// warp happens now; the save the game reloads decides party and items.
+pub fn warp(c: &mut Client, map: u32, ent: u32, reload: bool) -> Result<String, String> {
+    lua(c, WARP_HOOK)?;
+    lua(c, &format!("WARP = {{0x{map:X}, {ent}}}; return true"))?;
+    if !reload {
+        return Ok(format!("warp to map 0x{map:X} entrance {ent} armed for the next map load\n"));
+    }
+    c.req("key Escape 0.3", None)?;
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    c.req("key F 0.3", None)?;
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    tap(c, 0x1)?; // dpup: Yes
+    tap(c, 0x2000)?; // B: confirm
+    wait_flags(c, |f| f == "339F43", 120)?;
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    for _ in 0..3 {
+        tap(c, 0x2000)?; // Continue, newest slot, Yes
+        std::thread::sleep(std::time::Duration::from_secs(3));
+    }
+    wait_flags(c, |f| f != "339F43" && f != "139B43", 180)?;
+    std::thread::sleep(std::time::Duration::from_secs(8));
+    // The field is up once the talk search reports a position.
+    let t = Instant::now();
+    while pos(c).is_err() && t.elapsed().as_secs() < 60 {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    let p = pos(c)?;
+    Ok(format!("warped to map 0x{map:X} entrance {ent}: player {:.2} {:.2} {:.2}\n", p[0], p[1], p[2]))
+}
+
+fn hexf(v: [f32; 3]) -> String {
+    v.iter().flat_map(|f| f.to_le_bytes()).map(|b| format!("{b:02x}")).collect()
+}
+
+/// Teleports the player to (x, z), keeping y unless given (there is no
+/// gravity: a wrong y leaves the player floating or sunk). The game also
+/// keeps the navigation cell the player stands in and does not update it on
+/// a position write, so a jump out of the current cell leaves the stick
+/// dead until the player is put back inside it: use tp for short hops in
+/// open ground and `warp` (entrances) plus `walkto` for distance. The position
+/// `pos` reads is a per-frame copy; the record the game moves the player
+/// from sits in 0x2000000..0x3000000 (one per party member, stride 0x130,
+/// e.g. 0x2B4E4F0). Its address can move, so it is found by value: every
+/// 4-aligned copy of the player's current x y z in that range (and the
+/// copy itself) is overwritten with the game paused, then one frame runs.
+pub fn tp(c: &mut Client, x: f64, z: f64, y: Option<f64>) -> Result<String, String> {
+    let r = c.req("pos", None)?;
+    let va = r.split('@').nth(1).map(str::trim).ok_or_else(|| format!("pos: {}", r.trim()))?.to_string();
+    c.req("pause", None)?;
+    let res = (|| -> Result<String, String> {
+        let cur = c.req(&format!("read {va} 12"), None)?.trim().to_string();
+        let hits = c.req(&format!("find 2000000 3000000 {cur} 4"), None)?;
+        let hits: Vec<String> = hits.lines().filter(|l| !l.is_empty() && *l != "no hits").map(str::to_string).collect();
+        if hits.is_empty() {
+            return Err("no position record found in 0x2000000..0x3000000".into());
+        }
+        let p = pos(c)?;
+        let to = hexf([x as f32, y.unwrap_or(p[1]) as f32, z as f32]);
+        for h in hits.iter().chain(std::iter::once(&va)) {
+            c.req(&format!("write {h} {to}"), None)?;
+        }
+        c.req("step 2", None)?;
+        Ok(hits.join(" "))
+    })();
+    c.req("resume", None)?;
+    let recs = res?;
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let p = pos(c)?;
+    let off = ((p[0] - x).powi(2) + (p[2] - z).powi(2)).sqrt();
+    Ok(format!("{} {:.2} {:.2} {:.2} (records {recs})\n", if off < 0.5 { "at" } else { "did not move; now" }, p[0], p[1], p[2]))
+}

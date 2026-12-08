@@ -221,6 +221,7 @@ const ffxii_api* ApiFor(const mods::ModInfo& m) {
 }  // namespace
 
 void LoadNativeModules() {
+  luau::SetRangeCheck(GuestRange);
   const char* no_native = recomp::Env("MODS_NO_NATIVE");
   const bool native = !(no_native && *no_native && *no_native != '0');
   if (!native) std::fprintf(stderr, "[native] native modules off\n");
