@@ -20,6 +20,7 @@ All work below is committed. The lane was not pushed or merged. No retail proces
 | `740cab8` | Confirmed Inner Ward battle trace and four-scenario map | Action `0x96` executed before activation. 4,528 known + 50 discovered-only entries, no FATAL/Unimplemented. Four-scenario union: 4,774 reached, 30,409 zero. The 12 remaining original candidates stay zero. |
 | `263501f` | Late-story Bhujerba trace and five-scenario map | Story 5150/map `0x317`, flags `0x400`, and 32 placed/30 unplaced objects verified. 3,597 known + 36 discovered-only entries, no FATAL/Unimplemented. Five-scenario union: 4,970 reached, 30,213 zero; all 12 remaining original candidates stay zero. |
 | `3a59d34` | Screenshot-verified Trial Mode combat trace and six-scenario map | Trial save selection and live Dire Rat combat on map `0x483` verified. 4,610 known + 58 discovered-only entries, no FATAL/Unimplemented. Six-scenario union: 5,465 reached, 29,718 zero; all 12 remaining candidates stay zero. |
+| `685cb27` | Story-4000 aerodrome trace and runtime Archades-counter verification | `0x10002A` is placed at `(30.13,0,110.19)` with a valid talk point. 3,408 known + 37 discovered-only entries, no FATAL/Unimplemented. Seven-scenario union: 5,509 reached, 29,674 zero; all 12 remaining candidates stay zero. No flight claim. |
 
 No generated code, saves, game assets, executables, or run artifacts are tracked. Final source changes are new Rust tools, opt-in entry tracing, one isolated SwARc patch, and `analysis/kimi-*.md`; the rejected override and temporary C2 changes are absent.
 
@@ -41,13 +42,14 @@ If cherry-picking instead, use ancestry order:
 10. `740cab8` — confirmed battle trace and four-scenario map.
 11. `263501f` — late-story Bhujerba trace and five-scenario map.
 12. `3a59d34` — Trial Mode combat trace and six-scenario map.
-13. Final `kimi-lane` HEAD — this handoff, docs only.
+13. `685cb27` — story-locked Archades counter verification and seven-scenario map.
+14. Final `kimi-lane` HEAD — this handoff, docs only.
 
 There are no source-level dependencies among the tool commits. The order above preserves ancestry and keeps all analysis with its corresponding implementation.
 
 ## Open work and limitations
 
-1. **Coverage beyond six scenarios:** title/loading, ordinary field, party menu, confirmed battle, late-story field, and Trial combat reach 5,465 known functions in union, with 29,718 zero in every trace. Add Trial stage clear/save flow, save/load UI variants, Bazaar recipes, hunts, airship routes, and more battle effects before claiming a broader never-executed set. `0x2CF940` is closed by the menu; 12 original candidates remain zero in every completed observation.
+1. **Coverage beyond seven scenarios:** title/loading, ordinary field, party menu, battle, late-story field, Trial combat, and the story-4000 aerodrome reach 5,509 known functions in union, with 29,674 zero in every trace. Add Trial stage clear/save flow, save/load UI variants, Bazaar recipes, hunts, actual airship flights, and more battle effects before claiming a broader never-executed set. `0x2CF940` is closed by the menu; 12 original candidates remain zero in every completed observation.
 2. **Instruction proof:** add a lifter-emitted per-site route TSV tied to exact Ghidra chunks and hashes. Existing form oracles exclude control flow, system instructions, some RSP/segment shapes, MMX, LDMXCSR, approximate reciprocals, and some x87 environment forms; dedicated tests plus zero-Unimplemented evidence cover these only as documented, not as one unified mechanical proof.
 3. **Conversion follow-up:** patch `0053` passes every oracle mode and improves the full lazy oracle by 2.71%, but one comparable C2 owner regresses and the live launch harness failed before initialization. Repeat the timing and profile real field/battle conversions before considering an inline variant that rebuilds generated objects.
 4. **Profiling quality:** the established battle ranking was captured at 100% machine load, and the fresh menu tail has only 206 busy game-thread samples. Repeat on a quiet machine before using small share differences for optimization. Rejected fresh battle attempts are not evidence.
