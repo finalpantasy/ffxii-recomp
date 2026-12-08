@@ -182,6 +182,14 @@ A fare-path attempt with tracing enabled at the counter remained on map `0x314` 
 
 Flags remained `0x139F43`, so this is evidence for the fare/map-transition path only, not a playable airship interior or completed flight. The eight-scenario union reaches **5,691** known functions; **29,492** are zero in every trace, with 12,212,481 bounding-span bytes. All 12 remaining original candidates stay zero.
 
+### Save-crystal UI traces
+
+The known crystal `0x100014` opened a visible file list on unused slot 001, confirmed by `save-ui.png` with flags `0x339203`. The list trace ran for 30 seconds and stopped by PID 12576: 1,380 known functions and 11 discovered-only rows, with no FATAL or Unimplemented line.
+
+A second run traced slot selection and confirmation input for 30 seconds, reaching 1,690 known functions and 13 discovered-only rows, with no FATAL or Unimplemented line. **No `FFXII_001` was created**, so this is not save-write or readback evidence. That attempt remains a UI-interaction trace only.
+
+The ten-trace union reaches **5,743** known functions; **29,440** are zero in every trace, with 12,199,079 bounding-span bytes. All 12 remaining original candidates stay zero. Actual save write/readback remains open and needs a less timing-sensitive confirmation sequence.
+
 ## Requested systems and how to reach the next evidence
 
 Use `ffxii-dev` on ports 7770–7779. These setups are for new runs with entry watches armed before the action. They do not retrofit function coverage onto old logs.
