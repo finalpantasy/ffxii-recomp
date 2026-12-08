@@ -227,7 +227,7 @@ Runs dev2-dev6 in `lanes/coverage-run`, hidden, muted, 800x600 low settings. 0 F
 |---|---|
 | Save crystal: save to slot 001, exit to title, load it back | Clean (dev4). Same position (421.65, 0, 157.18), party intact. |
 | Battle Items command (Hi-Potion on a party member) | Clean (dev4). HP 500 -> 2597. |
-| Battle menu: Magicks & Technicks categories, Items list, target select | Navigation works. Balthier's magick lists do not open (likely empty). A player-cast magick is still unchecked. |
+| Battle menu: player-cast magick | Clean (dev10). Ozmone Plain, Ashe HP set to 300, battle menu switched to Ashe, White Magicks > Cure on Ashe: HP 300 -> 1422, Ashe MP 294 -> 289 (Cure costs 5). Balthier's magick lists stay closed (none learned). |
 | Shop buy/sell | Clean (dev9). Muthru Bazaar (map 122) Clan Provisioner at (33.7, 101.8): bought an accessory (gil 76845 -> 75645), sold a bow (75645 -> 75870), shop closed back to the field. Reached with `warp 122 0 armed` and `walkto`. |
 
 Gotchas:

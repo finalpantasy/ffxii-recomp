@@ -189,40 +189,50 @@ fn hexf(v: [f32; 3]) -> String {
     v.iter().flat_map(|f| f.to_le_bytes()).map(|b| format!("{b:02x}")).collect()
 }
 
-/// Teleports the player to (x, z), keeping y unless given (there is no
-/// gravity: a wrong y leaves the player floating or sunk). The game also
-/// keeps the navigation cell the player stands in and does not update it on
-/// a position write, so a jump out of the current cell leaves the stick
-/// dead until the player is put back inside it: use tp for short hops in
-/// open ground and `warp` (entrances) plus `walkto` for distance. The position
-/// `pos` reads is a per-frame copy; the record the game moves the player
-/// from sits in 0x2000000..0x3000000 (one per party member, stride 0x130,
-/// e.g. 0x2B4E4F0). Its address can move, so it is found by value: every
-/// 4-aligned copy of the player's current x y z in that range (and the
-/// copy itself) is overwritten with the game paused, then one frame runs.
+/// Teleports the player to (x, z). The position `pos` reads is a per-frame
+/// copy; the records the game moves the player from sit in
+/// 0x2000000..0x3000000 (one per party member, stride 0x130, e.g.
+/// 0x2B4E4F0), found by value each hop: every 4-aligned copy of the
+/// player's current x y z there (and the copy itself) is overwritten with
+/// the game paused. The game also tracks the navigation cell the player is
+/// in and follows a position change only between neighbouring cells, so
+/// one long jump leaves the stick dead; hops of at most `HOP` units with
+/// two frames each let it follow (and set y from the ground). A wall
+/// between hops can still strand the player: `tp` back, or warp.
 pub fn tp(c: &mut Client, x: f64, z: f64, y: Option<f64>) -> Result<String, String> {
+    const HOP: f64 = 1.5;
+    let frames: u32 = std::env::var("FFXII_TP_FRAMES").ok().and_then(|s| s.parse().ok()).unwrap_or(2);
     let r = c.req("pos", None)?;
     let va = r.split('@').nth(1).map(str::trim).ok_or_else(|| format!("pos: {}", r.trim()))?.to_string();
+    let start = pos(c)?;
+    let dist = ((x - start[0]).powi(2) + (z - start[2]).powi(2)).sqrt();
+    let n = ((dist / HOP).ceil() as usize).max(1);
     c.req("pause", None)?;
-    let res = (|| -> Result<String, String> {
-        let cur = c.req(&format!("read {va} 12"), None)?.trim().to_string();
-        let hits = c.req(&format!("find 2000000 3000000 {cur} 4"), None)?;
-        let hits: Vec<String> = hits.lines().filter(|l| !l.is_empty() && *l != "no hits").map(str::to_string).collect();
-        if hits.is_empty() {
-            return Err("no position record found in 0x2000000..0x3000000".into());
+    let res = (|| -> Result<usize, String> {
+        let mut recs = 0;
+        for i in 1..=n {
+            let t = i as f64 / n as f64;
+            let p = pos(c)?;
+            let cur = c.req(&format!("read {va} 12"), None)?.trim().to_string();
+            let hits = c.req(&format!("find 2000000 3000000 {cur} 4"), None)?;
+            let hits: Vec<&str> = hits.lines().filter(|l| !l.is_empty() && *l != "no hits").collect();
+            if hits.is_empty() {
+                return Err(format!("no position record found in 0x2000000..0x3000000 (hop {i} of {n})"));
+            }
+            recs = hits.len();
+            let hy = if i == n { y.unwrap_or(p[1]) } else { p[1] };
+            let to = hexf([(start[0] + (x - start[0]) * t) as f32, hy as f32, (start[2] + (z - start[2]) * t) as f32]);
+            for h in hits.iter().copied().chain(std::iter::once(va.as_str())) {
+                c.req(&format!("write {h} {to}"), None)?;
+            }
+            c.req(&format!("step {frames}"), None)?;
         }
-        let p = pos(c)?;
-        let to = hexf([x as f32, y.unwrap_or(p[1]) as f32, z as f32]);
-        for h in hits.iter().chain(std::iter::once(&va)) {
-            c.req(&format!("write {h} {to}"), None)?;
-        }
-        c.req("step 2", None)?;
-        Ok(hits.join(" "))
+        Ok(recs)
     })();
     c.req("resume", None)?;
     let recs = res?;
     std::thread::sleep(std::time::Duration::from_millis(300));
     let p = pos(c)?;
     let off = ((p[0] - x).powi(2) + (p[2] - z).powi(2)).sqrt();
-    Ok(format!("{} {:.2} {:.2} {:.2} (records {recs})\n", if off < 0.5 { "at" } else { "did not move; now" }, p[0], p[1], p[2]))
+    Ok(format!("{} {:.2} {:.2} {:.2} in {n} hops ({recs} records)\n", if off < 0.5 { "at" } else { "stopped short; now" }, p[0], p[1], p[2]))
 }

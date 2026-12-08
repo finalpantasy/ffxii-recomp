@@ -39,7 +39,7 @@ Live game (needs a recomp started with FFXII_DEVPORT):
   warp <map hex> [ent] [armed] load map (ids: analysis maps.tsv) at entrance ent by
                                exiting to title and reloading the newest save;
                                armed: only arm it for the next map load
-  tp <x> <z> [y]               short teleport in open ground, y kept (pauses,
+  tp <x> <z> [y]               teleport in hops of 1.5 units (pauses,
                                rewrites the position
                                record, runs one frame)
   npcs                         actors the talk search sees: address of x y z, distance
