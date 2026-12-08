@@ -9,6 +9,7 @@
 #include "direct_hooks.h"
 
 #include <algorithm>
+#include <type_traits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -117,6 +118,22 @@ void ApiRet(ffxii_cpu* cpu) { C(cpu).rsp += 8; }
 
 uint64_t ApiCall(ffxii_cpu* cpu, uint64_t va, const uint64_t* a, uint32_t n) {
   Ctx& c = C(cpu);
+  // CallGuest loads the argument registers and the callee may clobber every
+  // volatile one. Put them back afterwards, so a hook that calls guest code
+  // before original(cpu) still passes the hooked function its own arguments.
+  // rax and xmm0 keep the callee's result.
+  struct Keep {
+    Ctx& c;
+    uint64_t rcx, rdx, r8, r9, r10, r11;
+    std::remove_cvref_t<decltype(Ctx::xmm[0])> x1, x2, x3, x4, x5;
+    explicit Keep(Ctx& cc)
+        : c(cc), rcx(cc.rcx), rdx(cc.rdx), r8(cc.r8), r9(cc.r9), r10(cc.r10), r11(cc.r11),
+          x1(cc.xmm[1]), x2(cc.xmm[2]), x3(cc.xmm[3]), x4(cc.xmm[4]), x5(cc.xmm[5]) {}
+    ~Keep() {
+      c.rcx = rcx; c.rdx = rdx; c.r8 = r8; c.r9 = r9; c.r10 = r10; c.r11 = r11;
+      c.xmm[1] = x1; c.xmm[2] = x2; c.xmm[3] = x3; c.xmm[4] = x4; c.xmm[5] = x5;
+    }
+  } keep(c);
   switch (n) {
     case 0: return recomp::CallGuest(c, va, {});
     case 1: return recomp::CallGuest(c, va, {a[0]});
