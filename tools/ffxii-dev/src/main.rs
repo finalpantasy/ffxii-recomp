@@ -139,9 +139,22 @@ pub fn stick(c: &mut Client, x: f64, y: f64, secs: f64) -> Result<String, String
 pub fn shot(c: &mut Client, out: &Path, scale: u32) -> Result<Vec<u8>, String> {
     let ppm = out.with_extension("ppm");
     let abs = std::path::absolute(&ppm).map_err(|e| e.to_string())?;
-    c.req(&format!("shot {}", abs.display()), None)?;
-    let data = std::fs::read(&abs).map_err(|e| format!("{}: {e}", abs.display()))?;
-    let png = ppm_to_png(&data, scale.max(1))?;
+    // A dump can be counted done without a file (swap-chain readback failed)
+    // or time out at very low fps; retry a few frames before giving up.
+    let mut last = String::new();
+    let mut png = None;
+    for _ in 0..4 {
+        std::fs::remove_file(&abs).ok();
+        if let Err(e) = c.req(&format!("shot {}", abs.display()), None) {
+            last = e;
+            continue;
+        }
+        match std::fs::read(&abs).map_err(|e| format!("{}: {e}", abs.display())).and_then(|d| ppm_to_png(&d, scale.max(1))) {
+            Ok(p) => { png = Some(p); break; }
+            Err(e) => last = e,
+        }
+    }
+    let png = png.ok_or(last)?;
     std::fs::write(out, &png).map_err(|e| e.to_string())?;
     std::fs::remove_file(&abs).ok();
     Ok(png)
@@ -262,6 +275,8 @@ pub fn launch(port: u16, o: &LaunchOpts) -> Result<String, String> {
     let exe = env_or("FFXII_DEV_EXE", &o.exe).ok_or("no exe: --exe or FFXII_DEV_EXE")?;
     let game = env_or("FFXII_GAME_DIR", &o.game).ok_or("no game dir: --game or FFXII_GAME_DIR")?;
     let data = o.data.clone().ok_or("--data <dir> (the save/data folder, XDG_DATA_HOME) is required")?;
+    // The game and ghost_launch run with the run dir as cwd; relative paths would break.
+    let data = std::path::absolute(&data).map_err(|e| e.to_string())?.display().to_string();
     let ghost = std::env::var("FFXII_DEV_GHOST").ok().map(PathBuf::from).unwrap_or_else(|| {
         let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default();
         Path::new(&home).join(".claude/skills/ghost-godot/ghost_launch.py")
@@ -269,7 +284,7 @@ pub fn launch(port: u16, o: &LaunchOpts) -> Result<String, String> {
     if !ghost.is_file() {
         return Err(format!("ghost_launch.py not found at {} (FFXII_DEV_GHOST); refusing to start a visible window", ghost.display()));
     }
-    let run_dir = PathBuf::from(o.run_dir.clone().unwrap_or_else(|| ".".into()));
+    let run_dir = std::path::absolute(o.run_dir.clone().unwrap_or_else(|| ".".into())).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&run_dir).map_err(|e| e.to_string())?;
     let pidfile = run_dir.join(format!("dev-{port}.ghostpid"));
     std::fs::remove_file(&pidfile).ok();
