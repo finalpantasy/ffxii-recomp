@@ -246,6 +246,11 @@ Found on the running recomp with write watches and the game's own menus;
   negative value takes the default (0x387730, 0x3876D0). A timed status
   with timer 0 expires the next frame, so a plain write to +0x64 holds
   only for untimed ones such as Disease.
+- Party leader (2026-12-08): byte at [0x2EBF190] + 0x5AA4 (VA 0x21B83B0,
+  a character index; 0x22C8070 holds a copy), party slots as u16 at
+  + 0x5A48 (9). 0x327850(index) sets it and runs the refresh 0x326500;
+  0x3271D0 reads it. The field d-pad opens Select Leader. Mist bars:
+  current count at record + 8 + 0x4E, charge level (max) at + 0x20.
 
 ## Tools
 

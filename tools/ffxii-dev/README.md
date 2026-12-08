@@ -130,6 +130,7 @@ ffxii-dev give 4000-4017 1       # all technicks (unowned ones are dropped from 
 ffxii-dev status 4 disease         # inflict Disease on Basch through the game (0x30E360, default timer)
 ffxii-dev status 4 4               # by bit: 4 is what Prince's Kiss cures, 5 what Nu Khai Sand cures
 ffxii-dev status 4 slow off        # cure it; "status" alone lists now/perm/immune masks; raw = plain write
+ffxii-dev lead 3                   # Balthier leads (his Mist menu summons Belias)
 ffxii-dev give 1000-11A3 1       # a hex range: one of every weapon and armor
 ffxii-dev give 0002 99 set       # set the count instead of adding
 ffxii-dev names find Libra       # any word-table entry: sub/index name

@@ -11,6 +11,7 @@ pub const HELP: &str = "\
 Dev powers (slot: 0-5 Vaan Ashe Fran Balthier Basch Penelo, a list 0,3, or all):
   chars [slot]                 level, EXP, LP, licenses, HP, MP
   heal [slot]                  HP, MP and Mist bars to max (KO stays: revive)
+  lead [slot]                  show or set the party leader (the game's setter 0x327850)
   status [slot] [name|bit] [off] [raw]  show the status masks, or inflict (off: cure) one
                                through the game (0x30E360); raw writes rec8 +0x64 directly
                                (ko petrify stone stop blind poison silence oil slow disease
@@ -120,7 +121,7 @@ fn item_id(c: &mut Client, name: &str) -> Result<u32, String> {
 pub fn run(c: &mut Client, cmd: &str, args: &[String]) -> Option<Result<String, String>> {
     let a = |i: usize| args.get(i).map(String::as_str);
     let need = |i: usize, what: &str| a(i).ok_or_else(|| format!("{cmd}: missing {what}"));
-    let known = ["chars", "heal", "gil", "lp", "level", "exp", "licenses", "maxout", "give", "items", "gear", "names", "gambit", "status"];
+    let known = ["chars", "heal", "gil", "lp", "level", "exp", "licenses", "maxout", "give", "items", "gear", "names", "gambit", "status", "lead"];
     if !known.contains(&cmd) {
         return None;
     }
@@ -129,6 +130,10 @@ pub fn run(c: &mut Client, cmd: &str, args: &[String]) -> Option<Result<String, 
         match cmd {
             "chars" => c.lua(&format!("return dev.chars({})", q(a(0).unwrap_or("all")))),
             "heal" => c.lua(&format!("return dev.heal({})", q(a(0).unwrap_or("all")))),
+            "lead" => match a(0) {
+                None => c.lua("return dev.lead(nil)"),
+                Some(s) => job(c, &format!("dev.lead(cpu, {})", q(s))),
+            },
             "status" => {
                 let raw = args.iter().any(|s| s == "raw");
                 let on = !args.iter().any(|s| matches!(s.as_str(), "off" | "clear" | "cure"));

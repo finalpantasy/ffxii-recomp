@@ -106,6 +106,20 @@ function dev.status(cpu, sel, what, on, raw)
   end
   return table.concat(out, "\n")
 end
+-- Party leader: byte at [0x2EBF190] + 0x5AA4 (0x21B83B0; a character index, 0x22C8070 copies
+-- it), party slots u16 at +0x5A48. 0x327850(index) is the game's setter (then the refresh
+-- 0x326500); 0x3271D0 reads it. A plain write leaves the HUD with no leader.
+dev.SETLEAD, dev.GETLEAD = 0x327850, 0x3271D0
+function dev.lead(cpu, sel)
+  if sel then
+    local i = dev.pick(sel)[1]
+    if not i then error("lead: no such character " .. tostring(sel)) end
+    ffxii.call(cpu, dev.SETLEAD, i)
+  end
+  local i = ffxii.read_u8(ffxii.read_u64(0x2EBF190) + 0x5AA4)
+  local names = {[0] = "Vaan", "Ashe", "Fran", "Balthier", "Basch", "Penelo"}
+  return "leader " .. i .. " " .. (names[i] or "guest")
+end
 function dev.gil(v)
   if v then ffxii.write_u32(dev.GIL, math.clamp(v, 0, 99999999)) end
   return "gil " .. ffxii.read_u32(dev.GIL)
