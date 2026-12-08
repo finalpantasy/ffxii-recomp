@@ -26,6 +26,7 @@ All work below is committed. The lane was not pushed or merged. No retail proces
 | `01ea411` | Rust `lift-route-audit` and expanded instruction proof boundary | 2/2 tests. Full disassembly/generated audit: zero Unimplemented in Ghidra-entry functions, 688 distinct discovered-only trap addresses. 110,388 missing linear-disassembly comments (100,629 `int3`) remain as an explicit exact-chunk/CFG proof gap. |
 | `2993928` | Real-field A/B for conversion patch `0053` | Same current-state patched executable and field position for both modes. Render CPU 35.6%→29.3% (17.7% less); game CPU 26.2%→24.4% (6.9% less). Conversion-helper leaf counts fall as expected. No FATAL/Unimplemented and no FPS claim. |
 | `fee772f` | Confirmed-battle conversion A/B and contention warning | Both runs execute Attack with no FATAL/Unimplemented. Native uses more CPU, but sampler load differs sharply (156 Hz/25.5% versus 114 Hz/36.6%), so combat is inconclusive-to-unfavorable rather than proof of a patch regression. |
+| `014fcf6` | Traced, codec-valid crystal save write | “Save complete” screenshot and valid `FFXII_001`: 353,936 decoded bytes, map `0x215`, CRC `EE36DE09`. The write closes five more candidates, leaving seven. Eleven-trace union: 5,803 reached, 29,380 zero. No readback claim yet. |
 
 No generated code, saves, game assets, executables, or run artifacts are tracked. Final source changes are new Rust tools, opt-in entry tracing, one isolated SwARc patch, and `analysis/kimi-*.md`; the rejected override and temporary C2 changes are absent.
 
@@ -53,13 +54,14 @@ If cherry-picking instead, use ancestry order:
 16. `01ea411` — per-site route auditor and exact-chunk/CFG proof gap.
 17. `2993928` — real-field conversion A/B; docs only.
 18. `fee772f` — battle conversion A/B and contention warning; docs only.
-19. Final `kimi-lane` HEAD — this handoff, docs only.
+19. `014fcf6` — confirmed crystal save write; closes five candidates.
+20. Final `kimi-lane` HEAD — this handoff, docs only.
 
 There are no source-level dependencies among the tool commits. The order above preserves ancestry and keeps all analysis with its corresponding implementation.
 
 ## Open work and limitations
 
-1. **Coverage beyond ten traces:** the union reaches 5,743 known functions with 29,440 zero in every trace. Add a confirmed save write/readback, playable airship interiors/arrival, Trial stage clear/save flow, Bazaar recipes, hunts, and more battle effects before claiming a broader never-executed set. `0x2CF940` is closed by the menu; 12 original candidates remain zero in every completed observation.
+1. **Coverage beyond eleven traces:** the union reaches 5,803 known functions with 29,380 zero in every trace. Add save-slot readback, playable airship interiors/arrival, Trial stage clear/save flow, Bazaar recipes, hunts, and more battle effects before claiming a broader never-executed set. `0x2CF940` and five save-write functions are closed; seven original candidates remain zero.
 2. **Instruction proof:** `lift-route-audit` mechanically confirms zero traps in Ghidra-entry functions and reports 688 distinct discovered-only trap addresses. A complete emission proof still needs exact Ghidra chunks and control-flow reachability: 110,388 linear-disassembly sites lack emitted comments, but 100,629 are `int3` padding/data and the current bounding ranges cannot classify the rest reliably. Existing semantic oracle exclusions remain documented in `analysis/kimi-instruction-coverage.md`.
 3. **Conversion follow-up:** patch `0053` passes every oracle mode and improves the full lazy oracle and one field capture, but mixed C2 and battle results prevent a general performance claim. Battle contention differed sharply, so neither a regression nor a win is established there. Repeat field and battle under equal low machine load before considering an inline variant that rebuilds generated objects.
 4. **Profiling quality:** the established battle ranking was captured at 100% machine load, and the fresh menu tail has only 206 busy game-thread samples. Repeat on a quiet machine before using small share differences for optimization. Rejected fresh battle attempts are not evidence.
