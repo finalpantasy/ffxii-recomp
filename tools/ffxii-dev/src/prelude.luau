@@ -29,7 +29,10 @@ function dev.flags()
 end
 
 function dev.party()
-  local out = {string.format("ticks %d flags %X", dev.ticks(), dev.flags())}
+  -- map and entrance: the save block (0x2164280) keeps them current on every map
+  -- change (seen after an airship landing), not only at save time.
+  local out = {string.format("ticks %d flags %X map %X entrance %d", dev.ticks(), dev.flags(),
+    ffxii.read_u32(0x2164280 + 0x1244), ffxii.read_u32(0x2164280 + 0x1240))}
   for _, i in ipairs(dev.slots) do
     local b = dev.addr(i)
     local max = ffxii.read_u32(b)
