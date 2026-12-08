@@ -116,6 +116,20 @@ The title/loading + field + menu union reaches **3,560** known functions; **31,6
 
 `0x2CF940` ran **7,204 times** in the menu, closing the largest original zero-entry candidate and confirming its task/menu lifecycle. The other 12 original candidates remain zero in every completed observation. The current shared-zero set therefore excludes `0x2CF940`.
 
+### On-demand battle trace
+
+The Inner Ward `fight2.txt` route used low settings copied into its data folder. An initial position-gated attempt expired before the field arrived and was rejected. The accepted run gated on title flags, armed the existing foe-HP pin, and then waited directly for action-executor evidence instead of a player-position proxy.
+
+Action `0x96` (Attack) executed before tracing started. The run traced for 30 seconds with party healing and stopped by PID 47748, with no FATAL or Unimplemented line.
+
+| Metric | Battle trace |
+|---|---:|
+| Known functions reached | 4,528 |
+| Additional discovered-only rows | 50 |
+| Known functions zero | 30,655 |
+
+The title/loading + field + menu + battle union reaches **4,774** known functions; **30,409** are zero in all four, with 13,002,728 bounding-span bytes. Every remaining original candidate except the menu-reached `0x2CF940` stays zero in every observation. The battle action does not prove all effect handlers or animations ran; the per-run TSV columns keep that boundary explicit.
+
 ## Requested systems and how to reach the next evidence
 
 Use `ffxii-dev` on ports 7770–7779. These setups are for new runs with entry watches armed before the action. They do not retrofit function coverage onto old logs.
