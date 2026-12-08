@@ -4,7 +4,7 @@ Date: 2026-12-08. Lane: `kimi-lane`.
 
 ## Evidence boundary
 
-A global list of every lifted function not reached by any coverage run is not recoverable from the existing artifacts. Most runs have no function-entry tracing. The dispatch census sees indirect calls only; sampling profiles see positive samples only; action-ID sweeps prove executor/data paths, not every callee. Absence from those artifacts is not a valid negative.
+A global list of every lifted function not reached by any coverage run was not recoverable from the original artifacts. Most runs had no function-entry tracing. The dispatch census sees indirect calls only; sampling profiles see positive samples only; action-ID sweeps prove executor/data paths, not every callee. Absence from those artifacts was not a valid negative. The all-entry tracer added below supplies direct evidence for new runs.
 
 This report therefore separates:
 
@@ -82,6 +82,25 @@ Largest zero **single-chunk** bounding spans in this run:
 | `0x001D1660` | 13,753 |
 
 For multi-chunk functions, `max - min + 1` can span unrelated code and exceed 1 MiB. The merger therefore reports `chunks` and ranks single-chunk functions first. Span is an upper bound, including alignment, not an exact instruction-byte count. These ten remain unassigned to a named system until their callers or a later traced scenario identifies them.
+
+### On-demand field trace
+
+`ffxii-dev trace <path.tsv>` now starts the same tracer through the dev server after the game is ready. This avoids using boot-time frame gates as a proxy for the field. The command rejects a second start with `trace already active or unsupported`.
+
+The on-demand run loaded save 029 normally, reached player position `(421.65, 0, 157.18)`, and only then started tracing. It ran for 30 seconds and stopped by PID 51216. Results:
+
+| Metric | Field trace |
+|---|---:|
+| Known functions reached | 3,371 |
+| Additional discovered-only rows | 32 |
+| Runtime total (known + discovered) | 3,403, matching the log |
+| Known functions zero | 31,812 |
+
+The field log has no FATAL or Unimplemented line. All 13 original candidates are zero in this field observation as well as the title/loading observation.
+
+Merging `full.tsv` and `field-on-demand.tsv` gives 3,527 known functions reached in the union and **31,656 zero in both** (17,327,205 bounding-span bytes). The combined TSV retains separate `run_1` and `run_2` call counts, so later merges can distinguish scenario-specific zeroes. The largest shared-zero single-chunk entries are the title/loading table above except `0x25E4C0`, which ran in the field and is no longer in the shared-zero set.
+
+This is now a reproducible title/loading + field map, not yet battle, menu, Trial Mode, or full-campaign coverage.
 
 ## Requested systems and how to reach the next evidence
 

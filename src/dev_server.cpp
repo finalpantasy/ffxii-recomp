@@ -25,6 +25,7 @@
 //   find <lo> <hi> <hex> [al] guest addresses of a byte pattern (64 max)
 //   key <name> <secs>         presses an SDL-named key ("Return", "Escape")
 //   shot <path>               writes the next presented frame as PPM
+//   trace <path>              starts all-entry tracing and snapshots to path
 //   pause | resume | step <n> holds the game thread at the frame limiter;
 //                             step runs n frames, then holds again
 //
@@ -66,6 +67,7 @@ using Sock = int;
 #endif
 
 #include "ffxii_mod.h"
+#include "entry_trace.h"
 #include "luau_mods.h"
 #include "runtime/env.h"
 
@@ -238,6 +240,11 @@ bool Handle(Reader& r, const std::string& line) {
   const std::string c = cmd;
   Sock s = r.s;
 
+  if (c == "trace") {
+    if (!*args) return Reply(s, false, "usage: trace <path>\n");
+    return ffxii::entry_trace::Start(args) ? Reply(s, true, "tracing\n")
+                                    : Reply(s, false, "trace already active or unsupported\n");
+  }
   if (c == "ping") {
     char b[160];
     std::snprintf(b, sizeof b, "ffxii-dev 1 frames %llu paused %d\n",

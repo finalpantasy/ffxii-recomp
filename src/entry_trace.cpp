@@ -103,13 +103,12 @@ struct StopWorker {
 
 }  // namespace
 
-void Install() {
-  const char* path = std::getenv("FFXII_ENTRY_TRACE");
-  if (!path || !*path) return;
+bool Start(const char* path, uint32_t delay) {
+  if (!path || !*path || !g_path.empty()) return false;
   if (!recomp::kLiftedEntryHooks || recomp::kLiftedFunctionCount != kExpectedFunctions) {
     std::fprintf(stderr, "[entry_trace] expected %u entries with entry hooks, found %u\n",
                  kExpectedFunctions, recomp::kLiftedFunctionCount);
-    return;
+    return false;
   }
   g_path = path;
   const std::filesystem::path parent = std::filesystem::path(g_path).parent_path();
@@ -118,13 +117,22 @@ void Install() {
   for (uint32_t i = 0; i < kExpectedFunctions; i++)
     g_vas[i] = recomp::kLiftedFunctions[i].va;
   recomp::g_xmm_clean_unsafe.store(true, std::memory_order_release);
-  if (const char* delay = std::getenv("FFXII_ENTRY_TRACE_DELAY")) {
-    const unsigned long value = std::strtoul(delay, nullptr, 0);
-    g_delay = value > 600 ? 600 : static_cast<uint32_t>(value);
-  }
+  g_delay = delay > 600 ? 600 : delay;
   if (!g_delay) StartTracing();
   std::fprintf(stderr, "[entry_trace] armed with a %u s delay -> %s\n", g_delay, path);
   g_worker = std::thread(Run);
+  return true;
+}
+
+void Install() {
+  const char* path = std::getenv("FFXII_ENTRY_TRACE");
+  if (!path || !*path) return;
+  uint32_t delay = 0;
+  if (const char* text = std::getenv("FFXII_ENTRY_TRACE_DELAY")) {
+    const unsigned long value = std::strtoul(text, nullptr, 0);
+    delay = value > 600 ? 600 : static_cast<uint32_t>(value);
+  }
+  Start(path, delay);
 }
 
 }  // namespace ffxii::entry_trace
