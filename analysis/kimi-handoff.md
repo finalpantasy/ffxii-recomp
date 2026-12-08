@@ -1,0 +1,52 @@
+# Kimi lane handoff
+
+Date: 2026-12-08. Base: `runtime-bringup` at `cad1571`. Branch: `kimi-lane`.
+
+All work below is committed. The lane was not pushed or merged. No retail process was started. Game checks used `ffxii-dev launch`, hidden/muted low settings, port 7770, watchdogs below 595 seconds, and PID-only stops.
+
+## Delivered and verified
+
+| Commit | Deliverable | Verification |
+|---|---|---|
+| `bd6b60d` | `tools/lanelink`, a Rust port with Ninja parsing, main-gen reuse, response files, optional archive, and LLD driver; `analysis/kimi-link-loop.md` | 4/4 tests. Python target/response equivalence. GNU 96.811 s vs LLD 13.458 s = 7.19×. Own-lane Rust link 7.935 s; one-object compile+link 9.084 s. LLD build completed the story A/B without FATAL/Unimplemented/audit errors. |
+| `2c28409` | `tools/ffxii-story`, safe save-copy inspection/story/map/flag editor; `analysis/kimi-story-state.md` | 5/5 codec/argument tests. Real save decode-back and CRC repair. On Bhujerba `0x317`, story 1660→5150 changed placed talk objects 30→32 and unplaced 32→30; exactly `0x10001E` and `0x10001F` moved as statically predicted. |
+| `247d75d` | `analysis/kimi-profiling.md`: top-30 owner tables for field, battle, and party menu; override decisions and timings | Fresh field/menu runs validated by state and screenshot; established perf-lane battle profile used explicitly. `0x217060` prototype passed final C2 5,000 trials on seeds 1/7 with zero mismatches, but was 27% slower on edge inputs and 51% slower on game-like inputs. Prototype source was removed; no runtime regression is included. |
+| `b6d035f` | `analysis/kimi-never-executed.md`: ranked zero-entry candidates and system reach commands | Raw hook/log boundary checked. 13 candidates ranked by byte span, plus setups for battle effects, menus, licenses, Bazaar, hunts, Trial, airships, and save/load. Explicitly scoped, not a global negative proof. |
+| `c4e5095` | `analysis/kimi-instruction-coverage.md`: unimplemented census, generic slow paths, exact call sites, proof boundary | Current generated tree/classification has 691 discovered-only Unimplemented sites and zero in Ghidra-known functions. Existing integer/SSE oracle evidence is retained with exclusions stated. Identifies conversion-helper costs and exact hot sites. |
+
+No generated code, saves, game assets, executables, or run artifacts are tracked. Final source changes are new Rust tools and `analysis/kimi-*.md`; the rejected override and temporary C2 changes are absent.
+
+## Exact merge order for Claude
+
+Preferred after review: merge `kimi-lane` as one branch into `runtime-bringup` with a merge commit. Do not push from this lane.
+
+If cherry-picking instead, use ancestry order:
+
+1. `c4e5095` — instruction audit, docs only.
+2. `2c28409` — story tool and live-verified report.
+3. `bd6b60d` — Rust link tool and measured link report.
+4. `b6d035f` — scoped zero-entry map, docs only.
+5. `247d75d` — profiling report, docs only; contains no enabled override.
+6. Final `kimi-lane` HEAD — this handoff, docs only.
+
+There are no source-level dependencies among the tool commits. The order above preserves ancestry and keeps all analysis with its corresponding implementation.
+
+## Open work and limitations
+
+1. **Global never-executed map:** existing logs cannot prove negatives for all lifted functions. The 13 rows are zero only for their instrumented scenarios and cross-checks. A low-overhead all-entry trace is needed for a global map; the existing entry-hook trampoline pool is capped at 1,024 and cannot simply cover all 35,183 functions.
+2. **Instruction proof:** add a lifter-emitted per-site route TSV tied to exact Ghidra chunks and hashes. Existing form oracles exclude control flow, system instructions, some RSP/segment shapes, MMX, LDMXCSR, approximate reciprocals, and some x87 environment forms; dedicated tests plus zero-Unimplemented evidence cover these only as documented, not as one unified mechanical proof.
+3. **Best next optimization:** add lazy native paths for `CvtToI32`, `CvtToI64`, and `CvtToDq`, retaining SoftFloat for exact MXCSR behavior. The older battle profile attributes 12.10% of game-thread busy samples to conversion-related leaves. This is a common SwARc/runtime change, not a routine hook.
+4. **Profiling quality:** the established battle ranking was captured at 100% machine load, and the fresh menu tail has only 206 busy game-thread samples. Repeat on a quiet machine before using small share differences for optimization. Rejected fresh battle attempts are not evidence.
+5. **Story state:** the save tool verifies specific placement gates, not a coherent late-game playthrough. Party, inventory, hunts, and unrelated dialogue flags may remain inconsistent. No single story value places every special and ordinary NPC simultaneously.
+6. **Link archive:** the optional 182 MiB generated archive took 20.918 s to create and showed no useful improvement. Direct LLD plus main-gen object reuse is the recommended loop.
+
+## Reproduction entry points
+
+```bash
+CARGO_TARGET_DIR=A:/AI/ffxii-win/cargo-target-kimi \
+  cargo test --manifest-path tools/lanelink/Cargo.toml
+CARGO_TARGET_DIR=A:/AI/ffxii-win/cargo-target-kimi \
+  cargo test --manifest-path tools/ffxii-story/Cargo.toml
+```
+
+Detailed build, game, C2, and hyperfine commands are in each `analysis/kimi-*.md` report. Raw measurements and logs remain local under `A:/AI/ffxii-win/lanes/kimi-run/` and are not part of the merge.
