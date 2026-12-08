@@ -61,10 +61,23 @@ The switch comparison uses the same patched executable, lazy mode, seed 1, 1,000
 
 Wall means were 12.977 s native and 12.295 s soft-switch. The C2 inputs therefore do not demonstrate a win, and some comparable paths regress. They may not execute the target conversion sites; that is a coverage limitation, not an excuse to hide the slower result.
 
-## Live validation limitation
+## Real-field A/B
 
-Two attempts to launch the patched recomp for a real-field A/B used `ffxii-dev` on port 7770 with 300-second watchdogs. PIDs 55544 and 67524 exited before the dev port answered and before any log content was written. Both were already gone when stopped by their recorded PIDs. No gameplay, rendering, or FPS claim is made. The same executable's ordinary `--help` path and dynamic dependencies were checked successfully.
+Two initial attempts used an isolated SwARc base that predated the current working runtime. PIDs 55544 and 67524 exited before the dev port answered and before any log content was written. They produced no gameplay evidence.
+
+For the successful comparison, a separate SwARc worktree mirrored the current shared working state and then applied patch `0053`. The same patched executable, save, and settings were used twice, changing only `RECOMP_SSE_CVT_SOFT=1` in the control. Both reached player position `(421.65,0,157.18)` and ran 60-second `hotprof` samples with no FATAL or Unimplemented line. Native PID 6084; soft-conversion control PID 55192.
+
+Thread identities are confirmed by `f_006106A0` (render loop) and `f_0022A770` (field handler) on their inclusive stacks:
+
+| Thread | Native CPU | Soft-conversion CPU | Difference |
+|---|---:|---:|---:|
+| Render | 29.3% of a core | 35.6% | **17.7% less** |
+| Game | 24.4% of a core | 26.2% | **6.9% less** |
+
+Conversion-leaf samples on the game thread also move as expected: `CvtToI32Ool` 2 native / 5 control; `softfloat_roundToI32` 0 / 8; `f32_to_i32` 0 / 4; `CvtToI64Ool` 0 / 2; `CvtToDqOol` 0 / 1. Small leaf counts are directional evidence, not precise per-function costs.
+
+This supports a real-field CPU improvement. It is not an FPS measurement, and the mixed C2 paths remain relevant. No generated objects or shared SwARc files were changed.
 
 ## Review guidance
 
-Take the patch for its exact lazy-mode semantics and modest full-oracle improvement, with the C2 regression and absent live measurement visible. A follow-up should repeat the oracle timing for variance, profile real field/battle conversions when the launch harness works, and only then consider the more invasive inline variant that rebuilds generated objects.
+The patch has exact lazy-mode semantics, a modest full-oracle improvement, and a favorable real-field A/B. Keep the mixed C2 results visible. Repeat field timing for variance and measure battle before considering the more invasive inline variant that rebuilds generated objects.
