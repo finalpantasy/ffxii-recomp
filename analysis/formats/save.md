@@ -233,6 +233,19 @@ Found on the running recomp with write watches and the game's own menus;
   magicks 0x3000-0x3051 at index 0-0x51 and items 0x0000-0x003F at
   0x52-0x91; 1 gear (index id - 0x1000); 11 loot (index id - 0x2000);
   3 abilities; 12 places.
+- Status (retail disassembly and live runs, 2026-12-08): u32 masks at
+  record + 8 + 0x64 (current), + 0x3C (permanent, from gear) and + 0x38
+  (immunity), in the bit order of the status mask at +0x18 of the ability
+  records (battle_pack section 14): 0 KO, 1-2 Petrify and Stone (Gold
+  Needle), 3 Stop, 4 (Prince's Kiss), 5 (Nu Khai Sand), 7 Blind, 8 Poison,
+  9 Silence, 11 Oil, 15 Slow, 16 Disease (Serum, Cleanse), 18 Protect,
+  27 Berserk. 0x30E360(record + 8, source record + 8, bit, timer, t2,
+  flags, mode) changes one bit: mode 0/1/2 clears it in +0x64/+0x3C/+0x38,
+  3/4/5 sets it (3 refuses an immune bit). Modes 0 and 3 store the timer
+  as a u32 at + 0xBC + 4 * bit and t2 as a u16 at + 0x13C + 2 * bit; a
+  negative value takes the default (0x387730, 0x3876D0). A timed status
+  with timer 0 expires the next frame, so a plain write to +0x64 holds
+  only for untimed ones such as Disease.
 
 ## Tools
 

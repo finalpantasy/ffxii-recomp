@@ -68,6 +68,43 @@ function dev.heal(sel)
   return dev.chars(sel or "all")
 end
 
+-- Status: u32 masks in rec8: +0x64 current, +0x3C permanent (gear), +0x38 immunity. The same
+-- bit order as the status mask at +0x18 of the ability records (battle_pack section 14).
+-- Names are checked against the cure items' masks (Phoenix Down 0, Gold Needle 1-2, Chronos
+-- Tear 3+15, Eye Drops 7, Antidote 8, Echo Herbs 9, Handkerchief 11, Serum 16) and casts
+-- (Break 2, Slow 15, Protect 18, Bacchus's Wine 27); Prince's Kiss cures bit 4, Nu Khai Sand
+-- bit 5. Changes go through the game's own 0x30E360(rec, source rec, bit, timer, t2, flags 0,
+-- mode): mode 3 adds to +0x64 unless +0x38 (immunity) has the bit, 0 removes it (1/4 the
+-- same on +0x3C, 2/5 on +0x38). Modes 0 and 3 store the timer at +0xBC + 4 * bit and t2 at
+-- +0x13C + 2 * bit; a negative value takes the game's default (0x387730, 0x3876D0). A status
+-- whose timer is 0 expires next frame, so a raw write to +0x64 vanishes for timed statuses.
+dev.STATUSFN = 0x30E360
+dev.STATUS = {ko = 0, petrify = 1, stone = 2, stop = 3, blind = 7, poison = 8, silence = 9,
+  oil = 11, slow = 15, disease = 16, protect = 18, berserk = 27}
+-- dev.status(cpu, sel, what, on, raw): show the masks; with what (name or bit 0-31) add
+-- (on) or remove it through the game (cpu needed), or by a plain write when raw.
+function dev.status(cpu, sel, what, on, raw)
+  local out = {}
+  local b = what and (tonumber(what) or dev.STATUS[string.lower(what)])
+  if what and (not b or b < 0 or b > 31) then error("status: unknown status " .. tostring(what)) end
+  for _, i in ipairs(dev.pick(sel or "all")) do
+    local r = dev.rec(i)
+    if b and raw then
+      local v = ffxii.read_u32(r + 0x64)
+      local m = bit32.lshift(1, b)
+      ffxii.write_u32(r + 0x64, on and bit32.bor(v, m) or bit32.band(v, bit32.bnot(m)))
+    elseif b then
+      ffxii.call(cpu, dev.STATUSFN, r, r, b, 0xFFFFFFFF, 0xFFFFFFFF, 0, on and 3 or 0)
+    end
+    local v = ffxii.read_u32(r + 0x64)
+    local names = {}
+    for n, k in pairs(dev.STATUS) do if bit32.btest(v, bit32.lshift(1, k)) then table.insert(names, n) end end
+    table.sort(names)
+    table.insert(out, string.format("%d now %08X perm %08X immune %08X %s", i, v,
+      ffxii.read_u32(r + 0x3C), ffxii.read_u32(r + 0x38), table.concat(names, " ")))
+  end
+  return table.concat(out, "\n")
+end
 function dev.gil(v)
   if v then ffxii.write_u32(dev.GIL, math.clamp(v, 0, 99999999)) end
   return "gil " .. ffxii.read_u32(dev.GIL)

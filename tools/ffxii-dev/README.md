@@ -127,6 +127,9 @@ ffxii-dev lua "return dev.actwatch()"   # count battle actions by id (hook on 0x
 ffxii-dev lua "return dev.actcounts()"  # then list them
 ffxii-dev lua "return dev.pinfoes(50000)"  # foes the executor sees stay at 50,000 HP
 ffxii-dev give 4000-4017 1       # all technicks (unowned ones are dropped from battle)
+ffxii-dev status 4 disease         # inflict Disease on Basch through the game (0x30E360, default timer)
+ffxii-dev status 4 4               # by bit: 4 is what Prince's Kiss cures, 5 what Nu Khai Sand cures
+ffxii-dev status 4 slow off        # cure it; "status" alone lists now/perm/immune masks; raw = plain write
 ffxii-dev give 1000-11A3 1       # a hex range: one of every weapon and armor
 ffxii-dev give 0002 99 set       # set the count instead of adding
 ffxii-dev names find Libra       # any word-table entry: sub/index name

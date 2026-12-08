@@ -11,6 +11,10 @@ pub const HELP: &str = "\
 Dev powers (slot: 0-5 Vaan Ashe Fran Balthier Basch Penelo, a list 0,3, or all):
   chars [slot]                 level, EXP, LP, licenses, HP, MP
   heal [slot]                  HP and MP to max (KO stays: revive)
+  status [slot] [name|bit] [off] [raw]  show the status masks, or inflict (off: cure) one
+                               through the game (0x30E360); raw writes rec8 +0x64 directly
+                               (ko petrify stone stop blind poison silence oil slow disease
+                               protect berserk, or bit 0-31)
   gil [n|+n|-n]                show or set gil (0..99,999,999)
   lp <slot> <n|+n>             set or add LP (0..99,999)
   level <slot> <L>             level up to L through the game's own level-up
@@ -116,7 +120,7 @@ fn item_id(c: &mut Client, name: &str) -> Result<u32, String> {
 pub fn run(c: &mut Client, cmd: &str, args: &[String]) -> Option<Result<String, String>> {
     let a = |i: usize| args.get(i).map(String::as_str);
     let need = |i: usize, what: &str| a(i).ok_or_else(|| format!("{cmd}: missing {what}"));
-    let known = ["chars", "heal", "gil", "lp", "level", "exp", "licenses", "maxout", "give", "items", "gear", "names", "gambit"];
+    let known = ["chars", "heal", "gil", "lp", "level", "exp", "licenses", "maxout", "give", "items", "gear", "names", "gambit", "status"];
     if !known.contains(&cmd) {
         return None;
     }
@@ -125,6 +129,15 @@ pub fn run(c: &mut Client, cmd: &str, args: &[String]) -> Option<Result<String, 
         match cmd {
             "chars" => c.lua(&format!("return dev.chars({})", q(a(0).unwrap_or("all")))),
             "heal" => c.lua(&format!("return dev.heal({})", q(a(0).unwrap_or("all")))),
+            "status" => {
+                let raw = args.iter().any(|s| s == "raw");
+                let on = !args.iter().any(|s| matches!(s.as_str(), "off" | "clear" | "cure"));
+                let sel = q(a(0).unwrap_or("all"));
+                match a(1).filter(|s| !matches!(*s, "off" | "clear" | "cure" | "raw")) {
+                    None => c.lua(&format!("return dev.status(nil, {sel})")),
+                    Some(w) => job(c, &format!("dev.status(cpu, {sel}, {}, {on}, {raw})", q(w))),
+                }
+            }
             "gil" => match a(0) {
                 None => c.lua("return dev.gil()"),
                 Some(v) if v.starts_with('+') || v.starts_with('-') => {
