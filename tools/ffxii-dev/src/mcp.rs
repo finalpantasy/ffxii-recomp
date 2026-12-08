@@ -24,18 +24,20 @@ fn tools() -> Value {
         {"name": "game_memory", "description": "Read (hex dump) or write guest memory. va is a guest virtual address in hex (image at 0x120000).",
          "inputSchema": {"type": "object", "required": ["op", "va"], "properties": {
             "op": {"enum": ["read", "write"]}, "va": {"type": "string"}, "len": {"type": "integer"}, "hex": {"type": "string"}, "port": port}}},
-        {"name": "game_party", "description": "Party members (slots 0-5 Vaan, Ashe, Penelo, Balthier, Basch, Fran; 13 the guest): show HP and status, set HP, KO (status 1 and 0 HP) or revive.",
+        {"name": "game_party", "description": "Party members (slots 0-5 Vaan, Ashe, Fran, Balthier, Basch, Penelo; 13 the guest): show HP and status, set HP, KO (status 1 and 0 HP) or revive.",
          "inputSchema": {"type": "object", "properties": {
             "op": {"enum": ["show", "hp", "ko", "revive"]}, "slot": {"type": "string", "description": "slot number or 'all'"},
             "value": {"type": "integer"}, "port": port}}},
         {"name": "game_input", "description": "Input: press pad buttons (a b x y lb rb back start ls rs dpup dpdown dpleft dpright, joined with +; press counts game frames: hold (3) then gap (4), reliable at any frame rate), move the left stick (x, y in -1..1, up positive) for secs, or press a keyboard key by SDL name (Return, Escape, Up). Prompts in this game open with key Return, move with the pad d-pad.",
          "inputSchema": {"type": "object", "required": ["kind"], "properties": {
             "kind": {"enum": ["press", "stick", "key"]}, "buttons": {"type": "string"}, "key": {"type": "string"},
-            "y": {"type": "number"}, "x": {"type": "number"}, "y": {"type": "number"}, "secs": {"type": "number"}, "hold": {"type": "integer"}, "gap": {"type": "integer"}, "port": port}}},
+            "x": {"type": "number"}, "y": {"type": "number"}, "secs": {"type": "number"}, "hold": {"type": "integer"}, "gap": {"type": "integer"}, "port": port}}},
         {"name": "game_shot", "description": "Screenshot of the next presented frame (PNG). scale 2 (default) is half size.",
          "inputSchema": {"type": "object", "properties": {"scale": {"type": "integer"}, "path": {"type": "string"}, "port": port}}},
         {"name": "game_time", "description": "Pause the game thread at the frame limiter, resume it, or step n frames (requests still run while paused).",
          "inputSchema": {"type": "object", "required": ["op"], "properties": {"op": {"enum": ["pause", "resume", "step"]}, "frames": {"type": "integer"}, "port": port}}},
+        {"name": "game_cheat", "description": "Dev powers on the live game. op and args as the CLI takes them (slot: 0-5 Vaan Ashe Fran Balthier Basch Penelo, a list 0,3, or all). chars [slot]: level, EXP, LP, licenses. gil [n|+n]. lp <slot> <n|+n>. level <slot> <L> (the game's own level-up, raise only). exp <slot> <n>. licenses <slot> all|none|<92 hex>. maxout [slot] (level 99 + every license). give <hex id|lo-hi|name> [n] [set] through the game's handlers (00xx items, 10xx-11xx gear, 20xx loot, 30xx magicks, 40xx technicks, 60xx gambits, 80xx key items). items [filter]: givable ids and names (items, gear, loot, magicks); gear [filter]: gear only. names <sub> [filter] or names find <text>: word-table lookup.",
+         "inputSchema": {"type": "object", "required": ["op"], "properties": {"op": {"enum": ["chars", "gil", "lp", "level", "exp", "licenses", "maxout", "give", "items", "gear", "names"]}, "args": {"type": "string", "description": "space-separated arguments, e.g. \"all 50\" for level"}, "port": port}}},
         {"name": "game_nav", "description": "Move around without playing. warp: load map `map` (hex id from coverage-run/maps.tsv, e.g. 122 = Rabanastre Muthru Bazaar) at entrance `ent` by exiting to title and reloading the newest save (armed: true only arms it for the next map load). tp: teleport the player to ground point x, z (y kept unless given). walkto: walk to ground point x, z with position feedback (camera-calibrated stick). npcs: actors the talk search sees near the player with their positions, nearest first, plus the current talk target (non-zero = pressing B talks). find: guest addresses in [lo, hi) holding hex bytes.",
          "inputSchema": {"type": "object", "required": ["op"], "properties": {"op": {"enum": ["warp", "tp", "walkto", "npcs", "find"]}, "map": {"type": "string"}, "ent": {"type": "integer"}, "armed": {"type": "boolean"}, "x": {"type": "number"}, "z": {"type": "number"}, "tol": {"type": "number"}, "secs": {"type": "number"}, "lo": {"type": "string"}, "hi": {"type": "string"}, "hex": {"type": "string"}, "align": {"type": "integer"}, "port": port}}}
     ])
@@ -94,6 +96,11 @@ fn call(name: &str, a: &Value, default_port: u16) -> Result<Value, String> {
                                            a["hex"].as_str().ok_or("hex is required")?, a["align"].as_u64().unwrap_or(1)), None).map(text),
             _ => Err("op must be warp, tp, walkto, npcs or find".into()),
         },
+        "game_cheat" => {
+            let op = a["op"].as_str().ok_or("op is required")?;
+            let args: Vec<String> = a["args"].as_str().unwrap_or("").split_whitespace().map(str::to_string).collect();
+            crate::cheat::run(&mut c, op, &args).unwrap_or_else(|| Err(format!("unknown op {op}"))).map(text)
+        }
         "game_lua" => {
             c.lua(crate::PRELUDE)?;
             c.lua(a["code"].as_str().ok_or("code is required")?).map(text)

@@ -1,0 +1,167 @@
+//! Dev powers: gil, LP, levels and EXP, licenses, items and gear, name
+//! lookup. The game-side code is cheat.luau; anything that calls game
+//! functions runs as a job on the game thread (dev.job) and is collected here.
+
+use crate::Client;
+use std::time::{Duration, Instant};
+
+pub const CHEAT: &str = include_str!("cheat.luau");
+
+pub const HELP: &str = "\
+Dev powers (slot: 0-5 Vaan Ashe Fran Balthier Basch Penelo, a list 0,3, or all):
+  chars [slot]                 level, EXP, LP, licenses, max HP
+  gil [n|+n|-n]                show or set gil (0..99,999,999)
+  lp <slot> <n|+n>             set or add LP (0..99,999)
+  level <slot> <L>             level up to L through the game's own level-up
+                               (stat growth); EXP rises to L's threshold
+  exp <slot> <n>               set EXP and level up to the level it reaches
+  licenses <slot> all|none|<92 hex>   license bits, then the game's stat
+                               recompute (all = every board square)
+  maxout [slot]                level 99 and every license
+  give <id|lo-hi|name> [n] [set]   give n (1) through the game's handlers;
+                               ids hex: 00xx items, 10xx-11xx weapons/armor/
+                               accessories/ammo, 20xx loot, 30xx magicks,
+                               40xx technicks, 60xx gambits, 80xx key items;
+                               a name (several words ok) is looked up with items; set =
+                               set the count instead of adding (cap 99)
+  items [filter]               givable ids and names: items, gear, loot, magicks
+  gear [filter]                weapon/armor/accessory ids and names
+  names <sub> [filter]         a word-table sub-table (0 magicks, 1 gear,
+                               3 abilities, 11 key items, 12 loot and places)
+  names find <text>            every word-table entry containing text
+";
+
+fn q(s: &str) -> String {
+    format!("{s:?}")
+}
+
+fn load(c: &mut Client) -> Result<(), String> {
+    c.lua(crate::PRELUDE)?;
+    c.lua(CHEAT).map(|_| ())
+}
+
+/// Runs a Luau expression on the game thread with `cpu` in scope (next
+/// frame of the task walker) and returns its value.
+pub fn job(c: &mut Client, expr: &str) -> Result<String, String> {
+    let id = c.lua(&format!("return dev.job(function(cpu) return {expr} end)"))?;
+    let id = id.trim().to_string();
+    if id.parse::<u64>().is_err() {
+        return Err(format!("could not queue the job: {id}"));
+    }
+    let t0 = Instant::now();
+    let mut stepped = false;
+    loop {
+        let r = c.lua(&format!("return dev.take({id})"))?;
+        let r = r.trim_end();
+        if r != "<pending>" {
+            return match r.strip_prefix("error: ") {
+                Some(e) => Err(e.to_string()),
+                None => Ok(r.to_string() + "\n"),
+            };
+        }
+        let waited = t0.elapsed();
+        if !stepped && waited > Duration::from_secs(1) {
+            // A paused game thread never reaches the hook: run two frames.
+            if c.req("ping", None).map(|p| p.contains("paused")).unwrap_or(false) {
+                c.req("step 2", None)?;
+            }
+            stepped = true;
+        }
+        if waited > Duration::from_secs(20) {
+            return Err(format!("job {id} still queued after 20 s: the game is not running frames"));
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
+fn hex(s: &str) -> Result<u32, String> {
+    u32::from_str_radix(s.trim_start_matches("0x"), 16).map_err(|_| format!("not a hex id: {s}"))
+}
+
+fn int(s: &str) -> Result<i64, String> {
+    let t = s.replace([',', '_'], "");
+    match t.strip_prefix("0x") {
+        Some(h) => i64::from_str_radix(h, 16).map_err(|e| e.to_string()),
+        None => t.parse().map_err(|_| format!("not a number: {s}")),
+    }
+}
+
+/// Id for an item, gear, loot or magick name: an exact (case-insensitive)
+/// match, else the only entry containing it.
+fn item_id(c: &mut Client, name: &str) -> Result<u32, String> {
+    let first = |s: &str| s.lines().next().and_then(|l| hex(l.split(' ').next()?).ok());
+    let exact = c.lua(&format!("return dev.items({}, true)", q(name)))?;
+    if let Some(id) = first(&exact) {
+        return Ok(id);
+    }
+    let list = c.lua(&format!("return dev.items({})", q(name)))?;
+    match list.lines().count() {
+        1 => first(&list).ok_or_else(|| format!("bad row {list:?}")),
+        0 => Err(format!("nothing named {name:?} (ffxii-dev items <part>)")),
+        n => Err(format!("{name:?} matches {n} entries:\n{}", list.lines().take(20).collect::<Vec<_>>().join("\n"))),
+    }
+}
+
+/// A cheat command, or None when `cmd` is not one.
+pub fn run(c: &mut Client, cmd: &str, args: &[String]) -> Option<Result<String, String>> {
+    let a = |i: usize| args.get(i).map(String::as_str);
+    let need = |i: usize, what: &str| a(i).ok_or_else(|| format!("{cmd}: missing {what}"));
+    let known = ["chars", "gil", "lp", "level", "exp", "licenses", "maxout", "give", "items", "gear", "names"];
+    if !known.contains(&cmd) {
+        return None;
+    }
+    Some((|| -> Result<String, String> {
+        load(c)?;
+        match cmd {
+            "chars" => c.lua(&format!("return dev.chars({})", q(a(0).unwrap_or("all")))),
+            "gil" => match a(0) {
+                None => c.lua("return dev.gil()"),
+                Some(v) if v.starts_with('+') || v.starts_with('-') => {
+                    let cur: i64 = c.lua("return ffxii.read_u32(dev.GIL)")?.trim().parse().map_err(|_| "gil read failed")?;
+                    c.lua(&format!("return dev.gil({})", cur + int(v.trim_start_matches('+'))?))
+                }
+                Some(v) => c.lua(&format!("return dev.gil({})", int(v)?)),
+            },
+            "lp" => {
+                let v = need(1, "value")?;
+                let rel = v.starts_with('+') || v.starts_with('-');
+                c.lua(&format!("return dev.lp({}, {}, {rel})", q(need(0, "slot")?), int(v.trim_start_matches('+'))?))
+            }
+            "level" => job(c, &format!("dev.level(cpu, {}, {})", q(need(0, "slot")?), int(need(1, "level")?)?)),
+            "exp" => job(c, &format!("dev.exp(cpu, {}, {})", q(need(0, "slot")?), int(need(1, "exp")?)?)),
+            "licenses" => job(c, &format!("dev.licenses(cpu, {}, {})", q(need(0, "slot")?), q(a(1).unwrap_or("all")))),
+            "maxout" => {
+                let s = q(a(0).unwrap_or("all"));
+                job(c, &format!("(function() dev.licenses(cpu, {s}, \"all\") return dev.level(cpu, {s}, 99) end)()"))
+            }
+            "give" => {
+                // A name may be several words; n and "set" follow it.
+                let w0 = need(0, "id")?;
+                let k = if hex(w0).is_ok() || w0.split_once('-').is_some_and(|(l, h)| hex(l).is_ok() && hex(h).is_ok()) { 1 } else {
+                    args.iter().position(|s| int(s).is_ok() || s == "set").unwrap_or(args.len()).max(1)
+                };
+                let what = &args[..k].join(" ");
+                let a = |i: usize| args.get(i + k - 1).map(String::as_str);
+                let (lo, hi) = match what.split_once('-') {
+                    Some((l, h)) if hex(l).is_ok() && hex(h).is_ok() => (hex(l)?, hex(h)?),
+                    _ => match hex(what) {
+                        Ok(id) => (id, id),
+                        Err(_) => { let id = item_id(c, what)?; (id, id) }
+                    },
+                };
+                if hi < lo || hi - lo > 0x400 {
+                    return Err("give: range must be low-high, at most 0x400 ids".into());
+                }
+                let n = a(1).map(int).transpose()?.unwrap_or(1).clamp(0, 99);
+                job(c, &format!("dev.give(cpu, 0x{lo:X}, 0x{hi:X}, {n}, {})", a(2) == Some("set")))
+            }
+            "items" => c.lua(&format!("return dev.items({})", if args.is_empty() { "nil".into() } else { q(&args.join(" ")) })),
+            "gear" => c.lua(&format!("return dev.wordlist(1, {}, 0x1000)", a(0).map(q).unwrap_or("nil".into()))),
+            "names" => match need(0, "sub-table")? {
+                "find" => c.lua(&format!("return dev.findname({})", q(&args[1..].join(" ")))),
+                sub => c.lua(&format!("return dev.wordlist({}, {}, 0)", int(sub)?, a(1).map(q).unwrap_or("nil".into()))),
+            },
+            _ => unreachable!(),
+        }
+    })())
+}

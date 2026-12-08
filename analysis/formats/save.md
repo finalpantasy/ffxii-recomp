@@ -88,6 +88,8 @@ save offset 0x4E68C (VA 0x21B290C). Records 0-26 hold the party and guests,
 
 | Offset | Type | Meaning |
 |---|---|---|
+| +0x2C | u32 | Max HP |
+| +0x50 | u32 | Current HP |
 | +0x36 | u8 | Attack Power: weapon + off-hand attack (+0x1A in section 13), capped at 255 |
 | +0x37 | u8 | Defense: head + body + accessory +0x18 |
 | +0x38 | u8 | Magick Resist: head + body + accessory +0x19 |
@@ -95,6 +97,10 @@ save offset 0x4E68C (VA 0x21B290C). Records 0-26 hold the party and guests,
 | +0x3B | u8 | Shield evade: off-hand +0x18 |
 | +0x3D | u8 | Evade: weapon +0x1D + off-hand +0x18 |
 | +0x58 | u16 x5 | Equipped item ids: weapon, off-hand, head, body, accessory (0xFFFF empty) |
+| +0x194 | u32 | EXP |
+| +0x198 | u32 | LP |
+| +0x19C | 46 bytes | License bits (368); bit 0 of +0x1AE is Light Armor 8 |
+| +0x1CA | u8 | Level |
 
 Evidence: a New Game started under a mod that sets every weapon's attack
 (battle_pack section 13 +0x1A) to 250 saved 250 (255 for three records) here;
@@ -185,6 +191,36 @@ file offsets, so section 13 is `u32 [base + 0x38]`. It is already loaded when
 0x233C10 runs. `examples/luau-recompute-stats` recomputes the byte there: with
 the attack-250 table mod, Reks hit for 904 on the old save (`win-recomp3.log`),
 where the table mod alone left his hits at 39-43.
+
+## Live layout (dev powers, 2026-12-07)
+
+Found on the running recomp with write watches and the game's own menus;
+`tools/ffxii-dev` uses all of it (`cheat.luau`).
+
+- In the live copy at VA 0x21B290C, records 0-5 are Vaan, Ashe, Fran,
+  Balthier, Basch, Penelo (the game's order). Code passes record + 8; the
+  offsets in the table above are from the record itself.
+- Gil: u32 at save offset 0x08 (VA 0x2164288); +0x0C counts steps.
+- 0x30C650(record + 8, level, 2) is the level-up loop (stat growth, cap 99,
+  raise only); 0x2F8F20(level - 1) returns the EXP for a level;
+  0x30FED0(record + 8, 0) recomputes stats from licenses and gear. The
+  Status screen keeps its own copy and updates when it opens.
+- Inventory counts: u16 array at VA 0x21B7054 (save copy VA 0x216ABC8);
+  low 10 bits owned (cap 99), high 6 bits equipped. Index: items 0x00-0x3F
+  as is, gear 0x1000-0x11A3 at id - 0x1000 + 0x40, loot from 0x2000 at
+  id - 0x2000 + 0x1E4.
+- Menu order lists (u16 ids, 0xFFFF empty): items 0x216FD4C, weapons
+  0x216FDCC, gambits 0x2170164, technicks 0x2170364, magicks 0x2170394,
+  key items 0x2170436, loot 0x2170836. A raw count write adds no menu row;
+  the give handlers below do (through 0x325F40).
+- Give handlers: table at VA 0x1EEBCC0, stride 0x58, index id >> 12; +0x48
+  the setter (id, n, mode 0 add / 1 set, 1, 0), +0x50 the getter.
+  Categories 0-2 (counts) use 0x2FD150; 3, 4, 6, 8 and C (owned bits)
+  0x2FD420.
+- Names: battle_pack (pointer at 0x208E680) section 61. Sub-table 0 holds
+  magicks 0x3000-0x3051 at index 0-0x51 and items 0x0000-0x003F at
+  0x52-0x91; 1 gear (index id - 0x1000); 11 loot (index id - 0x2000);
+  3 abilities; 12 places.
 
 ## Tools
 

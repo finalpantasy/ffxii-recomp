@@ -1,7 +1,7 @@
 -- ffxii-dev helpers, sent to the dev port's Luau state before helper
 -- commands (idempotent). Game knowledge from the coverage lane (2026-12-04):
--- party member structs, stride 0x1C8, slots 0-5 = Vaan, Ashe, Penelo,
--- Balthier, Basch, Fran (Steam save 029: max HP 1997, 1422, 2250, 2942,
+-- party member structs, stride 0x1C8, slots 0-5 = Vaan, Ashe, Fran,
+-- Balthier, Basch, Penelo (the game's own order; Steam save 029: max HP 1997, 1422, 2250, 2942,
 -- 2781, 2999); slot 13 = the guest (Larsa in save 029, 0x21B4060).
 --   +0x00 u32 max HP    +0x24 u32 current HP
 --   +0x40 u32 status: 1 = KO (alive was 0x20000000 or 0x60000000; the game
@@ -12,7 +12,7 @@
 dev = dev or {}
 dev.BASE, dev.STRIDE = 0x21B2938, 0x1C8
 dev.TICKS = 0x208F570  -- 1/60 s game tick counter
-dev.names = {[0] = "Vaan", "Ashe", "Penelo", "Balthier", "Basch", "Fran", [13] = "guest"}
+dev.names = {[0] = "Vaan", "Ashe", "Fran", "Balthier", "Basch", "Penelo", [13] = "guest"}
 dev.slots = {0, 1, 2, 3, 4, 5, 13}
 dev.calls = dev.calls or {}
 

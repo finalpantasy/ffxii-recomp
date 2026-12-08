@@ -49,7 +49,7 @@ ffxii-dev launch --data <saves dir copy> --run-dir <dir> --secs 600
 ffxii-dev key Return            # open the title menu
 ffxii-dev party                 # HP and status of slots 0-5 and the guest
 ffxii-dev hp all 1              # every member to 1 HP
-ffxii-dev ko 2                  # KO Penelo
+ffxii-dev ko 2                  # KO Fran
 ffxii-dev lua "return dev.flags()"
 ffxii-dev tap dpdown        # one menu step, counted in game frames
 ffxii-dev stick 0 1 6           # walk north for 6 s
@@ -100,6 +100,39 @@ claude mcp add ffxii-dev --scope local \
   -- <path to ffxii-dev.exe> mcp
 ```
 
+## Dev powers
+
+Set a run up for a scenario instead of grinding to it. CLI commands below; the
+same ops are the MCP tool `game_cheat` (`op`, `args`).
+
+```
+ffxii-dev chars                  # level, EXP, LP, licenses, max HP of slots 0-5
+ffxii-dev gil 9999999            # or +5000 / -100
+ffxii-dev lp all 9999            # or lp 0 +500
+ffxii-dev level all 50           # the game's own level-up: stats grow as in play
+ffxii-dev exp 1 500000           # EXP, then up to the level it reaches (39)
+ffxii-dev licenses all all       # every board square (none, or 92 hex digits)
+ffxii-dev maxout 5               # Penelo to level 99 with every license
+ffxii-dev items pelt             # givable ids: 2069 loot Wolf Pelt, ...
+ffxii-dev give Wolf Pelt 5       # by name, through the game's give handler
+ffxii-dev give 1000-11A3 1       # a hex range: one of every weapon and armor
+ffxii-dev give 0002 99 set       # set the count instead of adding
+ffxii-dev names find Libra       # any word-table entry: sub/index name
+```
+
+Slots are 0-5 Vaan, Ashe, Fran, Balthier, Basch, Penelo, a list such as
+`0,3`, or `all` (members who have joined). Levels only go up, and the Status
+screen shows changes the next time it opens. Ids are hex: 00xx items, 10xx-11xx
+weapons, armor, accessories and ammo, 20xx loot, 30xx magicks, 40xx technicks,
+60xx gambits, 80xx key items. `give` goes through the game's own handler for the
+id's category, so the menus list what it adds; a raw count write would not.
+Some ids in a range are unused placeholders that show up as "Reserve".
+
+Calls into game code (level, EXP, licenses, give) run as jobs on the game
+thread from a hook on the per-frame task walker 0x248030, so they need the game
+running frames; a paused game is stepped two frames. The layout behind all of
+this is in `analysis/formats/save.md` ("Live layout").
+
 ## Luau helpers
 
 Helper commands and `game_lua` load `src/prelude.luau` first, which defines a
@@ -116,7 +149,7 @@ example, keep every member at 1 HP so the next real hit ends the fight).
 ## Game facts the helpers rely on
 
 - Party structs start at 0x21B2938, stride 0x1C8. Slots 0-5 are Vaan, Ashe,
-  Penelo, Balthier, Basch and Fran; slot 13 is the guest.
+  Fran, Balthier, Basch and Penelo (the game's order); slot 13 is the guest.
 - +0x00 max HP, +0x24 current HP, +0x40 status (1 = KO).
 - 0 HP alone does not KO; the member stays up at 0 HP.
 - Writing KO straight onto active members updates the HUD but not the battle

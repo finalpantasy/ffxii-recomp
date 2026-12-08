@@ -2,6 +2,7 @@
 //! (FFXII_DEVPORT, src/dev_server.cpp) instead of replaying input scripts.
 //! The same commands are MCP tools under `ffxii-dev mcp` (mcp.rs).
 
+mod cheat;
 mod mcp;
 mod walk;
 
@@ -423,7 +424,7 @@ fn main() {
         args.drain(..2);
     }
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
-        print!("{USAGE}");
+        print!("{USAGE}\n{}", cheat::HELP);
         return;
     }
     let cmd = args.remove(0);
@@ -521,7 +522,7 @@ fn main() {
                     let scale = a(1).and_then(|s| s.parse().ok()).unwrap_or(1);
                     shot(&mut c, &out, scale).map(|png| format!("{} ({} bytes)\n", out.display(), png.len()))
                 }
-                other => die(format!("unknown command {other}; ffxii-dev --help")),
+                other => cheat::run(&mut c, other, &args).unwrap_or_else(|| die(format!("unknown command {other}; ffxii-dev --help"))),
             }
         }
     };

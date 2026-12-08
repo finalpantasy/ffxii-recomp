@@ -1,0 +1,267 @@
+-- ffxii-dev cheats ("dev powers"), sent after the prelude by the cheat
+-- commands (idempotent). Layout found in the coverage lane, 2026-12-06; see
+-- analysis/formats/save.md "Live layout".
+--
+-- Character record rec = 0x21B2914 + slot * 0x1C8 (slots 0-5 Vaan, Ashe,
+-- Fran, Balthier, Basch, Penelo):
+--   +0x24 u32 max HP   +0x18C u32 EXP   +0x190 u32 LP
+--   +0x194 46 bytes license bits (368)   +0x1C2 u8 level
+-- Gil: u32 at 0x2164288. Inventory: the game's own give handlers, one per id
+-- category, in the table at 0x1EEBCC0 (stride 0x58, index id >> 12, +0x48 the
+-- setter: (id, n, mode 0 add / 1 set, 1, 0)); they also update the menus'
+-- order lists, which raw count writes do not.
+--
+-- Anything that calls game code runs as a job on the game thread from a hook
+-- on the per-frame task walker 0x248030 (ffxii.call needs the cpu a hook
+-- gets); dev.job queues it, dev.take collects the result.
+
+dev.REC, dev.GIL = 0x21B2914, 0x2164288
+dev.LEVELUP, dev.EXPFOR, dev.RECALC = 0x30C650, 0x2F8F20, 0x30FED0
+dev.CATS = 0x1EEBCC0
+
+function dev.rec(i) return dev.REC + i * dev.STRIDE end
+
+-- "all", one slot, or a comma list; "all" skips members not yet joined.
+function dev.pick(sel)
+  local out = {}
+  if sel == "all" then
+    for i = 0, 5 do if ffxii.read_u32(dev.rec(i) + 0x24) > 0 then out[#out + 1] = i end end
+  else
+    for s in string.gmatch(tostring(sel), "%d+") do
+      local i = tonumber(s)
+      if i < 0 or i > 5 then error("slot " .. s .. " (0-5)") end
+      out[#out + 1] = i
+    end
+  end
+  if #out == 0 then error("no slot in " .. tostring(sel)) end
+  return out
+end
+
+local function licbits(r)
+  local n = 0
+  for k = 0, 45 do
+    local b = ffxii.read_u8(r + 0x194 + k)
+    while b > 0 do n += bit32.band(b, 1); b = bit32.rshift(b, 1) end
+  end
+  return n
+end
+
+function dev.chars(sel)
+  local out = {}
+  for _, i in ipairs(dev.pick(sel or "all")) do
+    local r = dev.rec(i)
+    out[#out + 1] = string.format("%d %-8s lv %2d  exp %9d  lp %6d  licenses %3d/368  maxhp %5d",
+      i, dev.names[i], ffxii.read_u8(r + 0x1C2), ffxii.read_u32(r + 0x18C), ffxii.read_u32(r + 0x190),
+      licbits(r), ffxii.read_u32(r + 0x24))
+  end
+  return table.concat(out, "\n")
+end
+
+function dev.gil(v)
+  if v then ffxii.write_u32(dev.GIL, math.clamp(v, 0, 99999999)) end
+  return "gil " .. ffxii.read_u32(dev.GIL)
+end
+
+-- v absolute, or add when rel; clamped to 0..99999.
+function dev.lp(sel, v, rel)
+  for _, i in ipairs(dev.pick(sel)) do
+    local a = dev.rec(i) + 0x190
+    ffxii.write_u32(a, math.clamp((rel and ffxii.read_u32(a) or 0) + v, 0, 99999))
+  end
+  return dev.chars(sel)
+end
+
+-- Jobs ------------------------------------------------------------------------
+function dev.cheat_init()
+  if DEV_HOOK then return end
+  DEV_Q, DEV_OUT, DEV_N = {}, {}, 0
+  DEV_HOOK = ffxii.hook(0x248030, function(cpu, original)
+    if #DEV_Q > 0 then
+      local q = DEV_Q
+      DEV_Q = {}
+      for _, j in ipairs(q) do
+        local ok, r = pcall(j.fn, cpu)
+        DEV_OUT[j.id] = ok and tostring(r) or ("error: " .. tostring(r))
+      end
+    end
+    original(cpu)
+  end)
+  if not DEV_HOOK then error("could not hook the task walker 0x248030") end
+end
+function dev.job(fn)
+  dev.cheat_init()
+  DEV_N += 1
+  table.insert(DEV_Q, {id = DEV_N, fn = fn})
+  return DEV_N
+end
+function dev.take(id)
+  local r = DEV_OUT[id]
+  DEV_OUT[id] = nil
+  return r or "<pending>"
+end
+
+local function u32(x) return bit32.band(x, 0xFFFFFFFF) end
+-- EXP a character needs to be at level L (the game's formula).
+function dev.expfor(cpu, L) return L <= 1 and 0 or u32(ffxii.call(cpu, dev.EXPFOR, L - 1)) end
+
+-- Raises to level L through the game's level-up (stat growth, cap 99), sets
+-- EXP to that level's threshold if below it, then recomputes stats.
+-- Levels only go up.
+function dev.level(cpu, sel, L)
+  L = math.clamp(L, 1, 99)
+  for _, i in ipairs(dev.pick(sel)) do
+    local r = dev.rec(i)
+    if L > ffxii.read_u8(r + 0x1C2) then ffxii.call(cpu, dev.LEVELUP, r, L, 2) end
+    local need = dev.expfor(cpu, ffxii.read_u8(r + 0x1C2))
+    if ffxii.read_u32(r + 0x18C) < need then ffxii.write_u32(r + 0x18C, need) end
+    ffxii.call(cpu, dev.RECALC, r, 0)
+  end
+  return dev.chars(sel)
+end
+
+-- Sets EXP to n and levels up to the level n reaches.
+function dev.exp(cpu, sel, n)
+  for _, i in ipairs(dev.pick(sel)) do
+    local r = dev.rec(i)
+    local L = ffxii.read_u8(r + 0x1C2)
+    while L < 99 and dev.expfor(cpu, L + 1) <= n do L += 1 end
+    if L > ffxii.read_u8(r + 0x1C2) then ffxii.call(cpu, dev.LEVELUP, r, L, 2) end
+    ffxii.write_u32(r + 0x18C, n)
+    ffxii.call(cpu, dev.RECALC, r, 0)
+  end
+  return dev.chars(sel)
+end
+
+-- how: "all" (every license bit), "none", or 92 hex digits.
+function dev.licenses(cpu, sel, how)
+  for _, i in ipairs(dev.pick(sel)) do
+    local r = dev.rec(i)
+    for k = 0, 45 do
+      local b
+      if how == "all" then b = 0xFF
+      elseif how == "none" then b = 0
+      else b = tonumber(string.sub(how, k * 2 + 1, k * 2 + 2), 16) or error("licenses: all, none or 92 hex digits") end
+      ffxii.write_u8(r + 0x194 + k, b)
+    end
+    ffxii.call(cpu, dev.RECALC, r, 0)
+  end
+  return dev.chars(sel)
+end
+
+-- Gives n of each id in [lo, hi] (mode set: set the count instead of adding).
+function dev.give(cpu, lo, hi, n, set)
+  local out = {}
+  for id = lo, hi do
+    local h = ffxii.read_u64(dev.CATS + bit32.rshift(id, 12) * 0x58 + 0x48)
+    if h == 0 then error(string.format("no give handler for id %04X", id)) end
+    local r = u32(ffxii.call(cpu, h, id, n, set and 1 or 0, 1, 0))
+    if hi - lo < 16 then out[#out + 1] = string.format("%04X -> %d", id, r) end
+  end
+  if #out == 0 then out[1] = string.format("gave %d ids %04X-%04X", hi - lo + 1, lo, hi) end
+  return table.concat(out, "\n")
+end
+
+-- Names ------------------------------------------------------------------------
+-- battle_pack (pointer at 0x208E680) section 61 is the word table: u32 count
+-- then sub-table pointers; a sub-table is u32 count then entry pointers; an
+-- entry is a few zero bytes, the name, 0. Sub-table 1 is weapons and armor
+-- (index = id - 0x1000), 0 magicks/statuses, 3 abilities, 11 key items,
+-- 12 loot and places.
+local CH = {}
+for k = 0, 25 do CH[0x20 + k] = string.char(65 + k); CH[0x3A + k] = string.char(97 + k) end
+for k = 0, 9 do CH[0x85 + k] = string.char(48 + k) end
+CH[0x04] = " "
+do
+  local p = {"–", "«", "»", "", "¡", "¿", "„", "", "~", "`", "!", "?", "@", "#", "$", "%", "^", "&", "*", "/",
+             "_", "+", "-", "=", ",", ".", ";", ":", "\\", "'", "\"", "(", ")", "[", "]", "<", ">"}
+  -- 0x8F..0xB3 per tools/ff12text.py (37 symbols).
+  for k, s in ipairs(p) do CH[0x8E + k] = s end
+  local acc = {"ù", "ú", "û", "ü", "ß"}
+  for k, s in ipairs(acc) do CH[0x7F + k] = s end
+end
+
+function dev.wordsub(sub)
+  local pack = ffxii.read_u64(0x208E680)
+  if pack == 0 then error("battle_pack not loaded") end
+  local sec = ffxii.read_u32(pack + 4 + 4 * 61)
+  if sub < 0 or sub >= ffxii.read_u32(sec) then error("sub-table " .. sub .. " out of range") end
+  local t = ffxii.read_u32(sec + 4 + 4 * sub)
+  return t, ffxii.read_u32(t)
+end
+
+function dev.word(sub, idx)
+  local t, n = dev.wordsub(sub)
+  if idx < 0 or idx >= n then return nil end
+  local p = ffxii.read_u32(t + 4 + 4 * idx)
+  local k = 0
+  while ffxii.read_u8(p) == 0 and k < 8 do p += 1; k += 1 end
+  local s = {}
+  local b = ffxii.read_u8(p)
+  while b ~= 0 and #s < 64 do
+    s[#s + 1] = CH[b] or string.format("{%02X}", b)
+    p += 1
+    b = ffxii.read_u8(p)
+  end
+  return table.concat(s)
+end
+
+-- Lines "<id> <name>" (id = base + index) whose name contains filter.
+function dev.wordlist(sub, filter, base)
+  local _, n = dev.wordsub(sub)
+  local f = filter and string.lower(filter) or nil
+  local out = {}
+  for i = 0, n - 1 do
+    local w = dev.word(sub, i)
+    if w and w ~= "" and (not f or string.find(string.lower(w), f, 1, true)) then
+      out[#out + 1] = string.format("%04X %s", (base or 0) + i, w)
+    end
+  end
+  return table.concat(out, "\n")
+end
+
+-- Givable kinds by word-table range: id = base + index.
+dev.KINDS = {
+  {kind = "item", sub = 0, lo = 0x52, hi = 0x91, base = -0x52},    -- 0000-003F
+  {kind = "gear", sub = 1, lo = 0, hi = 0x1A3, base = 0x1000},     -- 1000-11A3
+  {kind = "loot", sub = 11, lo = 0, hi = 0x1FF, base = 0x2000},    -- 2000-21FF
+  {kind = "magick", sub = 0, lo = 0, hi = 0x51, base = 0x3000},    -- 3000-3051
+}
+
+-- Lines "<id> <kind> <name>" for givable names containing filter (exact:
+-- equal, case-insensitive); placeholders ("Reserve", "NOT USED") skipped.
+function dev.items(filter, exact)
+  local f = filter and string.lower(filter) or nil
+  local out = {}
+  for _, k in ipairs(dev.KINDS) do
+    local _, n = dev.wordsub(k.sub)
+    for i = k.lo, math.min(k.hi, n - 1) do
+      local w = dev.word(k.sub, i)
+      if w and w ~= "" and w ~= "NOT USED" and not string.find(w, "Reserve", 1, true) then
+        local lw = string.lower(w)
+        if not f or (exact and lw == f) or (not exact and string.find(lw, f, 1, true)) then
+          out[#out + 1] = string.format("%04X %-6s %s", k.base + i, k.kind, w)
+        end
+      end
+    end
+  end
+  return table.concat(out, "\n")
+end
+
+-- Every sub-table entry whose name contains text: "sub/index name".
+function dev.findname(text)
+  local pack = ffxii.read_u64(0x208E680)
+  if pack == 0 then error("battle_pack not loaded") end
+  local sec = ffxii.read_u32(pack + 4 + 4 * 61)
+  local f = string.lower(text)
+  local out = {}
+  for sub = 0, ffxii.read_u32(sec) - 1 do
+    local _, n = dev.wordsub(sub)
+    for i = 0, n - 1 do
+      local w = dev.word(sub, i)
+      if w and string.find(string.lower(w), f, 1, true) then out[#out + 1] = string.format("%d/%d %s", sub, i, w) end
+      if #out >= 64 then return table.concat(out, "\n") end
+    end
+  end
+  return table.concat(out, "\n")
+end
+return "cheat ok"
