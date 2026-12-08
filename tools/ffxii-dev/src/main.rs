@@ -344,7 +344,11 @@ pub fn launch(port: u16, o: &LaunchOpts) -> Result<String, String> {
     below_normal(pid);
     // Watchdog: a detached copy of this tool kills the game after --secs.
     // The state file holds "<game pid> <watchdog pid>"; stop ends both.
+    // It runs from a copy in the temp folder, so a rebuild can replace this exe
+    // while games run.
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let copy = std::env::temp_dir().join(format!("ffxii-dev-watchdog-{port}.exe"));
+    let me = if std::fs::copy(&me, &copy).is_ok() { copy } else { me };
     let mut wd = Command::new(me);
     wd.args(["_watchdog", &pid.to_string(), &o.secs.to_string(), &port.to_string()])
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
