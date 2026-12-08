@@ -221,7 +221,7 @@ through the dev port.
 
 ## Dev-port scenario runs (2026-12-07, coverage lane)
 
-Runs dev2-dev6 in `lanes/coverage-run`, hidden, muted, 800x600 low settings. 0 FATAL, 0 Unimplemented.
+Runs dev2-dev10 and w1-w3 in `lanes/coverage-run`, hidden, muted, 800x600 low settings. 0 FATAL, 0 Unimplemented.
 
 | Scenario | Result |
 |---|---|
@@ -229,8 +229,18 @@ Runs dev2-dev6 in `lanes/coverage-run`, hidden, muted, 800x600 low settings. 0 F
 | Battle Items command (Hi-Potion on a party member) | Clean (dev4). HP 500 -> 2597. |
 | Battle menu: player-cast magick | Clean (dev10). Ozmone Plain, Ashe HP set to 300, battle menu switched to Ashe, White Magicks > Cure on Ashe: HP 300 -> 1422, Ashe MP 294 -> 289 (Cure costs 5). Balthier's magick lists stay closed (none learned). |
 | Shop buy/sell | Clean (dev9). Muthru Bazaar (map 122) Clan Provisioner at (33.7, 101.8): bought an accessory (gil 76845 -> 75645), sold a bow (75645 -> 75870), shop closed back to the field. Reached with `warp 122 0 armed` and `walkto`. |
+| License board (main menu Licenses) | Clean (w1). Fran, LP 29 -> 4: bought Gambit Slot (25 LP) on the board after the Yes/No prompt; star mark set on the cell. Header LP, board scroll and cost popups render. |
+| Equipment change (main menu Equip) | Clean (w1). Vaan accessory Diamond Armlet -> Orrachea Armlet: Defense 21 -> 22, max HP 1997 -> 2022, Magick Resist 17 -> 18. |
+| Gambit edit (main menu Gambits) | Clean (w2). Vaan row 1 condition Foe: HP = 100% -> Foe: HP < 500, then restored to HP = 100% (action Steal unchanged). Action list (Technicks page) also opens. |
+| Save crystal interaction (Ozmone Plain) | Clean (w2), but no teleport: walking to (420.5, 154.4) gives talk-target 0x100014 and B opens only "Save your current game? Yes/No". Key Items has no Teleportation Stone, so the Teleport choice is not offered. Not tested further. |
+| Rabanastre Aerodrome (0x314) | Not reached (w3, clean while trying). Map 0x314 (rbn_b01) loads as Westgate (area map and NPC talk work: Adventurer dialogue at (23.8, 71.4)); the west end is a dead end, an east door at (66.6, 74.0) shows "!" but B did nothing. No ticket counter found; the aerodrome is likely another map id. |
+| Key Items (Inventory) | Clean (w2). List of 10 items, description box for Crescent Stone. |
+| Clan Primer: Hunts and Bestiary | Clean (w2). Hunts list (6 hunts, Complete badges), Bestiary list with entry detail page (Cactoid, 3D model, 1/2 page) rendered. Clan rank Vanguard, 183278 points. |
+| Area map (back button) | Clean (w3). Rabanastre/Westgate map renders. |
 
 Gotchas:
+- Pad names for tap: confirm b, cancel a, main menu y, gambit action list x. After a screenshot, wait for the file before reading it (shot returns early at low fps).
+- Shell scripts: a double-quoted Windows path with a backslash before a variable does not expand; use forward slashes in paths passed to ffxii-dev.
 - Slot FFXII_000 is the autosave; zone changes overwrite it. Seed dirs copied from a run can carry a stale autosave. data-029 was restored from `build/run/saves/steam/FFXII_029`.
 - Warp at load: Luau hook on 0x233C10 that writes save block 0x2164280 +0x1244 (map id) and +0x1240 (entrance) before the original runs. Map ids: `lanes/coverage-run/maps.tsv`.
 - At 11-27 fps wall-time pad presses drop or auto-repeat; use `ffxii-dev tap` (frame-counted). Keyboard Up/Down do not move dialog cursors; pad dpup/dpdown do.
