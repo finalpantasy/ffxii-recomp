@@ -125,6 +125,8 @@ ffxii-dev gambit 4 1 ally: any then steal   # refused: the game's own check (0x3
                                   # cannot target an ally; such pairs crash retail too. "force" skips it
 ffxii-dev lua "return dev.actwatch()"   # count battle actions by id (hook on 0x385F60);
 ffxii-dev lua "return dev.actcounts()"  # then list them
+ffxii-dev lua "return dev.pinfoes(50000)"  # foes the executor sees stay at 50,000 HP
+ffxii-dev give 4000-4017 1       # all technicks (unowned ones are dropped from battle)
 ffxii-dev give 1000-11A3 1       # a hex range: one of every weapon and armor
 ffxii-dev give 0002 99 set       # set the count instead of adding
 ffxii-dev names find Libra       # any word-table entry: sub/index name
