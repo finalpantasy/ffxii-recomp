@@ -116,6 +116,11 @@ ffxii-dev licenses all all       # learn every square the game allows: 3 Quicken
 ffxii-dev maxout 5               # Penelo to level 99 with every license (Quickenings: save at a crystal and reload first; battle reads them at area load)
 ffxii-dev items pelt             # givable ids: 2069 loot Wolf Pelt, ...
 ffxii-dev give Wolf Pelt 5       # by name, through the game's give handler
+ffxii-dev give 3000-3051          # every magick (Flare is 3021)
+ffxii-dev gambit 4                # Basch's active gambit set by name
+ffxii-dev gambit list visible     # gambit conditions: 01 Foe: nearest visible, ...
+ffxii-dev gambit 4 0 foe: nearest visible then flare   # slot 0 on; battle AI casts it
+ffxii-dev gambit 4 0 off          # or on; gambit 4 clear empties the set
 ffxii-dev give 1000-11A3 1       # a hex range: one of every weapon and armor
 ffxii-dev give 0002 99 set       # set the count instead of adding
 ffxii-dev names find Libra       # any word-table entry: sub/index name

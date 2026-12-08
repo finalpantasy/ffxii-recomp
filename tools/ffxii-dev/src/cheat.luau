@@ -307,4 +307,128 @@ function dev.findname(text)
   end
   return table.concat(out, "\n")
 end
+-- Gambits -------------------------------------------------------------------------
+-- The battle list (VA 0x2089378 + char * 0x170) is built by 0x327DE0(rec8) from
+-- the active gambit set, not from the record's slot copy: set block =
+-- [0x2EBF190] + 0x5B10 + (char * 3 + active set [base + 0x7370 + 4 * char]) * 0x34,
+-- 12 slots of (condition 0x6000 + gambit index, action), u16 on/off mask at
+-- +0x30, unlocked slot count at +0x32. Conditions are named in word sub-table 6,
+-- actions in sub-table 0 (magicks, items, then commands and technicks).
+dev.GAMBITS, dev.GREBUILD, dev.GTABLE = 0x2EBF190, 0x327DE0, 0x2EBF0D8
+
+-- Gambit records (battle_pack section 7; header pointer at 0x2EBF0D8): u32
+-- count at +4, u16 size at +8, entries at +0xC (an offset in the file, a pointer once loaded); a record's name id
+-- (+0x14) is 0x3000 + an index into word sub-table 6.
+function dev.gname(gi)
+  local s = ffxii.read_u64(dev.GTABLE)
+  if s == 0 or gi < 0 or gi >= ffxii.read_u32(s + 4) then return nil end
+  local e = ffxii.read_u32(s + 0xC) -- a file offset, fixed up to a pointer at load
+  if e < s then e = s + e end
+  local r = e + gi * ffxii.read_u16(s + 8)
+  return dev.word(6, ffxii.read_u16(r + 0x14) - 0x3000)
+end
+
+function dev.glookup(text)
+  local f = string.lower(text)
+  local s = ffxii.read_u64(dev.GTABLE)
+  local hits = {}
+  for gi = 0, ffxii.read_u32(s + 4) - 1 do
+    local w = dev.gname(gi)
+    if w then
+      local lw = string.lower(w)
+      if lw == f then return gi end
+      if string.find(lw, f, 1, true) then hits[#hits + 1] = gi end
+    end
+  end
+  if string.match(text, "^%x+$") then return tonumber(text, 16) end
+  if #hits == 1 then return hits[1] end
+  if #hits == 0 then error(string.format("no gambit named %q", text)) end
+  local t = {}
+  for k = 1, math.min(#hits, 12) do t[k] = string.format("%02X %s", hits[k], dev.gname(hits[k])) end
+  error(string.format("%q matches %d gambits:\n%s", text, #hits, table.concat(t, "\n")))
+end
+
+function dev.glist(filter)
+  local s = ffxii.read_u64(dev.GTABLE)
+  local f = filter and string.lower(filter)
+  local out = {}
+  for gi = 0, ffxii.read_u32(s + 4) - 1 do
+    local w = dev.gname(gi)
+    if w and (not f or string.find(string.lower(w), f, 1, true)) then out[#out + 1] = string.format("%02X %s", gi, w) end
+  end
+  return table.concat(out, "\n")
+end
+
+local function gset(i)
+  local p = ffxii.read_u64(dev.GAMBITS)
+  local ch = ffxii.read_u8(dev.rec(i) + 4)
+  local s = ffxii.read_u32(p + 0x7370 + 4 * ch)
+  return p + 0x5B10 + (ch * 3 + s) * 0x34, s
+end
+
+-- Index in a word sub-table: exact name (case-insensitive), then hex, then a
+-- unique substring.
+function dev.lookup(sub, text)
+  local f = string.lower(text)
+  local _, n = dev.wordsub(sub)
+  local hits = {}
+  for i = 0, n - 1 do
+    local w = dev.word(sub, i)
+    if w then
+      local lw = string.lower(w)
+      if lw == f or lw == f .. "." then return i end
+      if string.find(lw, f, 1, true) then hits[#hits + 1] = i end
+    end
+  end
+  if string.match(text, "^%x+$") then return tonumber(text, 16) end
+  if #hits == 1 then return hits[1] end
+  if #hits == 0 then error(string.format("nothing in sub-table %d named %q", sub, text)) end
+  local t = {}
+  for k = 1, math.min(#hits, 12) do t[k] = string.format("%04X %s", hits[k], dev.word(sub, hits[k])) end
+  error(string.format("%q matches %d names:\n%s", text, #hits, table.concat(t, "\n")))
+end
+
+function dev.gambits(sel)
+  local out = {}
+  for _, i in ipairs(dev.pick(sel or "all")) do
+    local b, s = gset(i)
+    local mask, n = ffxii.read_u16(b + 0x30), ffxii.read_u8(b + 0x32)
+    out[#out + 1] = string.format("%d %s (set %d, %d slots)", i, dev.names[i], s + 1, n)
+    for k = 0, 11 do
+      local cnd, act = ffxii.read_u16(b + k * 4), ffxii.read_u16(b + k * 4 + 2)
+      if cnd ~= 0xFFFF or act ~= 0xFFFF then
+        out[#out + 1] = string.format("  %2d %-3s %-34s -> %s", k, bit32.btest(mask, bit32.lshift(1, k)) and "on" or "off",
+          cnd == 0xFFFF and "-" or (dev.gname(cnd - 0x6000) or string.format("%04X", cnd)),
+          act == 0xFFFF and "-" or (dev.word(0, act) or string.format("%04X", act)))
+      end
+    end
+  end
+  return table.concat(out, "\n")
+end
+
+-- what: "on", "off", "clear", or {cond, act} names. Rebuilds the battle list.
+function dev.gambit(cpu, sel, pos, what, cond, act)
+  local ci = cond and dev.glookup(cond)
+  local ai = act and dev.lookup(0, act)
+  for _, i in ipairs(dev.pick(sel)) do
+    local b = gset(i)
+    local mask = ffxii.read_u16(b + 0x30)
+    local bitk = bit32.lshift(1, pos)
+    if what == "clear" then
+      for k = 0, 11 do ffxii.write_u32(b + k * 4, 0xFFFFFFFF) end
+      mask = 0
+    elseif what == "off" then mask = bit32.band(mask, bit32.bnot(bitk))
+    elseif what == "on" then mask = bit32.bor(mask, bitk)
+    else
+      ffxii.write_u16(b + pos * 4, 0x6000 + ci)
+      ffxii.write_u16(b + pos * 4 + 2, ai)
+      mask = bit32.bor(mask, bitk)
+      if ffxii.read_u8(b + 0x32) <= pos then ffxii.write_u8(b + 0x32, pos + 1) end
+    end
+    ffxii.write_u16(b + 0x30, mask)
+    ffxii.call(cpu, dev.GREBUILD, dev.rec(i))
+  end
+  return dev.gambits(sel)
+end
+
 return "cheat ok"

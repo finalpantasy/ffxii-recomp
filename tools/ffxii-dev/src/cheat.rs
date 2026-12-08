@@ -31,6 +31,12 @@ Dev powers (slot: 0-5 Vaan Ashe Fran Balthier Basch Penelo, a list 0,3, or all):
   names <sub> [filter]         a word-table sub-table (0 magicks, 1 gear,
                                3 abilities, 11 key items, 12 loot and places)
   names find <text>            every word-table entry containing text
+  gambit [slot]                the active gambit set, by name
+  gambit list [filter]         gambit conditions (index, name)
+  gambit <slot> <pos> <condition> then <action>   set slot pos (0-11) and
+                               turn it on (or a quoted '->'); names as in names 6 (conditions) and
+                               names 0 (actions: magicks, items, technicks)
+  gambit <slot> <pos> on|off   toggle one slot; gambit <slot> clear
 ";
 
 fn q(s: &str) -> String {
@@ -108,7 +114,7 @@ fn item_id(c: &mut Client, name: &str) -> Result<u32, String> {
 pub fn run(c: &mut Client, cmd: &str, args: &[String]) -> Option<Result<String, String>> {
     let a = |i: usize| args.get(i).map(String::as_str);
     let need = |i: usize, what: &str| a(i).ok_or_else(|| format!("{cmd}: missing {what}"));
-    let known = ["chars", "heal", "gil", "lp", "level", "exp", "licenses", "maxout", "give", "items", "gear", "names"];
+    let known = ["chars", "heal", "gil", "lp", "level", "exp", "licenses", "maxout", "give", "items", "gear", "names", "gambit"];
     if !known.contains(&cmd) {
         return None;
     }
@@ -158,6 +164,25 @@ pub fn run(c: &mut Client, cmd: &str, args: &[String]) -> Option<Result<String, 
                 let n = a(1).map(int).transpose()?.unwrap_or(1).clamp(0, 99);
                 job(c, &format!("dev.give(cpu, 0x{lo:X}, 0x{hi:X}, {n}, {})", a(2) == Some("set")))
             }
+            "gambit" => match (a(0), a(1)) {
+                (Some("list"), _) => c.lua(&format!("return dev.glist({})", if args.len() > 1 { q(&args[1..].join(" ")) } else { "nil".into() })),
+                (None, _) | (Some(_), None) => c.lua(&format!("return dev.gambits({})", q(a(0).unwrap_or("all")))),
+                (Some(s), Some("clear")) => job(c, &format!("dev.gambit(cpu, {}, 0, \"clear\")", q(s))),
+                (Some(s), Some(p)) => {
+                    let pos = int(p)?;
+                    if !(0..12).contains(&pos) {
+                        return Err("gambit: position is 0-11".into());
+                    }
+                    let rest = args[2..].join(" ");
+                    match rest.as_str() {
+                        "on" | "off" => job(c, &format!("dev.gambit(cpu, {}, {pos}, {})", q(s), q(&rest))),
+                        _ => {
+                            let (cond, act) = rest.split_once("->").or_else(|| rest.split_once(" then ")).ok_or("gambit: <slot> <pos> <condition> then <action>, on, off or clear")?;
+                            job(c, &format!("dev.gambit(cpu, {}, {pos}, \"set\", {}, {})", q(s), q(cond.trim()), q(act.trim())))
+                        }
+                    }
+                }
+            },
             "items" => c.lua(&format!("return dev.items({})", if args.is_empty() { "nil".into() } else { q(&args.join(" ")) })),
             "gear" => c.lua(&format!("return dev.wordlist(1, {}, 0x1000)", a(0).map(q).unwrap_or("nil".into()))),
             "names" => match need(0, "sub-table")? {

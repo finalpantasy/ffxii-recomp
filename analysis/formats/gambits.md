@@ -39,6 +39,16 @@ bit per filled slot, count byte) and calls 0x327DE0. The gambit table header
 pointer is the global 0x2EBF0D8 (set by 0x238880 from `[pack + 0x20]`); its
 readers are 0x31C5D0, 0x322C50 and 0x327A10-0x328140.
 
+Live (2026-12-08, `ffxii-dev gambit`): 0x327DE0(record + 8) reads the
+character index at record + 8 + 4 and builds the list from the active set,
+`[0x2EBF190] + 0x5B10 + (char * 3 + set) * 0x34`, where `[0x2EBF190]` is the
+record base 0x21B290C and the active set index is the u32 at base + 0x7370 +
+4 * char. Writing that block and calling 0x327DE0 changes battle behaviour at
+once (verified: Flare, Holy and Scathe cast from "Foe: nearest visible"). The
+action word is an index into word sub-table 0 (0x00 Cure, 0x12 Fire, 0x21
+Flare, 0x55 Ether, 0x96 Attack, 0xA9 Steal, 0xB1 Libra). In memory the
+section 7 header's entry field (+0xC) is a pointer, fixed up at load.
+
 ## Evaluator (found 2026-11-25, static reading)
 
 Battle code never reads the slots or section 7 per tick. 0x327DE0 expands a
