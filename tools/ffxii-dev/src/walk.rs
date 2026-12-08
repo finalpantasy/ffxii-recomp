@@ -162,6 +162,14 @@ pub fn warp(c: &mut Client, map: u32, ent: u32, reload: bool) -> Result<String, 
     if !reload {
         return Ok(format!("warp to map 0x{map:X} entrance {ent} armed for the next map load\n"));
     }
+    // The pause menu only opens in the field: wait for a player position.
+    let t = Instant::now();
+    while pos(c).is_err() {
+        if t.elapsed().as_secs() > 90 {
+            return Err("warp: not in the field after 90 s (warp is armed for the next map load)".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
     // Pad Start opens the pause menu; a wall-time Escape press can be dropped.
     tap(c, 0x10)?;
     std::thread::sleep(std::time::Duration::from_secs(2));
@@ -177,12 +185,17 @@ pub fn warp(c: &mut Client, map: u32, ent: u32, reload: bool) -> Result<String, 
     }
     wait_flags(c, |f| f != "339F43" && f != "139B43", 180)?;
     std::thread::sleep(std::time::Duration::from_secs(8));
-    // The field is up once the talk search reports a position.
+    // The field is up once the talk search reports a position (it reads
+    // 0 0 0 for a moment while the player is placed).
     let t = Instant::now();
-    while pos(c).is_err() && t.elapsed().as_secs() < 60 {
+    while pos(c).map_or(true, |p| p[0] == 0.0 && p[2] == 0.0) && t.elapsed().as_secs() < 60 {
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
     let p = pos(c)?;
+    let now = lua(c, "return string.format('%X %s', ffxii.read_u32(0x2164280 + 0x1244), tostring(WARP == nil))")?;
+    if now.trim() != format!("{map:X} true") {
+        return Err(format!("warp: the load did not go to 0x{map:X} (map, hook fired: {}); player {:.2} {:.2} {:.2}", now.trim(), p[0], p[1], p[2]));
+    }
     Ok(format!("warped to map 0x{map:X} entrance {ent}: player {:.2} {:.2} {:.2}\n", p[0], p[1], p[2]))
 }
 
