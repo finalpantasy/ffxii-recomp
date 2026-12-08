@@ -158,6 +158,18 @@ The six-scenario union reaches **5,465** known functions; **29,718** are zero in
 
 This verifies Trial entry and live stage combat, not a stage clear, Trial save warning, or every stage.
 
+### Story-4000 aerodrome trace
+
+The save-copy tool produced a story-4000, map `0x314`, entrance-0 save. It loaded with field flags `0x400`. `talkables` shows the previously story-locked Archades counter `0x10002A` placed at `(30.13, 0, 110.19)`, with talk point `(30.13,108.79)`. This verifies the EBP `story >= 4000` gate at runtime. Tracing ran for 30 seconds and stopped by PID 39164, with no FATAL or Unimplemented line.
+
+| Metric | Aerodrome trace |
+|---|---:|
+| Known functions reached | 3,408 |
+| Additional discovered-only rows | 37 |
+| Known functions zero | 31,775 |
+
+The seven-scenario union reaches **5,509** known functions; **29,674** are zero in every trace, with 12,280,900 bounding-span bytes. All 12 remaining original candidates stay zero. This covers the map and counter placement, not an actual airship flight.
+
 ## Requested systems and how to reach the next evidence
 
 Use `ffxii-dev` on ports 7770–7779. These setups are for new runs with entry watches armed before the action. They do not retrofit function coverage onto old logs.
