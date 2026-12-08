@@ -78,6 +78,21 @@ Conversion-leaf samples on the game thread also move as expected: `CvtToI32Ool` 
 
 This supports a real-field CPU improvement. It is not an FPS measurement, and the mixed C2 paths remain relevant. No generated objects or shared SwARc files were changed.
 
+## Battle A/B
+
+Two further runs used the same current-state patched executable and the confirmed Inner Ward `fight2` route. Both executed action `0x96` (Attack) before a 60-second profile, had no FATAL or Unimplemented line, and changed only `RECOMP_SSE_CVT_SOFT=1` in the control. Native PID 65124; control PID 51664.
+
+Thread identities are confirmed by `f_0022A770` (field/game handler) and `f_006106A0` (render loop):
+
+| Thread | Native CPU | Soft-conversion CPU |
+|---|---:|---:|
+| Game | 24.3% of a core | 17.1% |
+| Render | 29.9% of a core | 19.4% |
+
+Unlike the field A/B, the native run uses more CPU on both threads. The control's SoftFloat leaf counts are again higher (`CvtToI32Ool`, `softfloat_roundToI32`, `f32_to_i32`, and `CvtToDqOol` appear), so the mode switch has the expected path effect.
+
+However, the achieved sampler rates also differ sharply: 156 Hz native versus 114 Hz control, with the sampler using 25.5% versus 36.6% of a core. Machine contention therefore changed between captures. This battle result is inconclusive-to-unfavorable and does not establish a patch-caused regression or a general speedup. It cancels any simple claim that the field percentages apply to combat.
+
 ## Review guidance
 
-The patch has exact lazy-mode semantics, a modest full-oracle improvement, and a favorable real-field A/B. Keep the mixed C2 results visible. Repeat field timing for variance and measure battle before considering the more invasive inline variant that rebuilds generated objects.
+The patch has exact lazy-mode semantics, a modest full-oracle improvement, and a favorable real-field A/B. Keep the mixed C2 and battle results visible. Repeat field and battle timing under equal low machine load before considering the more invasive inline variant that rebuilds generated objects.
