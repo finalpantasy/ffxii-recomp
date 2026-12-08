@@ -35,6 +35,15 @@ target_compile_features(text_formats_test PRIVATE cxx_std_20)
 target_link_libraries(text_formats_test PRIVATE ZLIB::ZLIB)
 add_test(NAME text_formats COMMAND text_formats_test)
 
+add_executable(movie_channel_map_test audio/movie_channel_map_test.cpp)
+target_compile_features(movie_channel_map_test PRIVATE cxx_std_20)
+add_test(NAME movie_channel_map COMMAND movie_channel_map_test)
+
+add_executable(save_state_test tests/save_state_test.cpp src/save_state.cpp)
+target_include_directories(save_state_test PRIVATE src)
+target_compile_features(save_state_test PRIVATE cxx_std_20)
+add_test(NAME save_state COMMAND save_state_test)
+
 # Sample native module (include/ffxii_mod.h): a mod DLL for tests.
 if(WIN32)
     add_library(ffxii_sample_mod MODULE examples/native-sample/sample_mod.c)
@@ -65,6 +74,11 @@ add_library(ffxii_luau_mods STATIC src/luau_mods.cpp)
 target_include_directories(ffxii_luau_mods PUBLIC include)
 target_compile_features(ffxii_luau_mods PUBLIC cxx_std_20)
 target_link_libraries(ffxii_luau_mods PUBLIC Luau.VM Luau.Compiler Luau.CodeGen)
+add_executable(luau_save_test tests/luau_save_test.cpp)
+target_include_directories(luau_save_test PRIVATE src)
+target_compile_features(luau_save_test PRIVATE cxx_std_20)
+target_link_libraries(luau_save_test PRIVATE ffxii_luau_mods)
+add_test(NAME luau_save COMMAND luau_save_test)
 
 # Wasmtime (Apache-2.0 WITH LLVM-exception) runs WebAssembly mods
 # (src/wasm_mods.cpp): FFXII_WASMTIME_DIR is an unpacked release C API
@@ -135,7 +149,7 @@ if(TARGET ffxii_wasm_mods AND CMAKE_C_COMPILER_ID MATCHES "Clang")
 endif()
 
 if(EXISTS "${FFXII_GENERATED_DIR}/table.cpp")
-    recomp_add_lifted(ffxii_lifted "${FFXII_GENERATED_DIR}" src/mods.cpp src/fps_menu.cpp src/mod_index.cpp ${FFXII_TEXT_SOURCES} src/probe.cpp src/frame_rate.cpp src/watch.cpp src/cbscan.cpp src/direct_hooks.cpp src/overrides.cpp)
+    recomp_add_lifted(ffxii_lifted "${FFXII_GENERATED_DIR}" src/mods.cpp src/fps_menu.cpp src/mod_index.cpp ${FFXII_TEXT_SOURCES} src/probe.cpp src/frame_rate.cpp src/watch.cpp src/cbscan.cpp src/direct_hooks.cpp src/overrides.cpp src/save_state.cpp src/save_runtime.cpp)
     # MSYS2 clang 23's SLP vectorizer crashes (access violation) on many
     # lifted functions once XMM registers live in locals (2026-11-26:
     # f_007422F0, f_007AF740, f_007651F0 and others), so generated files

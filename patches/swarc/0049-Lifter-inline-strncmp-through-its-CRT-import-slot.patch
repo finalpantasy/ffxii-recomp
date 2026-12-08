@@ -1,0 +1,35 @@
+diff --git a/tools/lifter_x86/emit.cpp b/tools/lifter_x86/emit.cpp
+index f63c02d..e030ee3 100644
+--- a/tools/lifter_x86/emit.cpp
++++ b/tools/lifter_x86/emit.cpp
+@@ -703,6 +703,10 @@ class InsnEmitter {
+     } else if (n == "memcmp") {
+       L("{ const int r = std::memcmp(B + rcx, B + rdx, size_t(r8)); "
+         "rax = uint32_t(r < 0 ? -1 : r > 0 ? 1 : 0); }");
++    } else if (n == "strncmp") {
++      L("{ const int r = std::strncmp(reinterpret_cast<const char*>(B + rcx), "
++        "reinterpret_cast<const char*>(B + rdx), size_t(r8)); "
++        "rax = uint32_t(r < 0 ? -1 : r > 0 ? 1 : 0); }");
+     } else if (n == "sqrt") {
+       L("{ double x; std::memcpy(&x, c.xmm[0].b, 8); x = std::sqrt(x); "
+         "std::memcpy(c.xmm[0].b, &x, 8); }");
+diff --git a/tools/lifter_x86/program.cpp b/tools/lifter_x86/program.cpp
+index 84348cd..aac1121 100644
+--- a/tools/lifter_x86/program.cpp
++++ b/tools/lifter_x86/program.cpp
+@@ -180,10 +180,11 @@ bool Program::LoadManifest(const std::string& path, std::string* err) {
+       t.erase(std::unique(t.begin(), t.end()), t.end());
+       jumptables[va] = std::move(t);
+     } else if (kind == "crt") {
+-      static const char* const kCrt[] = {"memcpy", "memmove", "memset", "memcmp", "sqrtf",
+-                                         "sqrt",   "floorf",  "ceilf",  "fmodf",  "sinf",
+-                                         "cosf",   "tanf",    "asinf",  "acosf",  "expf",
+-                                         "logf",   "atan2f",  "powf",   "_isnan", "_finite"};
++      static const char* const kCrt[] = {"memcpy", "memmove", "memset", "memcmp", "strncmp",
++                                         "sqrtf",  "sqrt",    "floorf",  "ceilf",  "fmodf",
++                                         "sinf",   "cosf",    "tanf",    "asinf",  "acosf",
++                                         "expf",   "logf",    "atan2f",  "powf",   "_isnan",
++                                         "_finite"};
+       if (std::find(std::begin(kCrt), std::end(kCrt), name) == std::end(kCrt)) {
+         *err = path + ":" + std::to_string(no) + ": crt does not know " + name;
+         return false;

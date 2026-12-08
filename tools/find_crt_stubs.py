@@ -2,28 +2,28 @@
 """Print lifter manifest `crt` lines for CRT imports the lifter can inline.
 
 A stub is a function that is only `jmp [rip+disp32]` through an import slot.
-For the memory primitives and the float math in WANTED the lifter emits
+For the memory/string primitives and the float math in WANTED the lifter emits
 direct calls to the stub inline (SwARc lifter_x86, manifest `crt`), which
-skips the register spill, the dispatch and the HLE call. _isnan and _finite
-are called straight through their import slots (`call [rip+disp32]`), so
-for those the line names the slot.
+skips the register spill, the dispatch and the HLE call. Imports called
+straight through their slots (`call [rip+disp32]`) use the slot's address
+instead.
 
 Usage: python -I tools/find_crt_stubs.py <FFXII_TZA.exe> analysis/maps/functions.tsv
 """
 import struct
 import sys
 
-MEM = {"memcpy", "memmove", "memset", "memcmp"}
+MEM = {"memcpy", "memmove", "memset", "memcmp", "strncmp"}
 MATH = {"sqrtf", "sqrt", "floorf", "ceilf", "fmodf", "sinf", "cosf", "tanf", "asinf",
         "acosf", "expf", "logf", "atan2f", "powf"}
-SLOTS = {"_isnan", "_finite"}
+SLOTS = MEM | {"_isnan", "_finite", "strncmp"}
 
 
 def wanted(imp, names):
     if not imp:
         return False
     dll, name = imp
-    if name in MEM and dll == "vcruntime140.dll":
+    if name in MEM and dll in ("vcruntime140.dll", "api-ms-win-crt-string-l1-1-0.dll"):
         return name in names
     return name in names and (dll.startswith("api-ms-win-crt-math") or dll == "ucrtbase.dll")
 

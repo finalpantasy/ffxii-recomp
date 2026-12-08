@@ -12,3 +12,4 @@ analysis/ghidra/
 *.dmp
 *.keys
 examples/wasm-sample/count.wasm
+target/

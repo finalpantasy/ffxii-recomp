@@ -1,0 +1,35 @@
+name: release-audit
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Test release checker
+        shell: bash
+        run: python -m unittest discover -s release -p 'test_*.py' -v
+      - name: Test profile comparison
+        shell: bash
+        run: python -m unittest discover -s profile -p 'test_*.py' -v
+      - name: Test movie channel mapping
+        if: runner.os == 'Linux'
+        run: c++ -std=c++20 -O2 -Wall -Wextra -Werror audio/movie_channel_map_test.cpp -o /tmp/movie_channel_map_test && /tmp/movie_channel_map_test
+      - name: Test CRT import discovery
+        shell: bash
+        run: python -m unittest discover -s tools/tests -p 'test_*.py' -v
+      - name: Audit tracked source
+        shell: bash
+        run: python release/check_release.py --source .

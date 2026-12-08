@@ -349,6 +349,23 @@ bool ParseModIni(const std::string& text, ModInfo& out, std::vector<std::string>
         }
         out.required.push_back(r);
       }
+    } else if (key == "save_version") {
+      char* end = nullptr;
+      const unsigned long v = std::strtoul(val.c_str(), &end, 10);
+      if (val.empty() || *end || v > UINT32_MAX) {
+        errors.push_back("line " + std::to_string(n) + ": save_version is not a uint32");
+        ok = false;
+      } else {
+        out.save_version = uint32_t(v);
+      }
+    } else if (key == "save") {
+      const std::string v = Lower(val);
+      if (v == "required") out.save_required = true;
+      else if (v == "optional") out.save_required = false;
+      else {
+        errors.push_back("line " + std::to_string(n) + ": save must be required or optional");
+        ok = false;
+      }
     } else if (key == "language") {
       out.language = val;  // a label for launchers and the mod lab
     } else if (key == "conflicts") {
@@ -526,6 +543,9 @@ std::string Index::Report() const {
     for (const auto& n : m.native) o << "        native " << n << "\n";
     for (const auto& n : m.scripts) o << "        script " << n << "\n";
     for (const auto& n : m.wasm) o << "        wasm " << n << "\n";
+    if (m.save_required || m.save_version)
+      o << "        save " << (m.save_required ? "required" : "optional")
+        << ", save_version " << m.save_version << "\n";
   }
   for (const auto& n : order_notes) o << "  order " << n << "\n";
   for (const auto& c : conflicts) {

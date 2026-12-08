@@ -1,0 +1,142 @@
+diff --git a/platforms/win32/src/win32/advapi32.cpp b/platforms/win32/src/win32/advapi32.cpp
+index d253d66..3a43c00 100644
+--- a/platforms/win32/src/win32/advapi32.cpp
++++ b/platforms/win32/src/win32/advapi32.cpp
+@@ -127,19 +127,29 @@ std::string Join(const std::string& base, const std::string& sub) {
+   return s.empty() ? base : base + "\\" + s;
+ }
+ 
+-HLE("advapi32.dll", RegOpenKeyExA, 5) {
++uint32_t OpenRegKey(uint32_t root, const std::string& sub, gaddr out) {
+   std::lock_guard<std::mutex> l(g_reg_mu);
+   LoadOnce();
+-  std::string base = RootName(Arg(c, 0));
++  std::string base = RootName(root);
+   if (base.empty()) return kErrorInvalidHandle;
+-  std::string path = Join(base, GStr(Arg(c, 1)));
++  std::string path = Join(base, sub);
+   if (!g_reg.count(path)) return kErrorFileNotFound;
+   uint32_t h = g_next_hkey += 4;
+   g_open[h] = path;
+-  Wr32(Arg(c, 4), h);
++  Wr32(out, h);
+   return kErrorSuccess;
+ }
+ 
++HLE("advapi32.dll", RegOpenKeyExA, 5) {
++  return OpenRegKey(Arg(c, 0), GStr(Arg(c, 1)), Arg(c, 4));
++}
++
++HLE64("advapi32.dll", RegOpenKeyExW, 5) {
++  const uint32_t result = OpenRegKey(Arg(c, 0), Narrow(GWStr(Arg(c, 1))), Arg(c, 4));
++  RECOMP_TRACE("  RegOpenKeyExW: result %u\n", result);
++  return result;
++}
++
+ HLE("advapi32.dll", RegCreateKeyExA, 9) {
+   std::lock_guard<std::mutex> l(g_reg_mu);
+   LoadOnce();
+@@ -158,33 +168,93 @@ HLE("advapi32.dll", RegCreateKeyExA, 9) {
+   return kErrorSuccess;
+ }
+ 
+-HLE("advapi32.dll", RegCloseKey, 1) {
++uint32_t CloseRegKey(uint32_t h) {
+   std::lock_guard<std::mutex> l(g_reg_mu);
+-  g_open.erase(Arg(c, 0));
++  g_open.erase(h);
+   return kErrorSuccess;
+ }
+ 
+-HLE("advapi32.dll", RegQueryValueExA, 6) {
++HLE64("advapi32.dll", RegCloseKey, 1) { return CloseRegKey(Arg(c, 0)); }
++
++uint32_t QueryRegValue(uint32_t root, const std::string& name, gaddr type_out,
++                       gaddr data, gaddr size_ptr, bool wide) {
+   std::lock_guard<std::mutex> l(g_reg_mu);
+   LoadOnce();
+-  std::string key = RootName(Arg(c, 0));
+-  uint32_t type_out = Arg(c, 3), data = Arg(c, 4), size_ptr = Arg(c, 5);
++  std::string key = RootName(root);
+   auto k = g_reg.find(key);
+   if (k == g_reg.end()) return kErrorInvalidHandle;
+-  auto v = k->second.find(Lower(GStr(Arg(c, 1))));
++  auto v = k->second.find(Lower(name));
+   if (v == k->second.end()) {
+-    RECOMP_TRACE("  RegQueryValueExA(%s, %s): not found\n", key.c_str(),
+-              GStr(Arg(c, 1)).c_str());
++    RECOMP_TRACE("  RegQueryValueEx(%s, %s): not found\n", key.c_str(), name.c_str());
+     return kErrorFileNotFound;
+   }
+   if (type_out) Wr32(type_out, v->second.type);
+-  uint32_t n = uint32_t(v->second.data.size());
++  std::vector<uint8_t> bytes = v->second.data;
++  if (wide && v->second.type == kRegSz) {
++    std::string value(bytes.begin(), bytes.end());
++    if (!value.empty() && value.back() == '\0') value.pop_back();
++    const std::u16string text = Widen(value);
++    bytes.resize((text.size() + 1) * 2);
++    std::memcpy(bytes.data(), text.c_str(), bytes.size());
++  }
++  uint32_t n = uint32_t(bytes.size());
+   if (!size_ptr) return data ? kErrorInvalidHandle : kErrorSuccess;
+   uint32_t cap = Rd32(size_ptr);
+   Wr32(size_ptr, n);
+   if (!data) return kErrorSuccess;
+   if (cap < n) return kErrorMoreData;
+-  std::memcpy(GPtr(data), v->second.data.data(), n);
++  std::memcpy(GPtr(data), bytes.data(), n);
++  return kErrorSuccess;
++}
++
++HLE("advapi32.dll", RegQueryValueExA, 6) {
++  return QueryRegValue(Arg(c, 0), GStr(Arg(c, 1)), Arg(c, 3), Arg(c, 4), Arg(c, 5), false);
++}
++
++HLE64("advapi32.dll", RegQueryValueExW, 6) {
++  return QueryRegValue(Arg(c, 0), Narrow(GWStr(Arg(c, 1))), Arg(c, 3), Arg(c, 4),
++                       Arg(c, 5), true);
++}
++
++HLE64("advapi32.dll", RegEnumValueW, 8) {
++  std::lock_guard<std::mutex> l(g_reg_mu);
++  LoadOnce();
++  auto k = g_reg.find(RootName(Arg(c, 0)));
++  if (k == g_reg.end()) return kErrorInvalidHandle;
++  const uint32_t index = uint32_t(Arg(c, 1));
++  if (index >= k->second.size()) return 259;  // ERROR_NO_MORE_ITEMS
++  auto v = k->second.begin();
++  for (uint32_t i = 0; i < index; ++i) ++v;
++
++  const gaddr name_out = Arg(c, 2), name_size = Arg(c, 3);
++  if (!name_out || !name_size) return kErrorInvalidParameter;
++  const std::u16string name = Widen(v->first);
++  const uint32_t cap = Rd32(name_size);
++  if (cap < name.size() + 1) {
++    Wr32(name_size, uint32_t(name.size() + 1));
++    return kErrorMoreData;
++  }
++  for (size_t i = 0; i < name.size(); ++i) Wr16(name_out + i * 2, uint16_t(name[i]));
++  Wr16(name_out + name.size() * 2, 0);
++  Wr32(name_size, uint32_t(name.size()));
++
++  const gaddr type_out = Arg(c, 5), data = Arg(c, 6), size_ptr = Arg(c, 7);
++  if (type_out) Wr32(type_out, v->second.type);
++  std::vector<uint8_t> bytes = v->second.data;
++  if (v->second.type == kRegSz) {
++    std::string value(bytes.begin(), bytes.end());
++    if (!value.empty() && value.back() == '\0') value.pop_back();
++    const std::u16string text = Widen(value);
++    bytes.resize((text.size() + 1) * 2);
++    std::memcpy(bytes.data(), text.c_str(), bytes.size());
++  }
++  if (size_ptr) {
++    const uint32_t data_cap = Rd32(size_ptr);
++    Wr32(size_ptr, uint32_t(bytes.size()));
++    if (data && data_cap < bytes.size()) return kErrorMoreData;
++  }
++  if (data && !size_ptr) return kErrorInvalidParameter;
++  if (data) std::memcpy(GPtr(data), bytes.data(), bytes.size());
+   return kErrorSuccess;
+ }
+ 

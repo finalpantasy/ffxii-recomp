@@ -2,6 +2,8 @@
 
 #include "luau_mods.h"
 
+#include "save_state.h"
+
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -10,6 +12,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <mutex>
 #include <new>
 #include <type_traits>
@@ -95,6 +98,8 @@ std::mutex g_slots_mu;
 // even when a later script of the same mod failed.
 std::vector<std::shared_ptr<Mod>> g_alive;
 std::mutex g_alive_mu;
+SaveRead g_save_read;
+SaveWrite g_save_write;
 
 Mod* ModOf(lua_State* L) { return static_cast<Mod*>(lua_callbacks(L)->userdata); }
 
@@ -300,6 +305,199 @@ int Write(lua_State* L) {
   return 0;
 }
 
+constexpr int kSaveDepth = 64;
+
+void Put32(std::vector<uint8_t>& out, uint32_t v) {
+  for (int i = 0; i < 4; ++i) out.push_back(uint8_t(v >> (8 * i)));
+}
+
+void EncodeValue(lua_State* L, int index, std::vector<uint8_t>& out, int depth) {
+  if (depth > kSaveDepth) luaL_error(L, "save table is nested too deeply");
+  index = lua_absindex(L, index);
+  switch (lua_type(L, index)) {
+    case LUA_TNIL:
+      out.push_back(0);
+      break;
+    case LUA_TBOOLEAN:
+      out.push_back(lua_toboolean(L, index) ? 2 : 1);
+      break;
+    case LUA_TNUMBER: {
+      const double value = lua_tonumber(L, index);
+      if (!std::isfinite(value)) luaL_error(L, "save numbers must be finite");
+      out.push_back(3);
+      uint64_t bits;
+      std::memcpy(&bits, &value, sizeof bits);
+      for (int i = 0; i < 8; ++i) out.push_back(uint8_t(bits >> (8 * i)));
+      break;
+    }
+    case LUA_TSTRING: {
+      size_t size = 0;
+      const char* text = lua_tolstring(L, index, &size);
+      if (size > UINT32_MAX) luaL_error(L, "save string is too long");
+      out.push_back(4);
+      Put32(out, uint32_t(size));
+      out.insert(out.end(), text, text + size);
+      break;
+    }
+    case LUA_TTABLE: {
+      out.push_back(5);
+      std::vector<uint8_t> entries;
+      uint32_t count = 0;
+      lua_pushnil(L);
+      while (lua_next(L, index)) {
+        const int key = lua_absindex(L, -2);
+        if (lua_type(L, key) == LUA_TSTRING) {
+          size_t size = 0;
+          const char* text = lua_tolstring(L, key, &size);
+          if (size > UINT32_MAX) luaL_error(L, "save key is too long");
+          entries.push_back(0);
+          Put32(entries, uint32_t(size));
+          entries.insert(entries.end(), text, text + size);
+        } else if (lua_type(L, key) == LUA_TNUMBER) {
+          const double value = lua_tonumber(L, key);
+          if (value < 0 || value > 9007199254740991.0 || value != std::floor(value))
+            luaL_error(L, "save table number keys must be nonnegative integers up to 2^53-1");
+          entries.push_back(1);
+          const uint64_t bits = uint64_t(value);
+          for (int i = 0; i < 8; ++i) entries.push_back(uint8_t(bits >> (8 * i)));
+        } else {
+          luaL_error(L, "save table keys must be strings or nonnegative integers");
+        }
+        EncodeValue(L, -1, entries, depth + 1);
+        ++count;
+        lua_pop(L, 1);
+        if (entries.size() > ffxii::save::kMaxModState) luaL_error(L, "mod save state exceeds 1 MiB");
+      }
+      Put32(out, count);
+      out.insert(out.end(), entries.begin(), entries.end());
+      break;
+    }
+    default:
+      luaL_error(L, "save values must be nil, boolean, finite number, string or table");
+  }
+  if (out.size() > ffxii::save::kMaxModState) luaL_error(L, "mod save state exceeds 1 MiB");
+}
+
+uint32_t Take32(lua_State* L, std::span<const uint8_t> in, size_t& at) {
+  if (at > in.size() || in.size() - at < 4) luaL_error(L, "truncated mod save state");
+  const uint32_t value = uint32_t(in[at]) | uint32_t(in[at + 1]) << 8 |
+                         uint32_t(in[at + 2]) << 16 | uint32_t(in[at + 3]) << 24;
+  at += 4;
+  return value;
+}
+
+uint64_t Take64(lua_State* L, std::span<const uint8_t> in, size_t& at) {
+  if (at > in.size() || in.size() - at < 8) luaL_error(L, "truncated mod save state");
+  uint64_t value = 0;
+  for (int i = 0; i < 8; ++i) value |= uint64_t(in[at + i]) << (8 * i);
+  at += 8;
+  return value;
+}
+
+void DecodeValue(lua_State* L, std::span<const uint8_t> in, size_t& at, int depth) {
+  if (depth > kSaveDepth || at >= in.size()) luaL_error(L, "invalid mod save state");
+  switch (in[at++]) {
+    case 0: lua_pushnil(L); return;
+    case 1: lua_pushboolean(L, 0); return;
+    case 2: lua_pushboolean(L, 1); return;
+    case 3: {
+      const uint64_t bits = Take64(L, in, at);
+      double value;
+      std::memcpy(&value, &bits, sizeof value);
+      if (!std::isfinite(value)) luaL_error(L, "invalid saved number");
+      lua_pushnumber(L, value);
+      return;
+    }
+    case 4: {
+      const uint32_t size = Take32(L, in, at);
+      if (at > in.size() || in.size() - at < size) luaL_error(L, "truncated saved string");
+      lua_pushlstring(L, reinterpret_cast<const char*>(in.data() + at), size);
+      at += size;
+      return;
+    }
+    case 5: {
+      const uint32_t count = Take32(L, in, at);
+      lua_createtable(L, 0, 0);
+      for (uint32_t i = 0; i < count; ++i) {
+        if (at >= in.size()) luaL_error(L, "truncated saved table");
+        if (in[at++] == 0) {
+          const uint32_t size = Take32(L, in, at);
+          if (at > in.size() || in.size() - at < size) luaL_error(L, "truncated saved key");
+          lua_pushlstring(L, reinterpret_cast<const char*>(in.data() + at), size);
+          at += size;
+        } else if (in[at - 1] == 1) {
+          lua_pushnumber(L, double(Take64(L, in, at)));
+        } else {
+          luaL_error(L, "invalid saved table key");
+        }
+        DecodeValue(L, in, at, depth + 1);
+        lua_rawset(L, -3);
+      }
+      return;
+    }
+    default: luaL_error(L, "unknown saved value type");
+  }
+}
+
+std::map<std::string, std::vector<uint8_t>> ReadDocument(lua_State* L) {
+  if (!g_save_read) luaL_error(L, "save state is unavailable in this context");
+  std::vector<uint8_t> bytes;
+  std::string error;
+  if (!g_save_read(ModOf(L)->api->mod_id, bytes, error)) luaL_error(L, "%s", error.c_str());
+  std::map<std::string, std::vector<uint8_t>> values;
+  size_t at = 0;
+  while (at < bytes.size()) {
+    const uint32_t size = Take32(L, bytes, at);
+    if (at > bytes.size() || bytes.size() - at < size) luaL_error(L, "truncated save key");
+    std::string key(reinterpret_cast<const char*>(bytes.data() + at), size);
+    at += size;
+    const uint32_t value_size = Take32(L, bytes, at);
+    if (at > bytes.size() || bytes.size() - at < value_size) luaL_error(L, "truncated save value");
+    if (!values.emplace(std::move(key), std::vector<uint8_t>(bytes.begin() + at, bytes.begin() + at + value_size)).second)
+      luaL_error(L, "duplicate save key");
+    at += value_size;
+  }
+  return values;
+}
+
+int SaveGet(lua_State* L) {
+  const std::string key = luaL_checkstring(L, 1);
+  auto values = ReadDocument(L);
+  const auto it = values.find(key);
+  if (it == values.end()) {
+    lua_pushnil(L);
+    return 1;
+  }
+  size_t at = 0;
+  DecodeValue(L, it->second, at, 0);
+  if (at != it->second.size()) luaL_error(L, "trailing bytes in save value");
+  return 1;
+}
+
+int SaveSet(lua_State* L) {
+  const std::string key = luaL_checkstring(L, 1);
+  luaL_checkany(L, 2);
+  auto values = ReadDocument(L);
+  if (lua_isnil(L, 2)) {
+    values.erase(key);
+  } else {
+    std::vector<uint8_t> encoded;
+    EncodeValue(L, 2, encoded, 0);
+    values[key] = std::move(encoded);
+  }
+  std::vector<uint8_t> bytes;
+  for (const auto& [name, value] : values) {
+    Put32(bytes, uint32_t(name.size()));
+    bytes.insert(bytes.end(), name.begin(), name.end());
+    Put32(bytes, uint32_t(value.size()));
+    bytes.insert(bytes.end(), value.begin(), value.end());
+  }
+  if (!g_save_write) luaL_error(L, "save state is unavailable in this context");
+  std::string error;
+  if (!g_save_write(ModOf(L)->api->mod_id, bytes, error)) luaL_error(L, "%s", error.c_str());
+  return 0;
+}
+
 int LogFn(lua_State* L) {
   std::string line;
   const int n = lua_gettop(L);
@@ -335,6 +533,12 @@ void OpenApi(lua_State* L, Mod* m) {
   lua_setfield(L, -2, "mod_id");
   lua_pushstring(L, m->api->game_version ? m->api->game_version : "");
   lua_setfield(L, -2, "game_version");
+  lua_newtable(L);
+  lua_pushcfunction(L, SaveGet, "save.get");
+  lua_setfield(L, -2, "get");
+  lua_pushcfunction(L, SaveSet, "save.set");
+  lua_setfield(L, -2, "set");
+  lua_setfield(L, -2, "save");
   lua_setglobal(L, "ffxii");
   lua_pushcfunction(L, LogFn, "print");
   lua_setglobal(L, "print");
@@ -407,6 +611,11 @@ std::shared_ptr<Mod> NewMod(const ffxii_api* api, const Options& opt) {
 }
 
 }  // namespace
+
+void SetSaveHandlers(SaveRead read, SaveWrite write) {
+  g_save_read = std::move(read);
+  g_save_write = std::move(write);
+}
 
 bool NativeSupported() { return luau_codegen_supported() != 0; }
 

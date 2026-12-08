@@ -92,6 +92,11 @@ crt 00861F98 logf
 crt 00861FAA expf
 crt 008C2C68 _isnan
 crt 008C2C70 _finite
+crt 008C2FF8 strncmp
+crt 008C2A00 memcmp
+crt 008C2A40 memmove
+crt 008C2A60 memset
+crt 008C2A68 memcpy
 
 # Frame-timing globals (src/frame_rate.cpp, FFXII_SIM_MULT=k experiment).
 replace 001EDDC0
@@ -407,3 +412,5 @@ hook 0043F1B1 par_emit_43ef40
 hook 0043F1C2 par_emit_43ef40
 # Config > Graphics Settings > Frame Rate Limit: 30/60/120/240 (src/fps_menu.h)
 hook 001D4965 fps_menu_limit
+# Six-channel WebM: correct Vorbis BR/LFE selection before the interleave load.
+hook 0067980D movie51_67980d

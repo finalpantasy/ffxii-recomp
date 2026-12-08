@@ -7,6 +7,7 @@
 #include "mod_lab.h"
 #include "native_mods.h"
 #include "overrides.h"
+#include "save_runtime.h"
 #include "text_mods.h"
 #include "runtime/platform.h"
 #include "win32/process.h"
@@ -15,7 +16,8 @@
 namespace {
 
 void Usage() {
-  std::cerr << "usage: ffxii_recomp --game-dir PATH [--exe PATH] [--exact-sse-flags]\n"
+  std::cerr << "       ffxii_recomp --help\n"
+               "usage: ffxii_recomp --game-dir PATH [--exe PATH] [--exact-sse-flags]\n"
                "         [--mods-dir PATH] [--mods-disable ID,ID] [--mods-log] [--mods-watch]\n"
                "         [--mods-list] [--no-native-mods]\n"
                "  --mods-watch      reload the mods folder when its files change\n"
@@ -136,6 +138,9 @@ int main(int argc, char** argv) {
         game_args += argv[j];
       }
       break;
+    } else if (arg == "--help" || arg == "-h") {
+      Usage();
+      return 0;
     } else {
       Usage();
       return 2;
@@ -180,7 +185,10 @@ int main(int argc, char** argv) {
   game.exe_name = "FFXII_TZA.exe";
   // The game opens its archive as "../FFXII_TZA.vbf", relative to x64.
   game.exe_dir = "x64";
+  game.file_closed = &ffxii::save::FileClosed;
+  game.file_sync = &ffxii::save::FileClosed;
   game.before_entry = [] {
+    ffxii::save::Install();
     ffxii::overrides::Install();
     ffxii::LoadNativeModules();
   };

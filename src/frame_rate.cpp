@@ -35,6 +35,7 @@
 
 #include "direct_hooks.h"
 #include "guest_globals.h"
+#include "../audio/movie_channel_map.h"
 #include "runtime/env.h"
 #include "runtime/platform.h"
 #include "x86/lifted.h"
@@ -1200,6 +1201,14 @@ uint64_t g_flag1_skips = 0;
 bool FpsHook(recomp::Ctx& c, uint64_t va, const char* name) {
   uint8_t* B = recomp::g_guest_base;
   const uint32_t per = Per();  // frames per 30 Hz step (stored, whole)
+  if (name && std::strcmp(name, "movie51_67980d") == 0) {
+    static std::atomic<bool> logged = false;
+    const uint64_t before = c.r8;
+    const bool handled = ::ffxii::audio::CorrectMovie51SourceIndex(c.rcx, c.r8);
+    if (c.rcx == 6 && before != c.r8 && !logged.exchange(true))
+      std::fprintf(stderr, "[movie_audio] correcting 5.1 Vorbis BR/LFE routing\n");
+    return handled;
+  }
   if (name && std::strncmp(name, "par_", 4) == 0) return ParityHook(c, va);
   if (name && std::strncmp(name, "fps_", 4) == 0 && ScaleHook(c, va, name)) return true;
   if (va == 0x1D4965) {

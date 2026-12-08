@@ -213,3 +213,28 @@ Side-by-side A/B (both builds at once, `fight7.txt` at `--fps 120`, 300 s, machi
 from other work, `prof-ab-native.txt`, `prof-ab-generic.txt`): neither reached the cap. Mean
 fps over the run was 40.1 native and 41.1 generic, with the same swings (1 to 107 fps) in both.
 At this contention the builds cannot be told apart; repeat on a quiet machine.
+
+## Inline strncmp (2026-12-07)
+
+The import census found `ucrtbase.dll!strncmp` at 362,466 calls/s during boot.
+It is called directly through slot 0x8C2FF8, not a jump stub. `crt 008C2FF8 strncmp`
+now emits `std::strncmp` at 24 call sites, normalizing the result to -1/0/1 like the
+HLE handler and preserving the other registers. Discovery covers the CRT string
+API set as well as vcruntime/math/UCRT; three discovery regression tests pass.
+
+The WSL lifter and native build pass. A 120 s hidden, muted, low-settings Inner Ward
+load produced import reports with no strncmp entry, while field probes continued and
+no FATAL, Unimplemented or audit failure appeared (`win-kimi-strncmp.log`). This is
+call-elimination evidence, not a measured frame-rate improvement.
+
+## Direct CRT memory imports (2026-12-07)
+
+Leaf profiling of `prof-ab-generic.tsv` still found memcmp at 6.1% of busy samples
+and memmove at 1.6% after the stub-only inlining. The manifest now also covers the
+four direct slots: memcmp 0x8C2A00, memmove 0x8C2A40, memset 0x8C2A60 and memcpy
+0x8C2A68. They reuse the existing exact CRT emission; no lifter change was needed.
+
+Relift and native build pass. The same 90 s hidden, muted, low-settings Inner Ward
+load reports no memcmp, memmove, memcpy, memset or strncmp HLE calls, while the rest
+of the import census stays active. No FATAL, Unimplemented or audit failure appears
+in `win-kimi-crt-direct.log`. No frame-rate improvement is claimed.

@@ -60,6 +60,8 @@ struct ModInfo {
   std::vector<std::string> scripts; // Luau scripts, relative to root (src/luau_mods.h)
   std::vector<std::string> wasm;    // WebAssembly modules, relative to root (sandboxed)
   std::string language;             // mod.ini language: a label only (mod lab, launchers)
+  std::uint32_t save_version = 0;   // save-state schema version used for migration
+  bool save_required = false;       // saves using this mod require it to be active
   std::string root;     // host folder of the mod (holds mod.ini)
   std::string dir;      // host folder holding the files
   std::string text_dir; // host folder holding patches (empty for "loose")
@@ -108,7 +110,8 @@ std::string Normalize(const std::string& path);
 // native (comma list of native module DLLs inside the mod folder; see
 // include/ffxii_mod.h), scripts (comma list of Luau scripts inside the mod
 // folder; see src/luau_mods.h), wasm (comma list of WebAssembly modules inside
-// the mod folder; sandboxed, loaded once a WASM runtime is built in).
+// the mod folder; sandboxed, loaded once a WASM runtime is built in),
+// save_version (uint32) and save (required or optional, for save-state mods).
 // Unknown keys are kept out of ModInfo and reported in `errors`.
 bool ParseModIni(const std::string& text, ModInfo& out, std::vector<std::string>& errors);
 

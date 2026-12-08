@@ -1,6 +1,6 @@
 # Design: per-mod save state and stable resource ids
 
-Status: design only (2026-12-03). Nothing here is implemented.
+Status (2026-12-07): the sidecar container and Luau get/set API are implemented and host-tested. Runtime load/save integration is built but has not yet completed a live sidecar round trip. Resource-id placement and script migration events are not integrated.
 
 ## Constraints
 
@@ -51,9 +51,9 @@ The namespace is the mod id; a mod reads and writes only its own section.
 ### Seams to find
 
 - Load: 0x233C10 is the first save function after the load copy (`save.md`).
-- Save: not traced. Two candidates: a host-side hook where the runtime closes a
-  file named `FFXII_<nnn>`, or the guest function that builds the file. The host
-  seam needs no new reverse engineering and sees the finished bytes to hash.
+- Save: SwARc `GameConfig::file_closed` reports the host path after a written file
+  closes. The project still needs to filter completed `FFXII_<nnn>` files, validate
+  them, and install the callback; the container does not do that yet.
 
 ## Stable resource ids
 

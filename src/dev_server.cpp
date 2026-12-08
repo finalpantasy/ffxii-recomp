@@ -68,6 +68,7 @@ using Sock = int;
 #include "ffxii_mod.h"
 #include "luau_mods.h"
 #include "runtime/env.h"
+#include "runtime/log.h"
 
 // Platform input and frame capture (SwARc win32/input_state.h).
 namespace recomp {
@@ -452,6 +453,11 @@ bool Handle(Reader& r, const std::string& line) {
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
     if (recomp::FrameDumpsDone() == before) return Reply(s, false, "no frame presented in 20 s\n");
     return Reply(s, true, std::string(args) + "\n");
+  }
+  if (c == "trace") {
+    const bool enabled = std::atoi(args) != 0;
+    const bool ran = OnGame([enabled] { recomp::g_trace = enabled; });
+    return Reply(s, ran, ran ? "" : "game thread reached no frame in 15 s\n");
   }
   if (c == "pause") {
     g_paused.store(true);

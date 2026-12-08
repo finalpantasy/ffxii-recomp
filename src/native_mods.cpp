@@ -31,6 +31,7 @@
 #include "wasm_mods.h"
 #endif
 #include "mod_index.h"
+#include "save_runtime.h"
 #include "runtime/env.h"
 #include "runtime/platform.h"
 #include "x86/ctx.h"
@@ -239,6 +240,16 @@ const ffxii_api* ApiFor(const mods::ModInfo& m) {
 
 void LoadNativeModules() {
   luau::SetRangeCheck(GuestRange);
+  luau::SetSaveHandlers(
+      [](const std::string& id, std::vector<std::uint8_t>& data, std::string& error) {
+        save::ModState state;
+        if (!save::ReadMod(id, state, error)) return error.empty();
+        data = std::move(state.data);
+        return true;
+      },
+      [](const std::string& id, std::span<const std::uint8_t> data, std::string& error) {
+        return save::WriteMod(id, data, error);
+      });
   const char* no_native = recomp::Env("MODS_NO_NATIVE");
   const bool native = !(no_native && *no_native && *no_native != '0');
   if (!native) std::fprintf(stderr, "[native] native modules off\n");
@@ -250,6 +261,8 @@ void LoadNativeModules() {
   const std::string root = mods::ResolveRoot(dir ? dir : "", recomp::platform::ExeDir(),
                                              recomp::g_proc->game_dir);
   const mods::Index index = mods::Build(root, mods::ParseIdList(off ? off : ""));
+  for (const mods::ModInfo& m : index.mods)
+    if (m.enabled) save::RegisterMod(m.id, m.version, m.save_version, m.save_required);
   for (size_t i : mods::NativeLoadOrder(index)) {
     const mods::ModInfo& m = index.mods[i];
     const ffxii_api* api = nullptr;

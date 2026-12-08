@@ -24,6 +24,8 @@
 //     ffxii.read_u8/u16/u32/u64/i8/i16/i32/f32/f64(va)
 //     ffxii.write_u8/... (va, value)
 //     ffxii.log(text), print(...)           one line to the recomp's log
+//     ffxii.save.get(key), ffxii.save.set(key, value)
+//         nil/boolean/finite number/string/nested tables in this mod's namespace
 //     ffxii.mod_id, ffxii.game_version
 //
 // Numbers are doubles, so register and memory values above 2^53 lose low
@@ -32,7 +34,10 @@
 // calls them. With native code generation (default on x64) Luau compiles
 // each script to machine code at load.
 
+#include <cstdint>
+#include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -45,6 +50,10 @@ struct Options {
 };
 
 class Mod;  // one mod's Luau state and hooks
+
+using SaveRead = std::function<bool(const std::string&, std::vector<std::uint8_t>&, std::string&)>;
+using SaveWrite = std::function<bool(const std::string&, std::span<const std::uint8_t>, std::string&)>;
+void SetSaveHandlers(SaveRead read, SaveWrite write);
 
 // Loads and runs one mod's scripts (host paths) against `api` (its
 // mod_id names the mod in the log). Returns null and sets err on failure;

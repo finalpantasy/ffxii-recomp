@@ -51,6 +51,7 @@ Live game (needs a recomp started with FFXII_DEVPORT):
   find <lo> <hi> <hex> [align] guest addresses holding a byte pattern (64 max)
   key <name> [secs]            SDL key name (Return, Escape, Up, ...)
   shot <out.png> [scale]       next presented frame as PNG (scale 2 = half size)
+  trace <0|1>                    toggle runtime import tracing
   pause | resume | step [n]    hold the game thread at the frame limiter
 
 Process:
@@ -528,6 +529,7 @@ fn main() {
                     Err(e) => Err(e.to_string()),
                 },
                 "step" => c.req(&format!("step {}", a(0).unwrap_or("1")), None),
+                "trace" => c.req(&format!("trace {}", need(0, "0|1")), None),
                 "lua" => {
                     let code = match need(0, "code") {
                         "-f" => std::fs::read_to_string(need(1, "file")).unwrap_or_else(|e| die(e.to_string())),

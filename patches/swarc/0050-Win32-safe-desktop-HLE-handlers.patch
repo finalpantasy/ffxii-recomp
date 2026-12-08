@@ -1,0 +1,34 @@
+diff --git a/platforms/win32/CMakeLists.txt b/platforms/win32/CMakeLists.txt
+index 1061471..06c9153 100644
+--- a/platforms/win32/CMakeLists.txt
++++ b/platforms/win32/CMakeLists.txt
+@@ -39,6 +39,7 @@ add_library(recomp_win32 SHARED
+   src/win32/iphlpapi.cpp
+   src/win32/user32_input.cpp
+   src/win32/user32_window.cpp
++  src/win32/user32_desktop.cpp
+   src/win32/gdi32.cpp
+   src/win32/shell_net.cpp
+   src/win32/ws2_32.cpp
+diff --git a/platforms/win32/src/win32/user32_desktop.cpp b/platforms/win32/src/win32/user32_desktop.cpp
+new file mode 100644
+index 0000000..fc0550d
+--- /dev/null
++++ b/platforms/win32/src/win32/user32_desktop.cpp
+@@ -0,0 +1,16 @@
++#include "win32/hle.h"
++#include "x86/runtime.h"
++
++namespace recomp::hle {
++namespace {
++constexpr uint64_t kDesktopHandle = 0xD351;
++}
++
++// The guest only checks the desktop it is already running on. Keep the handle
++// opaque and SwitchDesktop local to the runtime, never a host desktop switch.
++HLE64("user32.dll", OpenDesktopA, 3) { return kDesktopHandle; }
++HLE64("user32.dll", OpenDesktopW, 3) { return kDesktopHandle; }
++HLE64("user32.dll", SwitchDesktop, 1) { return 1; }
++HLE64("user32.dll", CloseDesktop, 1) { return 1; }
++
++}  // namespace recomp::hle

@@ -71,18 +71,20 @@ What they show:
 
 | Lookup | What the game does | What it would need |
 | --- | --- | --- |
-| `advapi32!RegOpenKeyExW` | Looked up with `RegQueryValueExW`, `RegEnumValueW` and `RegCloseKey` (strings next to each other in the exe). Only the first lookup is logged, so the code gives up on the first NULL. | A read-only forwarder to the host registry, or a handler that returns `ERROR_FILE_NOT_FOUND`. Which key it reads is not yet traced. |
-| `user32!OpenDesktopA`, `SwitchDesktop`, `CloseDesktop` | Looked up together, next to the string `Default`: probably a check that the user's desktop is the active one (a locked workstation). | Stubs: a fake handle, and TRUE from `SwitchDesktop`. Never forward `SwitchDesktop` to the host, because a run on the hidden desktop would switch the user's real desktop. |
+| `advapi32!RegOpenKeyExW` | Looked up with `RegQueryValueExW`, `RegEnumValueW` and `RegCloseKey` (strings next to each other in the exe). Only the first lookup is logged, so the code gives up on the first NULL. | Implemented on the existing in-memory registry, including wide open/query/enumerate and x64 close. `win-kimi-registry-hle-trace.log` shows RegOpenKeyExW returning ERROR_FILE_NOT_FOUND (2), with no FATAL. |
+| `user32!OpenDesktopA`, `SwitchDesktop`, `CloseDesktop` | Looked up together, next to the string `Default`: probably a check that the user's desktop is the active one (a locked workstation). | Implemented: an opaque handle, TRUE from `SwitchDesktop`, and no host desktop switch. `win-kimi-desktop-hle.log` has no missing-handler warning or FATAL. |
 | `LoadLibraryW(atiadlxx.dll / atiadlxy.dll)`, `LoadLibraryExW(nvapi64.dll)` | GPU vendor libraries (AMD ADL, NVIDIA NVAPI), absent on many retail systems, so the game handles their absence. | Nothing, unless a later feature wants vendor GPU queries. |
 
 Target 0 for "imports called with no x64 handler": met for every bound
 import. Four runtime lookups have no handler, and none of them stops the
 game.
 
-Call rates (`[imports]` reports): `ucrtbase!strncmp` peaks at
+Call rates (`[imports]` reports): `ucrtbase!strncmp` peaked at
 362,466 calls a second during boot loading and 50,334 in the next 30 s.
-That makes it the next candidate for the lifter's `crt` inline list, which
-already covers memcmp, memcpy and memset.
+The lifter now inlines its 24 call sites through import slot 0x8C2FF8, with the
+same -1/0/1 result normalization as the HLE handler. In the later Inner Ward
+load (`win-kimi-strncmp.log`), strncmp is absent from the census while the other
+reports and field probes continue, with no FATAL or import-audit failure.
 
 ### The `field` script condition, not BACKGROUND
 
@@ -262,3 +264,47 @@ Gotchas:
 | Gate Crystal teleport (c84-c85, 2026-12-08) | Save Crystals (blue: Ozmone Plain ozm_b04 talk-target 0x100014, Rabanastre Eastgate rbn_a17 0x10000F) offer only "Save your current game?", even with Teleport Stones. Gate Crystals are orange: Rabanastre Southgate rbn_a18 (map 0x132), at (115.3, 149.8), talk-target 0x100011. B gives "Rabanastre Crystal / You touch the gate crystal." with Save / Teleport / Done and a STONES 12 counter (the count comes from 0x309FB0, called for item 0x2000 from 0x30A03B). Teleport lists the visited destinations (Rabanastre, Dalmasca Estersand, Bhujerba, Dalmasca Westersand, Ogir-Yensa Sandsea, The Tomb of Raithwall, Jahara, ...); Bhujerba played the teleport effect and arrived at Bhujerba Aerodrome (map 0x317) with stones 12 -> 11. 0 FATAL. Map scripts don't mark gate crystals (all 81 crystal maps have the same telepo strings); rbn_a18 alone also has `checkTelepoCondition`/`talk_crystal`. | clean |
 | Airship tickets and flights (c91-c94, 2026-12-08) | Rabanastre Aerodrome rbn_b01 (map 0x314) has three counters, found with `talkables` by their talk offset (+0x40/+0x48 when byte +0x107 bit 0 is set, 1.4 toward the customer side): 0x100013 Docent (63.94, 93.61), 0x100010 Flights to Bhujerba (33.76, 110.36), 0x100011 Flights to Nalbina (30.13, 97.63). The Archades counter is not placed yet at this point of the story (0x10002A-0x10002E sit at 0,0,0). "Passage is 200 gil" with By leisure craft / By private cabin / I've changed my mind. Leisure craft (c92, c93): gil 76845 -> 76645, departure cutscene, then aboard the airship asp_a01 with the Chief Steward's welcome; the steward 0x100070 sends you to the chief steward in the sky saloon to rest until arrival (not reached yet). The airship shop (Assistant Storekeeper, counter 0x100014) sold 10 Chronos Tear, 76645 -> 76045. Private cabin (c94): 76845 -> 76645, about 10 s of cutscene, then Nalbina Town Aerodrome nac_b01 (map 0x320); its counters are 0x10000C Docent and 0x10000D Flights to Rabanastre. 0 FATAL in c91-c94. | clean |
 | Airship flights, both classes and both directions (c99-c100, 2026-12-08) | Leisure craft to the end (c99, `skyferry.sh`, 282 s): Rabanastre 0x100011 -> Skyferry Observation Parlour asp_a01 (0x7C) -> "Sky Saloon" door at (19.4, 52.1) -> asp_a02 (0x7D). The first talk at the front desk (0x100073, Rande) plays the House Lirschell scene (about 40 pages, one fade); the same desk then answers as the Chief Steward, and accepting a cabin lands at Nalbina Town Aerodrome (0x320), 76845 -> 76645. Private cabin Rabanastre -> Bhujerba (counter 0x100010, 200 gil) lands at Bhujerba Aerodrome byu_b01 (0x317); Bhujerba's 0x100031 "Flights to Rabanastre" asks 250 gil and lands back at 0x314 (76645 -> 76395). Bhujerba Aerodrome also has 0x100020 (Docent desk) and 0x10002D; 33 of its talk objects are unplaced at this point of the story. 0 FATAL in c99-c100. | clean |
+
+### Crystal save confirmation through the dev port (2026-12-07)
+
+Current native build with dev patch 0048, save 009 copied as FFXII_000, 800x600,
+low/disabled effects, dummy audio and hidden desktop. The first dev-port run reached
+the crystal warning but hit its 300 s watchdog. The second completed the flow:
+load, battle-menu close, walk to the crystal, Yes, warning, spare slot 001, explicit
+Yes confirmation. `kimi-crystal2-complete2.png` shows "Save complete" and the list
+reads back the Dreadnought Leviathan entry. FFXII_001 exists and differs from the
+seed; FFXII_000 remains byte-identical to save 009. No FATAL, Unimplemented or
+import-audit line appeared. The game was stopped by its recorded PID.
+
+This closes the crystal-save script gap. Shop buy/sell and dev-port battle commands
+remain open.
+
+### Rejected battle-command attempt (2026-12-07)
+
+A dev-port run on save 029 opened Attack and showed "No Available Target". A blue
+background shape was mistakenly identified as an enemy during the live session; it
+was not combat evidence. The run was stopped by its recorded PID and does not close
+battle-command coverage. Do not count command screens without a live target or an
+observed command effect.
+
+### Real Attack effect through the current dev build (2026-12-07)
+
+The Inner Ward autosave and `fight2.txt` reached the soldier tutorial in a hidden,
+muted 800x600 low-effects run. Vaan's current HP fell from 103 to 83.
+`kimi-inner-fight2.png` contains the soldier and Basch's explicit confirmation that
+Attack was selected and a foe targeted. `kimi-inner-fight3.png` shows the resulting
+hit and then "No Available Targets" after the enemy fell. No FATAL, Unimplemented
+or import-audit line appeared; the game was stopped by its recorded PID.
+
+This is valid Attack effect evidence. The other battle commands were not exercised
+before the encounter ended and remain open. The rejected save-029 attempt above is
+not superseded or counted as combat.
+
+### Shop route still open (2026-12-07)
+
+A low-settings dev-port run of save 004 plus `cov-shop1.txt` reached Rabanastre
+Eastgate after manual load-list keys. The scripted movement then visited street and
+door NPCs but produced no merchant, Buy/Sell screen, Gil change or inventory change
+before the 480 s watchdog. There was no FATAL, Unimplemented or import-audit line.
+This does not close shop coverage. A known merchant target and verified position are
+needed instead of another exploratory walk.

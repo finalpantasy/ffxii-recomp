@@ -189,6 +189,12 @@ int main() {
     CHECK(w.wasm.size() == 2 && w.wasm[1] == "lib/b.wasm" && w.scripts.size() == 1 && errs.empty());
     CHECK(!ParseModIni("wasm = ../x.wasm\n", bad, errs));
     CHECK(bad.wasm.empty() && errs.size() == 1);
+    ModInfo save;
+    errs.clear();
+    CHECK(ParseModIni("save_version = 7\nsave = required\n", save, errs));
+    CHECK(save.save_version == 7 && save.save_required && errs.empty());
+    CHECK(!ParseModIni("save_version = no\n", save, errs));
+    CHECK(!ParseModIni("save = perhaps\n", save, errs));
   }
 
   {
