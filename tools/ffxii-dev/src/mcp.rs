@@ -8,16 +8,16 @@ use std::io::{BufRead, Write};
 fn tools() -> Value {
     let port = json!({"type": "integer", "description": "dev port (default FFXII_DEVPORT or 7750)"});
     json!([
-        {"name": "game_launch", "description": "Start the FFXII recomp on the hidden desktop (ghost_launch, BelowNormal, mouse never grabbed) with its dev port open; it is killed after `secs` (default 600). Returns once the port answers.",
+        {"name": "game_launch", "description": "Start the FFXII recomp on the hidden desktop (ghost_launch, muted, BelowNormal, mouse never grabbed, low settings at 800x600 unless keep_settings) with its dev port open; it is killed after `secs` (default 600). Returns once the port answers.",
          "inputSchema": {"type": "object", "required": ["data"], "properties": {
             "data": {"type": "string", "description": "data folder (XDG_DATA_HOME) holding the saves; use a copy per run"},
             "run_dir": {"type": "string", "description": "working folder for logs and frame dumps"},
             "secs": {"type": "integer"}, "input": {"type": "string", "description": "optional FFXII_TEST_INPUT script (name in FFXII_INPUT_DIR or a path), e.g. a load-the-save script"},
             "exe": {"type": "string"}, "game": {"type": "string"},
-            "env": {"type": "object", "description": "extra environment, e.g. {\"FFXII_MODS_DIR\": \"...\"}"}, "port": port}}},
+            "env": {"type": "object", "description": "extra environment, e.g. {\"FFXII_MODS_DIR\": \"...\"}"}, "keep_settings": {"type": "boolean", "description": "leave GameSetting.ini as is (default: force low settings)"}, "port": port}}},
         {"name": "game_stop", "description": "Kill the recomp that game_launch started on this port (by PID).",
          "inputSchema": {"type": "object", "properties": {"port": port}}},
-        {"name": "game_ping", "description": "Frames so far and whether the game thread is paused.",
+        {"name": "game_ping", "description": "Frames so far, whether the game thread is paused, and the player x y z in the field (y is up).",
          "inputSchema": {"type": "object", "properties": {"port": port}}},
         {"name": "game_lua", "description": "Run Luau on the game thread with the ffxii mod API (ffxii.read_u32/write_u32/..., ffxii.call, ffxii.hook) and the dev.* helpers (dev.party(), dev.ko(slot|'all'), dev.hp, dev.revive, dev.flags(), dev.ticks(), dev.watch(va)). Globals persist between calls. Returns printed lines and return values.",
          "inputSchema": {"type": "object", "required": ["code"], "properties": {"code": {"type": "string"}, "port": port}}},
@@ -28,10 +28,10 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {
             "op": {"enum": ["show", "hp", "ko", "revive"]}, "slot": {"type": "string", "description": "slot number or 'all'"},
             "value": {"type": "integer"}, "port": port}}},
-        {"name": "game_input", "description": "Input: press pad buttons (a b x y lb rb back start ls rs dpup dpdown dpleft dpright, joined with +), move the left stick (x, y in -1..1, up positive) for secs, or press a keyboard key by SDL name (Return, Escape, Up). Prompts in this game open with key Return, move with the pad d-pad.",
+        {"name": "game_input", "description": "Input: press pad buttons (a b x y lb rb back start ls rs dpup dpdown dpleft dpright, joined with +; press counts game frames: hold (3) then gap (4), reliable at any frame rate), move the left stick (x, y in -1..1, up positive) for secs, or press a keyboard key by SDL name (Return, Escape, Up). Prompts in this game open with key Return, move with the pad d-pad.",
          "inputSchema": {"type": "object", "required": ["kind"], "properties": {
             "kind": {"enum": ["press", "stick", "key"]}, "buttons": {"type": "string"}, "key": {"type": "string"},
-            "x": {"type": "number"}, "y": {"type": "number"}, "secs": {"type": "number"}, "port": port}}},
+            "x": {"type": "number"}, "y": {"type": "number"}, "secs": {"type": "number"}, "hold": {"type": "integer"}, "gap": {"type": "integer"}, "port": port}}},
         {"name": "game_shot", "description": "Screenshot of the next presented frame (PNG). scale 2 (default) is half size.",
          "inputSchema": {"type": "object", "properties": {"scale": {"type": "integer"}, "path": {"type": "string"}, "port": port}}},
         {"name": "game_time", "description": "Pause the game thread at the frame limiter, resume it, or step n frames (requests still run while paused).",
@@ -61,7 +61,8 @@ fn call(name: &str, a: &Value, default_port: u16) -> Result<Value, String> {
     match name {
         "game_launch" => {
             let mut o = LaunchOpts { data: s("data"), run_dir: s("run_dir"), secs: a["secs"].as_u64().unwrap_or(600).min(600),
-                                     input: s("input"), exe: s("exe"), game: s("game"), env: vec![] };
+                                     input: s("input"), exe: s("exe"), game: s("game"), env: vec![],
+                                     keep_settings: a["keep_settings"].as_bool().unwrap_or(false) };
             if let Some(m) = a["env"].as_object() {
                 for (k, v) in m { o.env.push((k.clone(), v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))); }
             }
@@ -72,7 +73,11 @@ fn call(name: &str, a: &Value, default_port: u16) -> Result<Value, String> {
     }
     let mut c = Client::connect(port)?;
     match name {
-        "game_ping" => c.req("ping", None).map(text),
+        "game_ping" => {
+            let p = c.req("ping", None)?;
+            let pos = c.req("pos", None).unwrap_or_else(|e| e);
+            Ok(text(format!("{}player {}", p, pos)))
+        }
         "game_lua" => {
             c.lua(crate::PRELUDE)?;
             c.lua(a["code"].as_str().ok_or("code is required")?).map(text)
@@ -100,7 +105,7 @@ fn call(name: &str, a: &Value, default_port: u16) -> Result<Value, String> {
         "game_input" => {
             let secs = a["secs"].as_f64();
             match a["kind"].as_str() {
-                Some("press") => c.req(&format!("press {:x} {}", buttons(a["buttons"].as_str().ok_or("buttons is required")?)?, secs.unwrap_or(0.15)), None).map(|_| text("pressed")),
+                Some("press") => c.req(&format!("tap {:x} {} {}", buttons(a["buttons"].as_str().ok_or("buttons is required")?)?, a["hold"].as_u64().unwrap_or(3), a["gap"].as_u64().unwrap_or(4)), None).map(|_| text("pressed")),
                 Some("key") => c.req(&format!("key {} {}", a["key"].as_str().ok_or("key is required")?, secs.unwrap_or(0.15)), None).map(|_| text("pressed")),
                 Some("stick") => stick(&mut c, a["x"].as_f64().unwrap_or(0.0), a["y"].as_f64().unwrap_or(0.0), secs.unwrap_or(0.5)).map(|_| text("moved")),
                 _ => Err("kind must be press, stick or key".into()),

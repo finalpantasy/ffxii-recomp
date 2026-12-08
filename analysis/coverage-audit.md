@@ -218,3 +218,19 @@ commands. See `tools/ffxii-dev/README.md`.
 Still open: crystal save confirm (walking north from save 029 reaches the panthers, not
 the crystal; steer by the player position next), shop buy/sell, battle menu commands
 through the dev port.
+
+## Dev-port scenario runs (2026-12-07, coverage lane)
+
+Runs dev2-dev6 in `lanes/coverage-run`, hidden, muted, 800x600 low settings. 0 FATAL, 0 Unimplemented.
+
+| Scenario | Result |
+|---|---|
+| Save crystal: save to slot 001, exit to title, load it back | Clean (dev4). Same position (421.65, 0, 157.18), party intact. |
+| Battle Items command (Hi-Potion on a party member) | Clean (dev4). HP 500 -> 2597. |
+| Battle menu: Magicks & Technicks categories, Items list, target select | Navigation works. Balthier's magick lists do not open (likely empty). A player-cast magick is still unchecked. |
+| Shop buy/sell | Not reached. Warp works (0x121 North End, 0x314 Aerodrome, 0x122 spawns at 32.9, -9, 63.0); no shop walked to yet. |
+
+Gotchas:
+- Slot FFXII_000 is the autosave; zone changes overwrite it. Seed dirs copied from a run can carry a stale autosave. data-029 was restored from `build/run/saves/steam/FFXII_029`.
+- Warp at load: Luau hook on 0x233C10 that writes save block 0x2164280 +0x1244 (map id) and +0x1240 (entrance) before the original runs. Map ids: `lanes/coverage-run/maps.tsv`.
+- At 11-27 fps wall-time pad presses drop or auto-repeat; use `ffxii-dev tap` (frame-counted). Keyboard Up/Down do not move dialog cursors; pad dpup/dpdown do.

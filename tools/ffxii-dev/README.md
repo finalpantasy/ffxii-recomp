@@ -24,6 +24,7 @@ n-byte body.
 | `read <va> <len>` / `write <va> <hex>` | guest memory (range-checked) |
 | `pad <bits> lx ly rx ry lt rt` | hold the virtual pad state |
 | `press <bits> <secs>` | press and release pad buttons |
+| `tap <bits> [hold] [gap]` | press for `hold` game frames (3), release, wait `gap` frames (4); blocks until done |
 | `key <name> <secs>` | SDL key down/up on the game window |
 | `shot <path>` | write the next presented frame as PPM |
 | `pause` / `resume` / `step <n>` | hold the game thread at the frame limiter |
@@ -48,7 +49,7 @@ ffxii-dev party                 # HP and status of slots 0-5 and the guest
 ffxii-dev hp all 1              # every member to 1 HP
 ffxii-dev ko 2                  # KO Penelo
 ffxii-dev lua "return dev.flags()"
-ffxii-dev press dpdown+a 0.2
+ffxii-dev tap dpdown        # one menu step, counted in game frames
 ffxii-dev stick 0 1 6           # walk north for 6 s
 ffxii-dev shot out.png
 ffxii-dev stop
@@ -72,6 +73,11 @@ Safety rules `launch` enforces:
 - The game always starts on the hidden desktop through ghost_launch. If
   ghost_launch is missing, `launch` refuses instead of opening a visible
   window. `FFXII_BACKGROUND=1` is always set, so the mouse is never captured.
+- Every launch rewrites the data folder's GameSetting.ini to low settings
+  (800x600 window, low quality and shadows, MSAA 2x, depth of field, glare,
+  soft particles and self shadows off, VSync off) and runs muted
+  (`SDL_AUDIO_DRIVER=dummy`). `--settings keep` (MCP `keep_settings`) skips
+  the rewrite. 800x600 is the smallest size the runs have verified.
 - The process runs at BelowNormal priority. A detached watchdog kills it after
   `--secs`, capped at 600 in MCP mode.
 - `stop` and the watchdog kill only the recorded PID, never by image name.
@@ -119,3 +125,12 @@ example, keep every member at 1 HP so the next real hit ends the fight).
   "Assign members to the party" instead of GAME OVER.
 - `dev.flags()` is 0x339F43 at the title menu, 0x139203 while loading and
   0x41 in the field.
+
+## Input under load
+
+When the PC is busy the game can drop to about 11 fps. Wall-time presses
+(`press`, `key`) then either fall between the game's input polls or, if held
+long, auto-repeat in lists. Use `tap` for menus: it counts game frames, so it
+behaves the same at any frame rate, and it works while paused. MCP
+`game_input` `press` uses `tap`. Keys still work for the title and load
+screens; give them 0.5 s or more under load.

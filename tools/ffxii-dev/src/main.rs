@@ -18,6 +18,7 @@ ffxii-dev [--port N] <command> ...   (port: --port, FFXII_DEVPORT, or 7750)
 
 Live game (needs a recomp started with FFXII_DEVPORT):
   ping                         frames so far, paused or not
+  pos                          player x y z in the field (y is up)
   lua <code> | lua -f <file>   run Luau on the game thread (globals persist;
                                the dev.* helpers load with the helper commands)
   read <va> <len>              guest bytes as hex        write <va> <hex>
@@ -27,6 +28,9 @@ Live game (needs a recomp started with FFXII_DEVPORT):
   watch <va>                   count calls of a lifted function; counts  lists them
   press <buttons> [secs]       pad buttons: a b x y lb rb back start ls rs dpup dpdown
                                dpleft dpright, joined with + (or hex bits)
+  tap <buttons> [hold] [gap]   press for hold game frames (3), then wait gap frames (4);
+                               use this in menus: wall-time presses drop or repeat
+                               when the game runs slowly
   stick <x> <y> [secs]         left stick, -1..1, up positive
   key <name> [secs]            SDL key name (Return, Escape, Up, ...)
   shot <out.png> [scale]       next presented frame as PNG (scale 2 = half size)
@@ -34,9 +38,10 @@ Live game (needs a recomp started with FFXII_DEVPORT):
 
 Process:
   launch --data <dir> [--run-dir <dir>] [--secs 600] [--input <script>] [--exe <exe>]
-         [--game <dir>] [--env K=V]...
+         [--game <dir>] [--env K=V]... [--settings low|keep]
                                start the recomp on the hidden desktop (ghost_launch),
-                               BelowNormal, FFXII_BACKGROUND=1, killed after --secs
+                               muted, BelowNormal, FFXII_BACKGROUND=1, killed after
+                               --secs; forces low settings at 800x600 unless keep
   stop                         kill the recomp this port's launch started (by PID)
   mcp                          MCP server on stdio (tools game_*)
 
@@ -181,7 +186,53 @@ pub struct LaunchOpts {
     pub exe: Option<String>,
     pub game: Option<String>,
     pub env: Vec<(String, String)>,
+    /// Leave GameSetting.ini as it is instead of forcing low settings.
+    pub keep_settings: bool,
 }
+
+/// Low settings for test runs (owner rule: low settings, low resolution,
+/// hidden, muted). 800x600 is the smallest size the runs have verified.
+const LOW_SETTINGS: &[(&str, &str)] = &[
+    ("Resolution", "800*600"), ("WindowSize", "800*600"), ("ScreenMode", "SM_WINDOW"),
+    ("Quality", "VQ_LOW"), ("Shadow", "Low"), ("MSAA", "MSAA2X"), ("VSync", "Off"),
+    ("DepthofField", "Off"), ("Glare", "Off"), ("SoftParticle", "Off"), ("CharacterSelfShadow", "Off"),
+];
+
+/// Rewrites every GameSetting.ini under the data folder to LOW_SETTINGS.
+fn force_low_settings(data: &str) -> Result<usize, String> {
+    let root = Path::new(data).join("ffxii/drive_c/Documents and Settings/Player/My Documents/My Games/FINAL FANTASY XII THE ZODIAC AGE");
+    let Ok(dirs) = std::fs::read_dir(&root) else { return Ok(0) };
+    let mut n = 0;
+    for d in dirs.flatten() {
+        let ini = d.path().join("GameSetting.ini");
+        let Ok(text) = std::fs::read_to_string(&ini) else { continue };
+        let out: Vec<String> = text.lines().map(|l| {
+            match l.split_once('=').and_then(|(k, _)| LOW_SETTINGS.iter().find(|(lk, _)| *lk == k)) {
+                Some((k, v)) => format!("{k}={v}"),
+                None => l.to_string(),
+            }
+        }).collect();
+        std::fs::write(&ini, out.join("\r\n") + "\r\n").map_err(|e| format!("{}: {e}", ini.display()))?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// Our own stdout/stderr must not leak into the game: an inherited pipe
+/// keeps the caller (a shell capturing output) waiting until the game exits.
+#[cfg(windows)]
+fn stop_std_inherit() {
+    use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
+    unsafe {
+        for h in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            let h = GetStdHandle(h);
+            if !h.is_null() { SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0); }
+        }
+    }
+}
+#[cfg(not(windows))]
+fn stop_std_inherit() {}
 
 fn state_file(port: u16) -> PathBuf {
     std::env::temp_dir().join(format!("ffxii-dev-{port}.pid"))
@@ -211,6 +262,15 @@ pub fn launch(port: u16, o: &LaunchOpts) -> Result<String, String> {
     let pidfile = run_dir.join(format!("dev-{port}.ghostpid"));
     std::fs::remove_file(&pidfile).ok();
     let log = std::fs::File::create(run_dir.join(format!("dev-{port}.log"))).map_err(|e| e.to_string())?;
+    let settings = if o.keep_settings {
+        "settings kept".to_string()
+    } else {
+        match force_low_settings(&data)? {
+            0 => "no GameSetting.ini in the data folder; game defaults".to_string(),
+            n => format!("low settings (800x600) in {n} GameSetting.ini"),
+        }
+    };
+    stop_std_inherit();
 
     let mut cmd = Command::new("python");
     cmd.arg("-I").arg(&ghost).arg(&exe).arg("--game-dir").arg(&game);
@@ -272,7 +332,7 @@ pub fn launch(port: u16, o: &LaunchOpts) -> Result<String, String> {
     while t0.elapsed() < Duration::from_secs(60) {
         if let Ok(mut c) = Client::connect(port) {
             let p = c.req("ping", None)?;
-            return Ok(format!("pid {pid}, killed after {} s; {}", o.secs, p.trim()));
+            return Ok(format!("pid {pid}, killed after {} s; {settings}; {}", o.secs, p.trim()));
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -361,6 +421,11 @@ fn main() {
                     "--input" => o.input = Some(v),
                     "--exe" => o.exe = Some(v),
                     "--game" => o.game = Some(v),
+                    "--settings" => o.keep_settings = match v.as_str() {
+                        "keep" => true,
+                        "low" => false,
+                        _ => die("--settings low|keep"),
+                    },
                     "--env" => {
                         let (k, val) = v.split_once('=').unwrap_or_else(|| die("--env K=V"));
                         o.env.push((k.into(), val.into()));
@@ -375,7 +440,7 @@ fn main() {
         _ => {
             let mut c = Client::connect(port).unwrap_or_else(|e| die(e));
             match cmd.as_str() {
-                "ping" | "pause" | "resume" => c.req(&cmd, None),
+                "ping" | "pause" | "resume" | "pos" => c.req(&cmd, None),
                 "step" => c.req(&format!("step {}", a(0).unwrap_or("1")), None),
                 "lua" => {
                     let code = match need(0, "code") {
@@ -395,6 +460,10 @@ fn main() {
                 "counts" => c.helper("return dev.counts()"),
                 "press" => match buttons(need(0, "buttons")) {
                     Ok(b) => c.req(&format!("press {b:x} {}", a(1).unwrap_or("0.15")), None),
+                    Err(e) => Err(e),
+                },
+                "tap" => match buttons(need(0, "buttons")) {
+                    Ok(b) => c.req(&format!("tap {b:x} {} {}", a(1).unwrap_or("3"), a(2).unwrap_or("4")), None),
                     Err(e) => Err(e),
                 },
                 "stick" => stick(&mut c, need(0, "x").parse().unwrap_or(0.0), need(1, "y").parse().unwrap_or(0.0), a(2).and_then(|s| s.parse().ok()).unwrap_or(0.5)),

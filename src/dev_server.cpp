@@ -18,6 +18,9 @@
 //                             virtual pad state (buttons hex, XINPUT bits;
 //                             sticks -32768..32767; triggers 0..255)
 //   press <buttons> <secs>    holds pad buttons for secs, then releases them
+//   pos                       player x y z (field only)
+//   tap <buttons> [hold] [gap] holds pad buttons for hold game frames (3), releases,
+//                             waits gap frames (4); reliable at any frame rate
 //   key <name> <secs>         presses an SDL-named key ("Return", "Escape")
 //   shot <path>               writes the next presented frame as PPM
 //   pause | resume | step <n> holds the game thread at the frame limiter;
@@ -73,6 +76,10 @@ bool PushTestKey(const char* name, double secs);
 void RequestFrameDump(const char* path);
 uint64_t FrameDumpsDone();
 }  // namespace recomp
+
+namespace recomp::ffxii {
+uint64_t PlayerPosVa();  // probe.cpp
+}
 
 namespace recomp::gen {
 extern void (*g_dev_frame)();
@@ -229,6 +236,17 @@ bool Handle(Reader& r, const std::string& line) {
                   (unsigned long long)g_frames.load(), g_paused.load() ? 1 : 0);
     return Reply(s, true, b);
   }
+  if (c == "pos") {
+    // Player x, y, z from the talk-search probe (floats; y is up). Read off
+    // the game thread: three floats, a torn read only costs one sample.
+    const uint64_t va = ::recomp::ffxii::PlayerPosVa();
+    if (!va || !GuestRangeOk(va, 12, false)) return Reply(s, false, "no player position yet (field only)\n");
+    float p[3];
+    std::memcpy(p, g_api->guest_ptr(va), sizeof p);
+    char b[128];
+    std::snprintf(b, sizeof b, "%.2f %.2f %.2f @%llX\n", p[0], p[1], p[2], (unsigned long long)va);
+    return Reply(s, true, b);
+  }
   if (c == "lua") {
     const size_t n = std::strtoull(args, nullptr, 10);
     std::string src;
@@ -298,6 +316,39 @@ bool Handle(Reader& r, const std::string& line) {
       recomp::SetTestPad(p);
     }).detach();
     return Reply(s, true, "");
+  }
+  if (c == "tap") {
+    // Frame-counted press: hold the buttons for <hold> game frames, release,
+    // then wait <gap> frames. Wall-time presses get dropped or auto-repeat
+    // when the game runs slowly (11 fps under load); this does not. Works
+    // while paused (it steps the frames it needs).
+    unsigned b = 0;
+    long long hold = 3, gap = 4;
+    if (std::sscanf(args, "%x %lld %lld", &b, &hold, &gap) < 1)
+      return Reply(s, false, "usage: tap <buttons hex> [hold frames] [gap frames]\n");
+    if (hold < 1) hold = 1;
+    if (gap < 0) gap = 0;
+    auto set = [b](bool down) {
+      std::lock_guard<std::mutex> l(g_pad_mu);
+      recomp::TestPadState p;
+      recomp::GetTestPad(&p);
+      if (down) p.buttons |= uint16_t(b); else p.buttons &= uint16_t(~b);
+      recomp::SetTestPad(p);
+    };
+    auto wait = [](long long n) {
+      if (n == 0) return true;
+      const uint64_t target = g_frames.load() + uint64_t(n);
+      if (g_paused.load()) g_step.fetch_add(n);
+      const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+      while (g_frames.load() < target && std::chrono::steady_clock::now() < end)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      return g_frames.load() >= target;
+    };
+    set(true);
+    const bool held = wait(hold);
+    set(false);
+    const bool ok = held && wait(gap);
+    return Reply(s, ok, ok ? "" : "game thread reached no frame in 60 s\n");
   }
   if (c == "key") {
     char name[64] = {};

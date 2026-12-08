@@ -120,6 +120,10 @@ bool PlayerXZ(float* x, float* z) {
 }  // namespace
 
 namespace recomp::ffxii {
+// Guest address of the player's x, y, z (floats), 0 until the first talk
+// search runs in the field. Read by the dev port's `pos`.
+uint64_t PlayerPosVa() { return g_player_pos.load(std::memory_order_relaxed); }
+
 // FFXII_SPEEDLOG=1: once per 60 ticks (1 s of game time), log the camera's
 // path length and the camera's summed turn over those ticks, with the frames
 // they took. At a correct speed both match between 60 and k*60 fps; only
