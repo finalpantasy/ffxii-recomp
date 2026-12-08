@@ -1,0 +1,12 @@
+[package]
+name = "lift-route-audit"
+version = "0.1.0"
+edition = "2021"
+description = "Cross-check Ghidra-known disassembly sites against emitted FFXII code"
+license = "MIT"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+debug = false

@@ -44,6 +44,33 @@ Patch `0053` now adds lazy native paths while retaining SoftFloat for exact MXCS
 - `HorizOp` has 186 raw emitted occurrences and `Round` three, but neither appears in the examined profiles. Real `Round` sites are `0x809D70`, `0x80A044`, and `0x80A0C3`.
 - `Cpuid` and `Xgetbv` intentionally implement guest semantics. Example sites are `0x179BA0`, `0x179BC6`, `0x179C57`, and `0x179C36`.
 
+## Per-site route auditor
+
+`tools/lift-route-audit` independently reads `tza.asm`, `functions.tsv`, and every generated `gen_*.cpp`. It merges Ghidra range bounds, finds instruction comments, and tracks `Unimplemented` provenance by the current generated function's entry. It returns 1 when missing or known-trapping sites remain. Its two parser/range tests pass.
+
+```bash
+R=A:/AI/ffxii-win/cargo-target-kimi/release/lift-route-audit.exe
+$R --functions analysis/maps/functions.tsv --asm path/to/tza.asm \
+  --generated generated/full --out lift-route-audit.txt
+```
+
+Full result:
+
+| Metric | Count |
+|---|---:|
+| Ghidra functions | 35,183 |
+| Multi-chunk functions | 280 |
+| Merged known ranges | 18,378 |
+| Generated files / lines | 360 / 18,464,432 |
+| Instruction addresses in known ranges | 1,879,714 |
+| Sites without an emitted comment | 110,388 |
+| Unimplemented in Ghidra-entry functions | **0** |
+| Distinct discovered-only Unimplemented addresses | 688 (691 calls) |
+
+The missing-address count is **not** 110,388 demonstrated instruction bugs. It includes 100,629 `int3` entries from padding/data and 9,759 other linear-disassembly sites, including unreachable bytes and apparent data. Multi-chunk bounds can include unrelated gaps. A clean emission proof needs exact Ghidra chunks plus control-flow reachability, not just the bounding ranges available here.
+
+This mechanically confirms the zero-known-trap classification and provides a concrete missing-site census, but does not replace the semantic oracles or close the full-proof gap.
+
 ## Proof boundary and remaining work
 
 The two form-oracle counts exclude control flow, system instructions, RSP/segment shapes, MMX, `LDMXCSR`, approximate reciprocals, and some x87 environment forms. Their coverage comes from dedicated x87/MMX fixtures, C2 control-flow tests, special `LDMXCSR` and RCP/RSQRT tests, and the zero-unimplemented emitted-path check. The oracle totals alone must not be described as including every form.
