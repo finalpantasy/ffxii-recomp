@@ -251,6 +251,30 @@ Found on the running recomp with write watches and the game's own menus;
   + 0x5A48 (9). 0x327850(index) sets it and runs the refresh 0x326500;
   0x3271D0 reads it. The field d-pad opens Select Leader. Mist bars:
   current count at record + 8 + 0x4E, charge level (max) at + 0x20.
+- Battle party (2026-12-08): the 9 slots at + 0x5A48 are 4 active (3
+  members and a guest, Larsa = 0xD here), then reserve, 0xFFFF empty. The
+  party routines 0x3286E0, 0x3287A0 and 0x3288F0 copy the slots to scratch
+  0x22C2580 (18 bytes), edit the copy and call 0x3261D0(0), which packs it
+  (active first, then reserve) and spawns or removes the actors; the HUD
+  follows at once. `ffxii-dev lineup 0,2,5` uses it.
+- Action executor (2026-12-08): 0x385F60(id, user record, target record,
+  ctx) computes an action into a zeroed 0x148-byte ctx; 0x3112F0(ctx, user,
+  target, id, 0) then applies it (0x307419 and the chain bonus at 0x31124D
+  call the pair). Party records are dev.rec(i) (0x21B2914 + i * 0x1C8),
+  foes are heap records with byte + 5 = 1. User 0 is allowed (the chain
+  bonus passes none). `ffxii-dev act <id> [user] [target]` runs any action
+  id this way with its ctx in the .data page padding at 0x2F97600 (the
+  section's VirtualSize ends at 0x2F97530, its page at 0x2F98000).
+- Action ids (word sub-table 0): 0xC0-0xCF Esper attacks, 0xD0-0xE1 the 18
+  Quickenings (3 each: Vaan D0-D2, Fran D3-D5, Balthier D6-D8, Basch
+  D9-DB, Ashe DC-DE, Penelo DF-E1), 0xE2-0xF1 Concurrences (Inferno,
+  Cataclysm, Torrent, Windburst, Luminescence E7, Ark Blast EA, Whiteout
+  ED, Black Hole F1; the rest NOT USED), 0xF2-0xF4 Mist Charge, 0xF5 Chain
+  Bonus, 0xF6-0x105 ammo and measure effects, 0x106-0x112 Espers,
+  0x113 Dismiss, 0x116-0x1F0 foe skills; 545 entries.
+- Battle menus remember each cursor (main menu, Mist submenu, Quickening
+  list) and the main menu wraps, so scripts cannot reset them by pressing
+  up; quick.sh reads the hand's row from a shot instead (tools/handrow).
 
 ## Tools
 

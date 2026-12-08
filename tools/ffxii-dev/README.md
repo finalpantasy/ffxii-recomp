@@ -131,6 +131,8 @@ ffxii-dev status 4 disease         # inflict Disease on Basch through the game (
 ffxii-dev status 4 4               # by bit: 4 is what Prince's Kiss cures, 5 what Nu Khai Sand cures
 ffxii-dev status 4 slow off        # cure it; "status" alone lists now/perm/immune masks; raw = plain write
 ffxii-dev lead 3                   # Balthier leads (his Mist menu summons Belias)
+ffxii-dev lineup 0,2,5              # Vaan, Fran, Penelo active (Vaan leads); the rest to reserve
+ffxii-dev act e3 0 foe                # Cataclysm (Concurrence) from Vaan on a live foe, no menus
 ffxii-dev give 1000-11A3 1       # a hex range: one of every weapon and armor
 ffxii-dev give 0002 99 set       # set the count instead of adding
 ffxii-dev names find Libra       # any word-table entry: sub/index name

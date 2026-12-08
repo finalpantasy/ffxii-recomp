@@ -120,6 +120,39 @@ function dev.lead(cpu, sel)
   local names = {[0] = "Vaan", "Ashe", "Fran", "Balthier", "Basch", "Penelo"}
   return "leader " .. i .. " " .. (names[i] or "guest")
 end
+-- Battle party (2026-12-08): 9 u16 character slots at [0x2EBF190]+0x5A48, the first 4 active
+-- (3 party + guest), then reserve, 0xFFFF empty. The game's party routines (0x3286E0,
+-- 0x3287A0, 0x3288F0) copy the slots to scratch 0x22C2580, edit the copy and call
+-- 0x3261D0(0), which packs it (active, then reserve) and spawns or removes the actors.
+-- dev.lineup(cpu, sel) puts the chosen party members (up to 3, in order) in front, keeps any
+-- guest active, sends the rest to reserve, commits through 0x3261D0 and makes the first
+-- chosen member leader (0x327850).
+dev.SETPARTY, dev.PARTYTMP = 0x3261D0, 0x22C2580
+function dev.lineup(cpu, sel)
+  local base = ffxii.read_u64(0x2EBF190) + 0x5A48
+  local names = {[0] = "Vaan", "Ashe", "Fran", "Balthier", "Basch", "Penelo"}
+  if sel then
+    local cur = {}
+    for k = 0, 8 do cur[k + 1] = ffxii.read_u16(base + 2 * k) end
+    local want = dev.pick(sel)
+    if #want == 0 or #want > 3 then error("lineup: pick 1-3 of slots 0-5") end
+    local new, used = {}, {}
+    for _, i in ipairs(want) do new[#new + 1] = i; used[i] = true end
+    for k = 1, 4 do local v = cur[k] if v ~= 0xFFFF and v > 5 then new[#new + 1] = v; used[v] = true end end
+    while #new < 4 do new[#new + 1] = 0xFFFF end
+    for _, v in ipairs(cur) do if v ~= 0xFFFF and not used[v] then new[#new + 1] = v; used[v] = true end end
+    while #new < 9 do new[#new + 1] = 0xFFFF end
+    for k = 1, 9 do ffxii.write_u16(dev.PARTYTMP + 2 * (k - 1), new[k]) end
+    ffxii.call(cpu, dev.SETPARTY, 0)
+    ffxii.call(cpu, dev.SETLEAD, want[1])
+  end
+  local o = {}
+  for k = 0, 8 do
+    local v = ffxii.read_u16(base + 2 * k)
+    if v ~= 0xFFFF then o[#o + 1] = (k == 4 and "| " or "") .. (names[v] or string.format("guest %X", v)) end
+  end
+  return "party " .. table.concat(o, " ")
+end
 function dev.gil(v)
   if v then ffxii.write_u32(dev.GIL, math.clamp(v, 0, 99999999)) end
   return "gil " .. ffxii.read_u32(dev.GIL)
@@ -504,10 +537,11 @@ end
 dev.ACTEXEC = 0x385F60
 function dev.actwatch()
   if ACT_HOOK then return "already watching" end
-  dev.acts, dev.foes = {}, {}
+  dev.acts, dev.foes, dev.actlast = {}, {}, {}
   ACT_HOOK = ffxii.hook(dev.ACTEXEC, function(cpu, original)
     local id = cpu.rcx % 65536
     dev.acts[id] = (dev.acts[id] or 0) + 1
+    dev.actlast[id] = {cpu.rdx, cpu.r8, cpu.r9}
     -- rdx = user record, r8 = target record; foe records have byte +5 = 1
     -- (same layout as party records: max HP +0x24, HP +0x48)
     for _, v in ipairs({cpu.rdx, cpu.r8}) do
@@ -536,6 +570,45 @@ function dev.pinfoes(hp)
     o[#o + 1] = string.format("foe %X hp %d/%d", v, ffxii.read_u32(v + 0x48), ffxii.read_u32(v + 0x24))
   end
   return (hp and ("pinning foes at " .. hp) or "foes unpinned") .. "\n" .. table.concat(o, "\n")
+end
+-- dev.act(cpu, id, user, target): run battle action id through the executor 0x385F60 as the
+-- game's own callers do (0x30EC23: user and target battle records, a zeroed 0x148-byte context).
+-- then 0x3112F0(ctx, user, target, id, 0) applies the result, as 0x307419 and the chain bonus
+-- (0x31124D) do; raw skips that step.
+-- The context lives in the .data page padding at 0x2F97600 (VirtualSize ends 0x2F97530, the
+-- page at 0x2F98000), which no game code addresses. user/target: slot 0-5 (party record
+-- dev.rec), "foe" (a live foe the executor has seen, dev.foes), "none" (0, as the chain bonus
+-- passes for its user) or a hex record address. Defaults: the leader on a live foe.
+dev.SCRATCH = 0x2F97600
+function dev.who(s, role)
+  if s == nil or s == "" then
+    if role == "user" then return dev.rec(ffxii.read_u8(ffxii.read_u64(0x2EBF190) + 0x5AA4)) end
+    s = "foe"
+  end
+  s = tostring(s)
+  if s == "none" then return 0 end
+  if s == "foe" then
+    for v in pairs(dev.foes or {}) do
+      if ffxii.read_u32(v + 0x48) > 0 then return v end
+    end
+    error("act: no live foe seen yet (attack one first; dev.actwatch records them)")
+  end
+  local n = tonumber(s)
+  if n and n >= 0 and n <= 5 then return dev.rec(n) end
+  local a = tonumber(s, 16) or tonumber(s)
+  if a and a > 0x10000 then return a end
+  error("act: " .. s .. " is not a slot 0-5, foe, none or a record address")
+end
+dev.ACTAPPLY = 0x3112F0
+function dev.act(cpu, id, user, target, raw)
+  dev.actwatch()
+  local u, t = dev.who(user, "user"), dev.who(target, "target")
+  for a = 0, 0x148 - 4, 4 do ffxii.write_u32(dev.SCRATCH + a, 0) end
+  local before = dev.acts[id] or 0
+  ffxii.call(cpu, dev.ACTEXEC, id, u, t, dev.SCRATCH)
+  if not raw then ffxii.call(cpu, dev.ACTAPPLY, dev.SCRATCH, u, t, id, 0) end
+  local hp = t ~= 0 and string.format(" target hp %d/%d", ffxii.read_u32(t + 0x48), ffxii.read_u32(t + 0x24)) or ""
+  return string.format("act %X %s user %X target %X ran %d%s", id, dev.word(0, id) or "?", u, t, (dev.acts[id] or 0) - before, hp)
 end
 function dev.actcounts()
   local ids = {}
