@@ -35,7 +35,9 @@ Dev powers (slot: 0-5 Vaan Ashe Fran Balthier Basch Penelo, a list 0,3, or all):
   gambit list [filter]         gambit conditions (index, name)
   gambit <slot> <pos> <condition> then <action>   set slot pos (0-11) and
                                turn it on (or a quoted '->'); names as in names 6 (conditions) and
-                               names 0 (actions: magicks, items, technicks)
+                               names 0 (actions: magicks, items, technicks);
+                               the game's gambit check (0x327A10) refuses pairs the
+                               menu would (wrong target, unavailable); end with force to skip it
   gambit <slot> <pos> on|off   toggle one slot; gambit <slot> clear
 ";
 
@@ -177,8 +179,9 @@ pub fn run(c: &mut Client, cmd: &str, args: &[String]) -> Option<Result<String, 
                     match rest.as_str() {
                         "on" | "off" => job(c, &format!("dev.gambit(cpu, {}, {pos}, {})", q(s), q(&rest))),
                         _ => {
+                            let (rest, force) = match rest.strip_suffix(" force") { Some(r) => (r, true), None => (rest.as_str(), false) };
                             let (cond, act) = rest.split_once("->").or_else(|| rest.split_once(" then ")).ok_or("gambit: <slot> <pos> <condition> then <action>, on, off or clear")?;
-                            job(c, &format!("dev.gambit(cpu, {}, {pos}, \"set\", {}, {})", q(s), q(cond.trim()), q(act.trim())))
+                            job(c, &format!("dev.gambit(cpu, {}, {pos}, \"set\", {}, {}, {force})", q(s), q(cond.trim()), q(act.trim())))
                         }
                     }
                 }

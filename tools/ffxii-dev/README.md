@@ -121,6 +121,10 @@ ffxii-dev gambit 4                # Basch's active gambit set by name
 ffxii-dev gambit list visible     # gambit conditions: 01 Foe: nearest visible, ...
 ffxii-dev gambit 4 0 foe: nearest visible then flare   # slot 0 on; battle AI casts it
 ffxii-dev gambit 4 0 off          # or on; gambit 4 clear empties the set
+ffxii-dev gambit 4 1 ally: any then steal   # refused: the game's own check (0x327A10) says Steal
+                                  # cannot target an ally; such pairs crash retail too. "force" skips it
+ffxii-dev lua "return dev.actwatch()"   # count battle actions by id (hook on 0x385F60);
+ffxii-dev lua "return dev.actcounts()"  # then list them
 ffxii-dev give 1000-11A3 1       # a hex range: one of every weapon and armor
 ffxii-dev give 0002 99 set       # set the count instead of adding
 ffxii-dev names find Libra       # any word-table entry: sub/index name

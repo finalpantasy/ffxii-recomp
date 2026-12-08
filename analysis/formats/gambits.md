@@ -49,6 +49,25 @@ action word is an index into word sub-table 0 (0x00 Cure, 0x12 Fire, 0x21
 Flare, 0x55 Ether, 0x96 Attack, 0xA9 Steal, 0xB1 Libra). In memory the
 section 7 header's entry field (+0xC) is a pointer, fixed up at load.
 
+Validity check (retail disassembly, 2026-12-08): 0x327A10(action u16,
+condition u16 = 0x6000 + index, flag) returns 0 when the pair is allowed. It
+returns 0 at once if either is 0xFFFF; 0x1C (0x20 with flag set) when
+0x322C50(0x14, action) or 0x322C50(0x0B, condition) says unavailable; and
+otherwise compares the gambit's case target type (record + 0x10: 1 foe, 2
+ally, 4 self) with the ability record's target byte (battle_pack section 14,
+0x3C-byte records indexed by action id, table pointer `[0x2EBF138]`, byte
++0xC): foe needs bit 0x8 (else 0x1D/0x21), ally needs 0x4 (0x1E/0x22), self
+needs 0x1 or 0x4 (0x1F/0x23). Examples of +0xC: Cure 0x4C, Fire 0x8C, Ether
+0x4C, First Aid 0x24, Charge and Libra 0x41, Steal 0x88.
+
+Writing a pair this check refuses crashes retail code, so the menu's check is
+load-bearing: "Ally: any -> Steal" ran Steal's effect handler 0x390390 (index
+0xC3 in the handler table at 0x1EFA5C0) on Balthier; it reads the target's
+steal list through `[battle actor + 0xE60]`, which is null for a party member,
+and faults reading guest 0x32 (c27). The retail x64 code has the same null
+read; the recomp matched it. `ffxii-dev gambit` now calls 0x327A10 first and
+refuses what the menu would (`force` skips the check).
+
 ## Evaluator (found 2026-11-25, static reading)
 
 Battle code never reads the slots or section 7 per tick. 0x327DE0 expands a

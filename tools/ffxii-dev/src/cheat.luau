@@ -315,6 +315,13 @@ end
 -- +0x30, unlocked slot count at +0x32. Conditions are named in word sub-table 6,
 -- actions in sub-table 0 (magicks, items, then commands and technicks).
 dev.GAMBITS, dev.GREBUILD, dev.GTABLE = 0x2EBF190, 0x327DE0, 0x2EBF0D8
+dev.GCHECK = 0x327A10
+dev.GCHECKWHY = {
+  [0x1C] = "gambit or action unavailable (game check 0x322C50)", [0x20] = "gambit or action unavailable (game check 0x322C50)",
+  [0x1D] = "action cannot target a foe", [0x21] = "action cannot target a foe",
+  [0x1E] = "action cannot target an ally", [0x22] = "action cannot target an ally",
+  [0x1F] = "action cannot target self", [0x23] = "action cannot target self",
+}
 
 -- Gambit records (battle_pack section 7; header pointer at 0x2EBF0D8): u32
 -- count at +4, u16 size at +8, entries at +0xC (an offset in the file, a pointer once loaded); a record's name id
@@ -407,9 +414,17 @@ function dev.gambits(sel)
 end
 
 -- what: "on", "off", "clear", or {cond, act} names. Rebuilds the battle list.
-function dev.gambit(cpu, sel, pos, what, cond, act)
+function dev.gambit(cpu, sel, pos, what, cond, act, force)
   local ci = cond and dev.glookup(cond)
   local ai = act and dev.lookup(0, act)
+  if what == "set" and not force then
+    -- the game's own gambit check (0x327A10): 0 = valid; the menu refuses the rest
+    local err = bit32.band(ffxii.call(cpu, dev.GCHECK, ai, 0x6000 + ci, 0), 0xFF)
+    local why = dev.GCHECKWHY[err] or (err ~= 0 and string.format("error 0x%X", err))
+    if why then
+      return string.format("refused by the game's gambit check: %s (add force to set it anyway)", why)
+    end
+  end
   for _, i in ipairs(dev.pick(sel)) do
     local b = gset(i)
     local mask = ffxii.read_u16(b + 0x30)
@@ -429,6 +444,29 @@ function dev.gambit(cpu, sel, pos, what, cond, act)
     ffxii.call(cpu, dev.GREBUILD, dev.rec(i))
   end
   return dev.gambits(sel)
+end
+
+
+-- Counts battle actions as they execute: 0x385F60(action id in cx, user, target, ctx)
+-- is the action executor (it stores the id at 0x2AEDFD4). dev.acts[id] = times run.
+dev.ACTEXEC = 0x385F60
+function dev.actwatch()
+  if ACT_HOOK then return "already watching" end
+  dev.acts = {}
+  ACT_HOOK = ffxii.hook(dev.ACTEXEC, function(cpu, original)
+    local id = cpu.rcx % 65536
+    dev.acts[id] = (dev.acts[id] or 0) + 1
+    return original(cpu)
+  end)
+  return ACT_HOOK and "watching actions" or "could not hook 0x385F60"
+end
+function dev.actcounts()
+  local ids = {}
+  for id in pairs(dev.acts or {}) do ids[#ids + 1] = id end
+  table.sort(ids)
+  local out = {}
+  for _, id in ipairs(ids) do out[#out + 1] = string.format("%02X %-16s %d", id, dev.word(0, id) or "?", dev.acts[id]) end
+  return table.concat(out, "\n")
 end
 
 return "cheat ok"
