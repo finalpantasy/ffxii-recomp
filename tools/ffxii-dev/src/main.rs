@@ -270,7 +270,7 @@ fn env_or(key: &str, given: &Option<String>) -> Option<String> {
 
 /// Starts the recomp hidden (ghost_launch), returns its PID once the dev port answers.
 pub fn launch(port: u16, o: &LaunchOpts) -> Result<String, String> {
-    if Client::connect(port).is_ok() {
+    if !port_free(port, 10) {
         return Err(format!("something already answers on port {port}; stop it first"));
     }
     let exe = env_or("FFXII_DEV_EXE", &o.exe).ok_or("no exe: --exe or FFXII_DEV_EXE")?;
@@ -406,7 +406,25 @@ pub fn stop(port: u16) -> Result<String, String> {
         kill_pid(wd);
     }
     std::fs::remove_file(state_file(port)).ok();
+    // The dying process can hold the port for a few seconds; wait, so a
+    // launch right after stop finds it free.
+    port_free(port, 15);
     Ok(if ok { format!("killed pid {pid}") } else { format!("pid {pid} already gone") })
+}
+
+/// True once nothing answers on the port, polling for up to `secs`.
+fn port_free(port: u16, secs: u64) -> bool {
+    let t = Instant::now();
+    loop {
+        let s = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        if TcpStream::connect_timeout(&s, Duration::from_millis(300)).is_err() {
+            return true;
+        }
+        if t.elapsed().as_secs() >= secs {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
 }
 
 fn watchdog(pid: u32, secs: u64, port: u16) {

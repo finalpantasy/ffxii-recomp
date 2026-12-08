@@ -106,11 +106,11 @@ pub fn walkto(c: &mut Client, tx: f64, tz: f64, tol: f64, max_secs: f64) -> Resu
     }
 }
 
-/// The 2E0FA0 flags word from `state` (title 339F43, loading 139B43).
+/// The OR of the words the talk/menu flag function 0x2E0FA0 combines
+/// (0x215F1C0..0x215F200), as hex: title 339F43, loading 139B43.
 fn flags(c: &mut Client) -> Result<String, String> {
-    let r = c.req("state", None)?;
-    let f = r.split_whitespace().skip_while(|t| *t != "flags").nth(1).unwrap_or("").to_uppercase();
-    Ok(f.trim_start_matches("0X").to_string())
+    let r = c.lua("local f = 0 for a = 0x215F1C0, 0x215F200, 4 do f = bit32.bor(f, ffxii.read_u32(a)) end return string.format('%X', f)")?;
+    Ok(r.trim().to_string())
 }
 
 fn wait_flags(c: &mut Client, want: impl Fn(&str) -> bool, secs: u64) -> Result<String, String> {
@@ -162,10 +162,11 @@ pub fn warp(c: &mut Client, map: u32, ent: u32, reload: bool) -> Result<String, 
     if !reload {
         return Ok(format!("warp to map 0x{map:X} entrance {ent} armed for the next map load\n"));
     }
-    c.req("key Escape 0.3", None)?;
-    std::thread::sleep(std::time::Duration::from_secs(3));
-    c.req("key F 0.3", None)?;
-    std::thread::sleep(std::time::Duration::from_secs(3));
+    // Pad Start opens the pause menu; a wall-time Escape press can be dropped.
+    tap(c, 0x10)?;
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    tap(c, 0x4000)?; // X: Exit to Title Menu (the pause menu takes no key for it)
+    std::thread::sleep(std::time::Duration::from_secs(2));
     tap(c, 0x1)?; // dpup: Yes
     tap(c, 0x2000)?; // B: confirm
     wait_flags(c, |f| f == "339F43", 120)?;

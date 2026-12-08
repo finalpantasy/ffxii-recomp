@@ -172,7 +172,7 @@ screens; give them 0.5 s or more under load.
 
 ## Getting around
 
-- `ffxii-dev warp 122 [ent]` loads a map by id (`lanes/coverage-run/maps.tsv`; 122 is Rabanastre / Muthru Bazaar) through Exit to Title and the newest save. `warp 122 0 armed` only arms it, so the next map load (for example the first load from the title screen) lands there. The hook rewrites the save block's map id (+0x1244) and entrance (+0x1240) as 0x233C10 runs, once.
+- `ffxii-dev warp 122 [ent]` loads a map by id (`lanes/coverage-run/maps.tsv`; 122 is Rabanastre / Muthru Bazaar, 314 the Rabanastre Aerodrome) through Exit to Title (pad Start, X, Yes) and the newest save, about 25 s; it needs the field (the pause menu must open). `warp 122 0 armed` only arms it, so the next map load (for example the first load from the title screen) lands there. The hook rewrites the save block's map id (+0x1244) and entrance (+0x1240) as 0x233C10 runs, once.
 - `ffxii-dev walkto <x> <z>` and `walk <dx> <dz>` walk with `pos` feedback. The stick is camera-relative, so the tool measures the stick-to-ground map with two short pushes and corrects it every step; when blocked it sidesteps.
 - `ffxii-dev npcs` lists who is near; the talk target is non-zero when B would talk to someone.
 - The position `pos` reports is a per-frame copy (a second copy sits at +0x10): writing it does not move the player.
