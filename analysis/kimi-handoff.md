@@ -15,6 +15,7 @@ All work below is committed. The lane was not pushed or merged. No retail proces
 | `c4e5095` | `analysis/kimi-instruction-coverage.md`: unimplemented census, generic slow paths, exact call sites, proof boundary | Current generated tree/classification has 691 discovered-only Unimplemented sites and zero in Ghidra-known functions. Existing integer/SSE oracle evidence is retained with exclusions stated. Identifies conversion-helper costs and exact hot sites. |
 | `a632b54` | SwARc patch `0053`, lazy native scalar/packed float-to-integer conversions; `analysis/kimi-conversion-fast-path.md` | Integer plus plain/soft/lazy SSE oracles all pass with zero failed forms. Full lazy oracle 115.995→112.848 s (2.71% faster). C2 has zero mismatches but mixed timings; two game launches failed before initialization, so no FPS claim. |
 | `7bd3075` | Opt-in all-entry runtime tracer plus Rust `coverage-map` merger; expanded `analysis/kimi-never-executed.md` | Tracer covers all 43,312 entries without the 1,024-hook pool. Merger test passes and agrees with runtime counts. Final title/loading run: 1,308 known functions reached, 33,875 zero, 11 discovered-only rows; all 13 prior candidates remain zero. No FATAL/Unimplemented. No field claim. |
+| `6a9625a` | `ffxii-dev trace PATH` on-demand activation and a verified field trace | Field position `(421.65,0,157.18)` confirmed before activation. 3,371 known + 32 discovered-only entries, matching the runtime's 3,403. Duplicate start is rejected. Title+field union: 3,527 reached, 31,656 zero. All 13 prior candidates remain zero. No FATAL/Unimplemented. |
 
 No generated code, saves, game assets, executables, or run artifacts are tracked. Final source changes are new Rust tools, opt-in entry tracing, one isolated SwARc patch, and `analysis/kimi-*.md`; the rejected override and temporary C2 changes are absent.
 
@@ -31,13 +32,14 @@ If cherry-picking instead, use ancestry order:
 5. `247d75d` — profiling report, docs only; contains no enabled override.
 6. `a632b54` — lazy conversion patch and measured report; no generated-code dependency.
 7. `7bd3075` — opt-in all-entry tracer, Rust merger, and scoped title/loading map.
-8. Final `kimi-lane` HEAD — this handoff, docs only.
+8. `6a9625a` — on-demand dev activation and verified title+field map.
+9. Final `kimi-lane` HEAD — this handoff, docs only.
 
 There are no source-level dependencies among the tool commits. The order above preserves ancestry and keeps all analysis with its corresponding implementation.
 
 ## Open work and limitations
 
-1. **Coverage beyond title/loading:** the all-entry tracer now exists and the merger ranks zero functions by chunk-aware span, but the only completed full-table run reached title/loading, not the field. Run delayed traces for field, battle, menus, Trial Mode, and the newly reachable story states before claiming a cross-scenario never-executed set. Immediate tracing stalled; use `FFXII_ENTRY_TRACE_DELAY`. The 13 original candidates are zero in both instrumented observations, not globally unreachable.
+1. **Coverage beyond title/loading and field:** on-demand tracing now has a verified field map, and the title+field union has 3,527 known functions reached with 31,656 zero in both. Add battle, menu, Trial Mode, and later-story traces before claiming a broader never-executed set. Prefer `ffxii-dev trace PATH` after reaching the scenario; immediate tracing stalled. The 13 original candidates are zero in all three instrumented observations, not globally unreachable.
 2. **Instruction proof:** add a lifter-emitted per-site route TSV tied to exact Ghidra chunks and hashes. Existing form oracles exclude control flow, system instructions, some RSP/segment shapes, MMX, LDMXCSR, approximate reciprocals, and some x87 environment forms; dedicated tests plus zero-Unimplemented evidence cover these only as documented, not as one unified mechanical proof.
 3. **Conversion follow-up:** patch `0053` passes every oracle mode and improves the full lazy oracle by 2.71%, but one comparable C2 owner regresses and the live launch harness failed before initialization. Repeat the timing and profile real field/battle conversions before considering an inline variant that rebuilds generated objects.
 4. **Profiling quality:** the established battle ranking was captured at 100% machine load, and the fresh menu tail has only 206 busy game-thread samples. Repeat on a quiet machine before using small share differences for optimization. Rejected fresh battle attempts are not evidence.
