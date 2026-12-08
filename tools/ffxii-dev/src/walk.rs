@@ -107,7 +107,7 @@ pub fn walkto(c: &mut Client, tx: f64, tz: f64, tol: f64, max_secs: f64) -> Resu
 }
 
 /// The OR of the words the talk/menu flag function 0x2E0FA0 combines
-/// (0x215F1C0..0x215F200), as hex: title 339F43, loading 139B43.
+/// (0x215F1C0..0x215F200), as hex: title 339F43 or 339F03 (c88), loading 139B43.
 fn flags(c: &mut Client) -> Result<String, String> {
     let r = c.lua("local f = 0 for a = 0x215F1C0, 0x215F200, 4 do f = bit32.bor(f, ffxii.read_u32(a)) end return string.format('%X', f)")?;
     Ok(r.trim().to_string())
@@ -177,20 +177,20 @@ pub fn warp(c: &mut Client, map: u32, ent: u32, reload: bool) -> Result<String, 
     std::thread::sleep(std::time::Duration::from_secs(2));
     tap(c, 0x1)?; // dpup: Yes
     tap(c, 0x2000)?; // B: confirm
-    wait_flags(c, |f| f == "339F43", 120)?;
+    wait_flags(c, is_title, 120)?;
     std::thread::sleep(std::time::Duration::from_secs(3));
     // B for Continue, newest slot and Yes, then again for any "Load
     // complete." box: keep tapping while the flags still read title. The
     // flags stay 339F43 until that box is closed (c84 stalled there).
     let t = Instant::now();
-    while flags(c)? == "339F43" {
+    while is_title(&flags(c)?) {
         if t.elapsed().as_secs() > 120 {
             return Err("warp: still on the title or load screen after 120 s".into());
         }
         tap(c, 0x2000)?;
         std::thread::sleep(std::time::Duration::from_secs(3));
     }
-    wait_flags(c, |f| f != "339F43" && f != "139B43", 180)?;
+    wait_flags(c, |f| !is_title(f) && f != "139B43", 180)?;
     std::thread::sleep(std::time::Duration::from_secs(8));
     // The field is up once the talk search reports a position (it reads
     // 0 0 0 for a moment while the player is placed).
@@ -256,4 +256,10 @@ pub fn tp(c: &mut Client, x: f64, z: f64, y: Option<f64>) -> Result<String, Stri
     let p = pos(c)?;
     let off = ((p[0] - x).powi(2) + (p[2] - z).powi(2)).sqrt();
     Ok(format!("{} {:.2} {:.2} {:.2} in {n} hops ({recs} records)\n", if off < 0.5 { "at" } else { "stopped short; now" }, p[0], p[1], p[2]))
+}
+
+/// The title screen's flag word: 339F43, or 339F03 (seen in c88, cause
+/// not known).
+fn is_title(f: &str) -> bool {
+    f == "339F43" || f == "339F03"
 }
