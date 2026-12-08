@@ -610,6 +610,54 @@ function dev.act(cpu, id, user, target, raw)
   local hp = t ~= 0 and string.format(" target hp %d/%d", ffxii.read_u32(t + 0x48), ffxii.read_u32(t + 0x24)) or ""
   return string.format("act %X %s user %X target %X ran %d%s", id, dev.word(0, id) or "?", u, t, (dev.acts[id] or 0) - before, hp)
 end
+-- Talk objects ------------------------------------------------------------------
+-- The talk search (0x25BAD0) walks object groups at 0x2098E10 + g * 0x288; a
+-- group's +0x8 points to {u32 count, then object pointers at +8}. An object's
+-- position is at [obj + 0xB8] (x y z floats), its flags at +0x1C (the search
+-- needs bit 0x4 or 0x400 there), and its talk id (what `npcs` shows as
+-- talk-target, built by 0x3589B0) is word +0 | ((word +0x16 & 0x7FF) << 4 |
+-- byte +0x15 & 0xF) << 16. Lists crystals, clerks and other static targets
+-- that the actor list misses, nearest to (px, pz) first.
+dev.TALKGROUPS = 0x2098E10
+function dev.talkables(px, pz, maxd)
+  local rows = {}
+  for g = 0, 3 do
+    local p = ffxii.read_u64(dev.TALKGROUPS + g * 0x288 + 8)
+    if p ~= 0 then
+      local n = ffxii.read_u32(p)
+      for i = 0, math.min(n, 512) - 1 do
+        local o = ffxii.read_u64(p + 8 + 8 * i)
+        if o ~= 0 then
+          local id = bit32.bor(ffxii.read_u16(o), bit32.lshift(bit32.bor(bit32.lshift(bit32.band(ffxii.read_u16(o + 0x16), 0x7FF), 4), bit32.band(ffxii.read_u8(o + 0x15), 0xF)), 16))
+          -- The talk search (0x25BAD0) takes the point at [o+0xB8] and, when bit 0 of
+          -- byte +0x107 is set, adds the offset at +0x40/+0x44/+0x48. Counter clerks
+          -- carry a 1.4 offset toward the customer side; the distance below is to that
+          -- talk point. A transform at exactly 0,0,0 is an object the map has not placed.
+          local q = ffxii.read_u64(o + 0xB8)
+          local x, y, z, ox, oz = 0, 0, 0, 0, 0
+          if q ~= 0 then
+            x, y, z = ffxii.read_f32(q), ffxii.read_f32(q + 4), ffxii.read_f32(q + 8)
+            if bit32.band(ffxii.read_u8(q + 0x107), 1) ~= 0 then ox, oz = ffxii.read_f32(q + 0x40), ffxii.read_f32(q + 0x48) end
+          end
+          local tx, tz = x + ox, z + oz
+          local d = math.sqrt((tx - px) ^ 2 + (tz - pz) ^ 2)
+          if not maxd or d <= maxd then
+            local note = ""
+            if x == 0 and y == 0 and z == 0 then note = "  unplaced"
+            elseif ox ~= 0 or oz ~= 0 then note = string.format("  talk at %.2f %.2f (offset %.2f %.2f)", tx, tz, ox, oz) end
+            rows[#rows + 1] = {d = d, s = string.format("%06X g%d #%d @%X  %.2f %.2f %.2f  d=%.1f flags %08X%s", id, g, i, o, x, y, z, d, ffxii.read_u32(o + 0x1C), note)}
+          end
+        end
+      end
+    end
+  end
+  table.sort(rows, function(a, b) return a.d < b.d end)
+  local out = {}
+  for _, r in ipairs(rows) do out[#out + 1] = r.s end
+  if #out == 0 then return "no talk objects" end
+  return table.concat(out, "\n")
+end
+
 function dev.actcounts()
   local ids = {}
   for id in pairs(dev.acts or {}) do ids[#ids + 1] = id end

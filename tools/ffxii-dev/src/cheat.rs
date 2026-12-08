@@ -17,6 +17,10 @@ Dev powers (slot: 0-5 Vaan Ashe Fran Balthier Basch Penelo, a list 0,3, or all):
                                (default: the leader on a live foe the executor has seen)
   lineup [slots]               show or set the battle party: up to 3 slots in order (0,2,5); the
                                rest go to reserve, the first leads (game routine 0x3261D0)
+  talkables [maxdist]          every object the talk search walks (crystals, clerks, NPCs):
+                               talk id as `npcs` shows it, position, distance, flags;
+                               counters also print their talk point (customer side),
+                               objects the map has not placed say `unplaced`
   status [slot] [name|bit] [off] [raw]  show the status masks, or inflict (off: cure) one
                                through the game (0x30E360); raw writes rec8 +0x64 directly
                                (ko petrify stone stop blind poison silence oil slow disease
@@ -126,7 +130,7 @@ fn item_id(c: &mut Client, name: &str) -> Result<u32, String> {
 pub fn run(c: &mut Client, cmd: &str, args: &[String]) -> Option<Result<String, String>> {
     let a = |i: usize| args.get(i).map(String::as_str);
     let need = |i: usize, what: &str| a(i).ok_or_else(|| format!("{cmd}: missing {what}"));
-    let known = ["chars", "heal", "gil", "lp", "level", "exp", "licenses", "maxout", "give", "items", "gear", "names", "gambit", "status", "lead", "lineup", "act"];
+    let known = ["chars", "heal", "gil", "lp", "level", "exp", "licenses", "maxout", "give", "items", "gear", "names", "gambit", "status", "lead", "lineup", "act", "talkables"];
     if !known.contains(&cmd) {
         return None;
     }
@@ -143,6 +147,14 @@ pub fn run(c: &mut Client, cmd: &str, args: &[String]) -> Option<Result<String, 
                 let id = need(0, "action id (hex)")?;
                 let id = u32::from_str_radix(id.trim_start_matches("0x"), 16).map_err(|e| format!("act: {id}: {e}"))?;
                 job(c, &format!("dev.act(cpu, {id}, {}, {})", q(a(1).unwrap_or("")), q(a(2).unwrap_or(""))))
+            }
+            "talkables" => {
+                // Player x z from `pos` ("x y z @addr"); 0 0 outside the field.
+                let p = c.req("pos", None).unwrap_or_default();
+                let v: Vec<f64> = p.split_whitespace().take(3).filter_map(|s| s.parse().ok()).collect();
+                let (x, z) = if v.len() == 3 { (v[0], v[2]) } else { (0.0, 0.0) };
+                let maxd = a(0).and_then(|s| s.parse::<f64>().ok()).map_or("nil".to_string(), |d| d.to_string());
+                c.lua(&format!("return dev.talkables({x}, {z}, {maxd})"))
             }
             "lineup" => match a(0) {
                 None => c.lua("return dev.lineup(nil)"),
