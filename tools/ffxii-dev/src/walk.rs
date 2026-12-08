@@ -263,3 +263,107 @@ pub fn tp(c: &mut Client, x: f64, z: f64, y: Option<f64>) -> Result<String, Stri
 fn is_title(f: &str) -> bool {
     f == "339F43" || f == "339F03"
 }
+
+/// Talk id the game would answer B with right now (`npcs` first line, last field).
+fn talk_target(c: &mut Client) -> Result<u32, String> {
+    let r = c.req("npcs", None)?;
+    let t = r.lines().next().and_then(|l| l.split_whitespace().last()).unwrap_or("0");
+    u32::from_str_radix(t, 16).map_err(|e| format!("npcs: {e}: {}", r.trim()))
+}
+
+/// Talk point of object `id` from the talk-search groups: [x, z, offset x, offset z].
+/// Same walk as `dev.talkables`; the offset (+0x40/+0x48 of the transform when its
+/// byte +0x107 bit 0 is set) points to the customer side of a counter.
+fn talk_point(c: &mut Client, id: u32) -> Result<[f64; 4], String> {
+    let r = c.lua(&format!(r#"
+for g = 0, 3 do
+  local p = ffxii.read_u64(0x2098E10 + g * 0x288 + 8)
+  if p ~= 0 then
+    for i = 0, math.min(ffxii.read_u32(p), 512) - 1 do
+      local o = ffxii.read_u64(p + 8 + 8 * i)
+      if o ~= 0 and bit32.bor(ffxii.read_u16(o), bit32.lshift(bit32.bor(bit32.lshift(bit32.band(ffxii.read_u16(o + 0x16), 0x7FF), 4), bit32.band(ffxii.read_u8(o + 0x15), 0xF)), 16)) == {id} then
+        local q = ffxii.read_u64(o + 0xB8)
+        if q == 0 then return "unplaced" end
+        local ox, oz = 0, 0
+        if bit32.band(ffxii.read_u8(q + 0x107), 1) ~= 0 then ox, oz = ffxii.read_f32(q + 0x40), ffxii.read_f32(q + 0x48) end
+        return string.format("%f %f %f %f", ffxii.read_f32(q), ffxii.read_f32(q + 8), ox, oz)
+      end
+    end
+  end
+end
+return "none""#))?;
+    let v: Vec<f64> = r.split_whitespace().filter_map(|t| t.parse().ok()).collect();
+    if v.len() != 4 {
+        return Err(format!("talk {id:X}: {}", if r.trim() == "none" { "no such talk object on this map" } else { r.trim() }));
+    }
+    if v[0] == 0.0 && v[1] == 0.0 {
+        return Err(format!("talk {id:X}: unplaced (transform at 0,0,0)"));
+    }
+    Ok([v[0] + v[2], v[1] + v[3], v[2], v[3]])
+}
+
+/// Stands beside talk object `id` and turns until it is the talk target.
+/// Counters (non-zero talk offset) are approached from the offset side, the
+/// customer side; other objects from the player's side, then +x, -x, +z, -z.
+/// With `open`, presses B, saves `shot` if given, then closes the dialog: A
+/// (cancel) first, B only when A changed nothing, until the flag word is back to
+/// its value before the talk. A blind B would accept a fare or a shop quantity.
+pub fn talk(c: &mut Client, id: u32, open: bool, shot: Option<&std::path::Path>) -> Result<String, String> {
+    let [tx, tz, ox, oz] = talk_point(c, id)?;
+    let p = pos(c)?;
+    let sides: Vec<[f64; 2]> = if ox != 0.0 || oz != 0.0 {
+        vec![[ox, oz]]
+    } else {
+        vec![[p[0] - tx, p[2] - tz], [1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]]
+    };
+    const FACE: [[f64; 2]; 9] = [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [-1.0, 1.0], [-1.0, 0.0], [-1.0, -1.0], [0.0, -1.0], [1.0, -1.0], [1.0, 0.0]];
+    let mut from = None;
+    'outer: for s in sides {
+        let l = len(s);
+        let (dx, dz) = if l < 0.01 { (1.0, 0.0) } else { (s[0] / l, s[1] / l) };
+        let (sx, sz) = (tx + dx, tz + dz);
+        tp(c, sx, sz, None)?;
+        for f in FACE {
+            if talk_target(c)? == id {
+                from = Some((sx, sz));
+                break 'outer;
+            }
+            stick(c, f[0], f[1], 0.08)?;
+            std::thread::sleep(std::time::Duration::from_millis(350));
+        }
+    }
+    let Some((sx, sz)) = from else {
+        return Err(format!("talk {id:X}: talk point {tx:.2} {tz:.2}, not the talk target from any side"));
+    };
+    let mut out = format!("{id:X} talk point {tx:.2} {tz:.2}, target from {sx:.2} {sz:.2}");
+    if !open {
+        return Ok(out + "\n");
+    }
+    let f0 = flags(c)?;
+    tap(c, 0x2000)?;
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    // A failed shot still closes the dialog: an open one blocks the next tp.
+    let mut shot_err = None;
+    if let Some(p) = shot {
+        match crate::shot(c, p, 2) {
+            Ok(_) => out += &format!(", shot {}", p.display()),
+            Err(e) => shot_err = Some(e),
+        }
+    }
+    for _ in 0..30 {
+        let f = flags(c)?;
+        if f == f0 {
+            return match shot_err {
+                Some(e) => Err(format!("{out}, closed; shot failed: {e}")),
+                None => Ok(out + ", closed\n"),
+            };
+        }
+        tap(c, 0x1000)?;
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+        if flags(c)? == f {
+            tap(c, 0x2000)?;
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+        }
+    }
+    Err(format!("{out}, still open (flags {}){}", flags(c)?, shot_err.map(|e| format!("; shot failed: {e}")).unwrap_or_default()))
+}

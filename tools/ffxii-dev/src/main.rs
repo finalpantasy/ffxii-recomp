@@ -37,6 +37,10 @@ Live game (needs a recomp started with FFXII_DEVPORT):
   walkto <x> <z> [tol] [secs]  walk to a ground point with pos feedback (tol 1.0,
                                secs 60); the stick map is measured, not assumed
   walk <dx> <dz> [tol] [secs]  same, relative to the current position
+  talk <id> [open [shot.png]]  stand at talk object id (hex, as `talkables` prints it) and
+                               turn until it is the talk target; counters from the customer
+                               side. open: press B, save the shot, close with A (then B for
+                               plain text) so no fare or shop default is accepted
   warp <map hex> [ent] [armed] load map (ids: analysis maps.tsv) at entrance ent by
                                exiting to title and reloading the newest save;
                                armed: only arm it for the next map load
@@ -560,6 +564,10 @@ fn main() {
                     walk::walkto(&mut c, x, z, f(2, 1.0), f(3, 60.0)).map(|s| s + "
 ")
                 })(),
+                "talk" => match u32::from_str_radix(need(0, "talk id hex").trim_start_matches("0x"), 16) {
+                    Ok(id) => walk::talk(&mut c, id, a(1) == Some("open"), a(2).map(std::path::Path::new)),
+                    Err(e) => Err(e.to_string()),
+                },
                 "key" => c.req(&format!("key {} {}", need(0, "name"), a(1).unwrap_or("0.15")), None),
                 "pad" => c.req(&format!("pad {}", args.join(" ")), None),
                 "shot" => {
