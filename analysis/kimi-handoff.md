@@ -13,8 +13,9 @@ All work below is committed. The lane was not pushed or merged. No retail proces
 | `247d75d` | `analysis/kimi-profiling.md`: top-30 owner tables for field, battle, and party menu; override decisions and timings | Fresh field/menu runs validated by state and screenshot; established perf-lane battle profile used explicitly. `0x217060` prototype passed final C2 5,000 trials on seeds 1/7 with zero mismatches, but was 27% slower on edge inputs and 51% slower on game-like inputs. Prototype source was removed; no runtime regression is included. |
 | `b6d035f` | `analysis/kimi-never-executed.md`: ranked zero-entry candidates and system reach commands | Raw hook/log boundary checked. 13 candidates ranked by byte span, plus setups for battle effects, menus, licenses, Bazaar, hunts, Trial, airships, and save/load. Explicitly scoped, not a global negative proof. |
 | `c4e5095` | `analysis/kimi-instruction-coverage.md`: unimplemented census, generic slow paths, exact call sites, proof boundary | Current generated tree/classification has 691 discovered-only Unimplemented sites and zero in Ghidra-known functions. Existing integer/SSE oracle evidence is retained with exclusions stated. Identifies conversion-helper costs and exact hot sites. |
+| `a632b54` | SwARc patch `0053`, lazy native scalar/packed float-to-integer conversions; `analysis/kimi-conversion-fast-path.md` | Integer plus plain/soft/lazy SSE oracles all pass with zero failed forms. Full lazy oracle 115.995→112.848 s (2.71% faster). C2 has zero mismatches but mixed timings; two game launches failed before initialization, so no FPS claim. |
 
-No generated code, saves, game assets, executables, or run artifacts are tracked. Final source changes are new Rust tools and `analysis/kimi-*.md`; the rejected override and temporary C2 changes are absent.
+No generated code, saves, game assets, executables, or run artifacts are tracked. Final source changes are new Rust tools, one isolated SwARc patch, and `analysis/kimi-*.md`; the rejected override and temporary C2 changes are absent.
 
 ## Exact merge order for Claude
 
@@ -27,7 +28,8 @@ If cherry-picking instead, use ancestry order:
 3. `bd6b60d` — Rust link tool and measured link report.
 4. `b6d035f` — scoped zero-entry map, docs only.
 5. `247d75d` — profiling report, docs only; contains no enabled override.
-6. Final `kimi-lane` HEAD — this handoff, docs only.
+6. `a632b54` — lazy conversion patch and measured report; no generated-code dependency.
+7. Final `kimi-lane` HEAD — this handoff, docs only.
 
 There are no source-level dependencies among the tool commits. The order above preserves ancestry and keeps all analysis with its corresponding implementation.
 
@@ -35,7 +37,7 @@ There are no source-level dependencies among the tool commits. The order above p
 
 1. **Global never-executed map:** existing logs cannot prove negatives for all lifted functions. The 13 rows are zero only for their instrumented scenarios and cross-checks. A low-overhead all-entry trace is needed for a global map; the existing entry-hook trampoline pool is capped at 1,024 and cannot simply cover all 35,183 functions.
 2. **Instruction proof:** add a lifter-emitted per-site route TSV tied to exact Ghidra chunks and hashes. Existing form oracles exclude control flow, system instructions, some RSP/segment shapes, MMX, LDMXCSR, approximate reciprocals, and some x87 environment forms; dedicated tests plus zero-Unimplemented evidence cover these only as documented, not as one unified mechanical proof.
-3. **Best next optimization:** add lazy native paths for `CvtToI32`, `CvtToI64`, and `CvtToDq`, retaining SoftFloat for exact MXCSR behavior. The older battle profile attributes 12.10% of game-thread busy samples to conversion-related leaves. This is a common SwARc/runtime change, not a routine hook.
+3. **Conversion follow-up:** patch `0053` passes every oracle mode and improves the full lazy oracle by 2.71%, but one comparable C2 owner regresses and the live launch harness failed before initialization. Repeat the timing and profile real field/battle conversions before considering an inline variant that rebuilds generated objects.
 4. **Profiling quality:** the established battle ranking was captured at 100% machine load, and the fresh menu tail has only 206 busy game-thread samples. Repeat on a quiet machine before using small share differences for optimization. Rejected fresh battle attempts are not evidence.
 5. **Story state:** the save tool verifies specific placement gates, not a coherent late-game playthrough. Party, inventory, hunts, and unrelated dialogue flags may remain inconsistent. No single story value places every special and ordinary NPC simultaneously.
 6. **Link archive:** the optional 182 MiB generated archive took 20.918 s to create and showed no useful improvement. Direct LLD plus main-gen object reuse is the recommended loop.
