@@ -130,6 +130,20 @@ Action `0x96` (Attack) executed before tracing started. The run traced for 30 se
 
 The title/loading + field + menu + battle union reaches **4,774** known functions; **30,409** are zero in all four, with 13,002,728 bounding-span bytes. Every remaining original candidate except the menu-reached `0x2CF940` stays zero in every observation. The battle action does not prove all effect handlers or animations ran; the per-run TSV columns keep that boundary explicit.
 
+### Late-story Bhujerba trace
+
+The `ffxii-story` late copy (story 5150, map `0x317`, entrance 0) loaded normally. State flags were `0x400`; `talkables` returned 62 rows with 30 unplaced and 32 placed, matching the verified story A/B. Tracing then ran for 30 seconds and stopped by PID 1496, with no FATAL or Unimplemented line.
+
+| Metric | Late-story trace |
+|---|---:|
+| Known functions reached | 3,597 |
+| Additional discovered-only rows | 36 |
+| Known functions zero | 31,586 |
+
+The five-scenario union reaches **4,970** known functions; **30,213** are zero in every trace, with 12,452,595 bounding-span bytes. All 12 remaining original candidates are zero in the late-story observation too. `five-scenario-map.tsv` preserves separate call counts for title/loading, field, menu, battle, and late-story field runs.
+
+This verifies the late map's executed code, not a coherent full late-game playthrough or all of its optional events.
+
 ## Requested systems and how to reach the next evidence
 
 Use `ffxii-dev` on ports 7770–7779. These setups are for new runs with entry watches armed before the action. They do not retrofit function coverage onto old logs.
