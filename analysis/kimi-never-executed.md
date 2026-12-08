@@ -36,6 +36,53 @@ Byte span is `max - min + 1` from `analysis/maps/functions.tsv`, including trail
 
 The `0x57E310`–`0x5844A0` address cluster supports UI/save-load investigation but is not enough to assign every function to a named screen. Unassigned rows stay unassigned.
 
+## All-entry tracer and ranked zero map
+
+`src/entry_trace.cpp` now provides opt-in coverage of all 43,312 lifted table entries. It installs one callback per row directly, sets the existing per-thread skip token, and calls the original row without using the 1,024-entry `SetEntryHook` trampoline pool. Hooks are installed before overrides and native mods, with explicit previous-hook chaining. `g_xmm_clean_unsafe` is set while tracing. Snapshots write nonzero counts every five seconds, so watchdog stops still leave useful output. With no `FFXII_ENTRY_TRACE`, no hooks or worker thread are installed.
+
+`FFXII_ENTRY_TRACE_DELAY=N` delays hook installation by N seconds (capped at 600) to let boot complete. This was necessary because immediate tracing stopped making progress in the initial check. That failed check is not counted as a completed scenario.
+
+`tools/coverage-map` is a dependency-free Rust merger. Its test covers function parsing, multiple traces, unknown rows, zero rows, and chunk metadata. Example:
+
+```bash
+D=A:/AI/ffxii-win/cargo-target-kimi/release/ffxii-dev.exe
+$D --port 7770 launch --data DATA --run-dir RUN --secs 595 --exe EXE \
+  --env FFXII_ENTRY_TRACE=A:/AI/ffxii-win/lanes/kimi-run/trace/full.tsv \
+  --env FFXII_ENTRY_TRACE_DELAY=30
+
+M=A:/AI/ffxii-win/cargo-target-kimi/release/coverage-map.exe
+$M --functions analysis/maps/functions.tsv --out full-map.tsv full.tsv
+$M --functions analysis/maps/functions.tsv --out full-zeros.tsv --zeros full.tsv
+```
+
+The final run reached title flags `0x339F43`, then remained in load rather than reaching a player position. It is therefore **title/loading coverage only**, not field coverage. It has no FATAL or Unimplemented line. Results:
+
+| Metric | Count |
+|---|---:|
+| Ghidra-known functions reached | 1,308 |
+| Additional discovered-only trace rows | 11 |
+| Known functions zero in this run | 33,875 |
+| Zero-function bounding span, including multi-chunk ranges | 18,394,129 bytes |
+
+All 13 earlier zero-entry candidates remain zero in this second instrumented scenario. The raw per-function and zero-only TSVs are local under `kimi-run/trace/`.
+
+Largest zero **single-chunk** bounding spans in this run:
+
+| Entry | Span bytes |
+|---|---:|
+| `0x004B1190` | 32,136 |
+| `0x004C8320` | 28,422 |
+| `0x006FF900` | 23,568 |
+| `0x004EF940` | 22,073 |
+| `0x003CD840` | 21,276 |
+| `0x003D2B60` | 20,710 |
+| `0x00438860` | 20,603 |
+| `0x004D40E0` | 14,891 |
+| `0x0025E4C0` | 14,646 |
+| `0x001D1660` | 13,753 |
+
+For multi-chunk functions, `max - min + 1` can span unrelated code and exceed 1 MiB. The merger therefore reports `chunks` and ranks single-chunk functions first. Span is an upper bound, including alignment, not an exact instruction-byte count. These ten remain unassigned to a named system until their callers or a later traced scenario identifies them.
+
 ## Requested systems and how to reach the next evidence
 
 Use `ffxii-dev` on ports 7770–7779. These setups are for new runs with entry watches armed before the action. They do not retrofit function coverage onto old logs.

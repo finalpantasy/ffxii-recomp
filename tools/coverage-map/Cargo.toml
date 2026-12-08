@@ -1,0 +1,12 @@
+[package]
+name = "coverage-map"
+version = "0.1.0"
+edition = "2021"
+description = "Merge FFXII all-entry traces into ranked function coverage tables"
+license = "MIT"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+debug = false

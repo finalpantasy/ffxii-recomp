@@ -6,6 +6,7 @@
 #include "mod_index.h"
 #include "mod_lab.h"
 #include "native_mods.h"
+#include "entry_trace.h"
 #include "overrides.h"
 #include "text_mods.h"
 #include "runtime/platform.h"
@@ -181,6 +182,7 @@ int main(int argc, char** argv) {
   // The game opens its archive as "../FFXII_TZA.vbf", relative to x64.
   game.exe_dir = "x64";
   game.before_entry = [] {
+    ffxii::entry_trace::Install();
     ffxii::overrides::Install();
     ffxii::LoadNativeModules();
   };
