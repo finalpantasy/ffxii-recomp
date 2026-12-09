@@ -134,5 +134,11 @@ a copy or rename (the exe imports `CopyFileW` and `rename`), which reported noth
 real `battle_pack.bin` without starting the game. Section 13's 557 equipment
 records made `stabletest.item` index 557, copied from original record 1, and the
 registry stored the archive path, table, name, permanent index and template.
-Host tests cover the same placement across changing mod sets. This validates the
-file and registry, not whether the game engine accepts an added record.
+Host tests cover the same placement across changing mod sets. A hidden, muted
+800x600 live run then loaded this mod from a level-99 Ozmone Plain checkpoint.
+The game's give handler accepted item 0x122D (record 557) and returned count 1;
+equipping it on Vaan and calling the game's 0x30FED0 stat recomputation changed
+Attack from 46 to the added record's 123. The process stayed up and the log has
+no FATAL, Unimplemented or access violation (`c2008/dev-7761.log`). This proves
+one added equipment record is usable. Names, descriptions, shop placement and
+save-side remapping for other record holders remain separate work.

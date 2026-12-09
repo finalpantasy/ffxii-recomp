@@ -89,7 +89,7 @@ remove p 13 r 556                     # drop original record 556
 - A record that one mod removes and another changes goes by rank, in either direction ("priority").
 - By default, added records follow the kept original ones, lowest-ranked mod first. With `--stable-ids` (`FFXII_STABLE_IDS=1`), each named addition keeps a permanent number in `resource-ids.ini`, even when another mod is disabled; gaps retain the disabled record's template. The report gives each final number.
 - A whole copy with a different number of records is lined up with the original by content, so its added and removed records merge like patch lines. A copy that removes one record and adds another (same count) is still compared by position.
-- **The game refers to many records by number** (equipment id is 0x1000 plus the record number in section 13). Removing a record that others follow moves them down, and the report says so. Use `remove` only on the last records of a table, or on a table you know is walked as a list. Whether the game can use an added record at all has not been tested; see `mod-save-namespaces.md`.
+- **The game refers to many records by number** (equipment id is 0x1000 plus the record number in section 13). Removing a record that others follow moves them down, and the report says so. Use `remove` only on the last records of a table, or on a table you know is walked as a list. An added equipment record has been given, equipped and used by the game's stat recalculation in a live run; other record types still need their own capacity tests. See `mod-save-namespaces.md`.
 
 The report labels each overlap:
 
