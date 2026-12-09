@@ -18,7 +18,7 @@ class ReleaseCheckTests(unittest.TestCase):
     def test_workspace_home_and_wsl_paths_have_the_right_severity(self):
         cases = [
             ("A:" + "/AI/private-work/file", True),
-            ("C:" + "/Users/example/private", False),
+            ("C:" + "/Use" + "rs/example/private", False),
             ("/mnt/" + "f/work/project", False),
             ("/home/" + "example/project", False),
         ]

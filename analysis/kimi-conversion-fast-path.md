@@ -17,13 +17,13 @@ No header, emitter, generated source, or generated object changes are required. 
 
 ## Correctness
 
-The isolated WSL tree configured with its matching lane manifest and built the game-specific oracle binaries. Commands:
+The isolated WSL tree (`$KIMI_WSL_BUILD`, the lane's own build folder) configured with its matching lane manifest and built the game-specific oracle binaries. Commands:
 
 ```bash
-wsl -e bash -lc 'cd /mnt/a/AI/ffxii-win/lanes/kimi-wsl && ./lift_int64_test'
-wsl -e bash -lc 'cd /mnt/a/AI/ffxii-win/lanes/kimi-wsl && ./lift_sse64_test 300'
-wsl -e bash -lc 'cd /mnt/a/AI/ffxii-win/lanes/kimi-wsl && RECOMP_SOFT_SSE=1 ./lift_sse64_test 300'
-wsl -e bash -lc 'cd /mnt/a/AI/ffxii-win/lanes/kimi-wsl && LIFT_TEST_LAZY=1 ./lift_sse64_test 300'
+wsl -e bash -lc 'cd "$KIMI_WSL_BUILD" && ./lift_int64_test'
+wsl -e bash -lc 'cd "$KIMI_WSL_BUILD" && ./lift_sse64_test 300'
+wsl -e bash -lc 'cd "$KIMI_WSL_BUILD" && RECOMP_SOFT_SSE=1 ./lift_sse64_test 300'
+wsl -e bash -lc 'cd "$KIMI_WSL_BUILD" && LIFT_TEST_LAZY=1 ./lift_sse64_test 300'
 ```
 
 | Gate | Result |

@@ -1,6 +1,6 @@
 # Design: per-mod save state and stable resource ids
 
-Status (2026-12-07): the sidecar container and Luau get/set API are implemented and host-tested. Runtime load/save integration is built but has not yet completed a live sidecar round trip. Resource-id placement and script migration events are not integrated.
+Status (2026-12-08): the sidecar container, the Luau get/set API and the runtime load/save integration work in game. A live round trip passed: a value set with `ffxii.save.set` was saved at a crystal into slot 001, written to `FFXII_001.mods`, and read back by `ffxii.save.get` in a fresh process after loading that slot ("Live round trip" below). Resource-id placement and script migration events are not integrated.
 
 ## Constraints
 
@@ -52,8 +52,9 @@ The namespace is the mod id; a mod reads and writes only its own section.
 
 - Load: 0x233C10 is the first save function after the load copy (`save.md`).
 - Save: SwARc `GameConfig::file_closed` reports the host path after a written file
-  closes. The project still needs to filter completed `FFXII_<nnn>` files, validate
-  them, and install the callback; the container does not do that yet.
+  closes, and since SwARc patch 0054 also after `CopyFileW`, `MoveFile*` or
+  `rename` finishes a file. `src/save_runtime.cpp` keeps only `FFXII_<nnn>`
+  names, checks the `SAFH` header and size, and stores the sidecar.
 
 ## Stable resource ids
 
@@ -103,3 +104,21 @@ known to be walked as lists.
 1. Sidecar storage, host seam and Luau API (no resource ids needed).
 2. Registry and fixed placement in the merge.
 3. Map the save fields that hold ids, then remapping and retired slots.
+
+## Live round trip (2026-12-08)
+
+Run: `ffxii-dev` on port 7752, data `A:/AI/ffxii-win/run/data-lead-sidecar`
+with Steam save 029 (Ozmone Plain, at the crystal) as slot 000, no mods folder.
+
+1. Load slot 000: the log shows `[save] slot 0: 0 mod state(s)`.
+2. `ffxii-dev lua` as mod `dev`: `ffxii.save.set("token", "lead-1208-7f3a")`
+   and `ffxii.save.set("nested", {n = 42, ok = true})`.
+3. Save at crystal 100014 into new slot 001. `FFXII_001` (9,984 bytes) and
+   `FFXII_001.mods` (141 bytes, `FFXIIMOD`, section `dev`) are written.
+4. Stop the process, remove slot 000, start a new process, load slot 001: the log
+   shows `[save] slot 1: 1 mod state(s)`, and `ffxii.save.get` returns the token
+   and `n=42 ok=true` without setting anything first.
+
+Before patch 0054 the same save wrote `FFXII_001` but every close of slot 1 was
+reported as a read, so no sidecar appeared. The game finishes the save file through
+a copy or rename (the exe imports `CopyFileW` and `rename`), which reported nothing.

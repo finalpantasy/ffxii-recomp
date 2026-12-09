@@ -189,7 +189,12 @@ bool WriteMod(const std::string& id, std::span<const std::uint8_t> data,
 
 void FileClosed(const std::string& host_path, bool write_intent) {
   const int slot = FileSlot(host_path);
-  if (slot < 0) return;
+  if (slot < 0) {
+    if (write_intent && host_path.find("FINAL FANTASY XII THE ZODIAC AGE") != std::string::npos)
+      std::fprintf(stderr, "[save] written file %s\n",
+                   fs::u8path(host_path).filename().string().c_str());
+    return;
+  }
   std::fprintf(stderr, "[save] close slot %d, write_intent %d\n", slot, int(write_intent));
   if (!write_intent) {
     std::vector<std::uint8_t> vanilla;

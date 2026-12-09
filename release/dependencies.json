@@ -19,9 +19,9 @@
       "required_head": "ebaf874d9f84bf2743f25c6186fc5acde72babb5",
       "commits_after_base": 47,
       "patch_directory": "patches/swarc",
-      "patch_count": 52,
-      "last_patch": "0052-Runtime-callback-after-a-written-file-closes.patch",
-      "patched_tree": "b489a442049012ef4646823ebedaef7116db7678",
+      "patch_count": 54,
+      "last_patch": "0054-Win32-report-a-file-finished-by-copy-or-rename.patch",
+      "patched_tree": "ad465f4326cd6c0b14d95b02337b384d7acedbe2",
       "publication_required": false
     },
     "wasmtime": {
