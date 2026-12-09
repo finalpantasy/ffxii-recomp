@@ -145,9 +145,6 @@ void ResourceRemapping() {
   const std::map<std::string, std::uint32_t> stored{{"battle|p 13 |mod.item", 557}};
   const std::map<std::string, std::uint32_t> current{{"battle|p 13 |mod.item", 558}};
   const std::size_t changed = RemapKnownIds(save, stored, current);
-  if (changed != 3)
-    std::printf("changed %zu, inventory %04X at %zX\n", changed,
-                unsigned(save[inventory] | save[inventory + 1] << 8), inventory);
   Expect(changed == 4, "equipment, inventory and menu order remap");
   Expect((save[first] | save[first + 1] << 8) == 0x122E, "first table remapped");
   Expect((save[second] | save[second + 1] << 8) == 0x122E, "second table remapped");
