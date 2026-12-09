@@ -138,13 +138,17 @@ void ResourceRemapping() {
   put(first + 2, 0x1001);
   const std::size_t inventory = 0x6948 + (0x122D - 0x1000 + 0x40) * 2;
   put(inventory, 0x122D | 0xA800);
+  put(0xBB4C, 0x122D);
+  put(0xBB4C + 2, 0x1001);
+  put(0xBB4C + 4, 0xFFFF);
+  put(0xBB4C + 6, 0x122D);
   const std::map<std::string, std::uint32_t> stored{{"battle|p 13 |mod.item", 557}};
   const std::map<std::string, std::uint32_t> current{{"battle|p 13 |mod.item", 558}};
   const std::size_t changed = RemapKnownIds(save, stored, current);
   if (changed != 3)
     std::printf("changed %zu, inventory %04X at %zX\n", changed,
                 unsigned(save[inventory] | save[inventory + 1] << 8), inventory);
-  Expect(changed == 3, "equipment tables and inventory remap");
+  Expect(changed == 4, "equipment, inventory and menu order remap");
   Expect((save[first] | save[first + 1] << 8) == 0x122E, "first table remapped");
   Expect((save[second] | save[second + 1] << 8) == 0x122E, "second table remapped");
   Expect((save[first + 2] | save[first + 3] << 8) == 0x1001, "unrelated item unchanged");
@@ -152,6 +156,10 @@ void ResourceRemapping() {
   Expect(save[inventory] == 0 && save[inventory + 1] == 0, "old inventory slot cleared");
   Expect((save[migrated] | save[migrated + 1] << 8) == (0x122D | 0xA800),
          "packed inventory word moves unchanged to the new id");
+  Expect((save[0xBB4C] | save[0xBB4C + 1] << 8) == 0x122E, "menu order remapped");
+  Expect((save[0xBB4C + 2] | save[0xBB4C + 3] << 8) == 0x1001, "other menu entries unchanged");
+  Expect((save[0xBB4C + 6] | save[0xBB4C + 7] << 8) == 0x122D,
+         "bytes after the menu terminator are untouched");
   Expect(RemapKnownIds(save, stored, current) == 0, "remap is idempotent");
   Expect(RemapKnownIds(save, stored, {}) == 0, "missing current mapping is preserved");
   std::vector<std::uint16_t> live(0x400, 0);

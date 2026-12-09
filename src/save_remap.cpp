@@ -54,6 +54,21 @@ std::size_t RemapKnownIds(std::span<std::uint8_t> save,
     save[from] = save[from + 1] = 0;
     ++count;
   }
+
+  // Menu order is a packed u16 id list terminated by 0xFFFF (save.md).
+  struct MenuList { std::size_t offset; std::uint16_t category; };
+  constexpr MenuList kMenus[] = {
+      {0xBACC, 0x0000},  // items
+      {0xBB4C, 0x1000},  // weapons and other gear
+      {0xC5B6, 0x2000},  // loot
+  };
+  for (const auto& list : kMenus) {
+    for (std::size_t at = list.offset; at + 2 <= save.size(); at += 2) {
+      const std::uint16_t id = uint16_t(save[at] | uint16_t(save[at + 1]) << 8);
+      if (id == 0xFFFF) break;
+      if ((id & 0xF000) == list.category) replace(at);
+    }
+  }
   return count;
 }
 

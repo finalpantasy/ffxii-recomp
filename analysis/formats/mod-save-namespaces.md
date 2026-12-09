@@ -103,8 +103,10 @@ Live migration test (`c2022/dev-7761.log`): the saved sidecar mapped
 change and remapped Vaan's equipped item from 0x122D to 0x122E, retaining Attack
 123. Both the save copy and the separately populated live inventory array move
 their packed word to the new slot; a give query on 0x122E returned 1. An occupied
-destination is not overwritten. Menu-order lists remain unmapped and are not
-rewritten.
+destination is not overwritten. The terminated item, gear and loot menu-order
+lists migrate their matching IDs too. A separate run (`c2024/dev-7761.log`)
+found 0x122E once and the old 0x122D zero times in the weapon list, with its
+0xFFFF terminator intact. Other ID-bearing fields remain unmapped.
 
 ### Removal
 
@@ -120,7 +122,8 @@ known to be walked as lists.
 - Whether the game reads the count from each table's header everywhere, or has
   fixed counts and fixed-size buffers. The merged file loading does not show that
   an added record is usable.
-- Where inventory counts live and how large that array is.
+- The capacity of every ID-bearing array beyond the known inventory and
+  terminated menu lists; do not infer a capacity from one save's contents.
 - Which names and descriptions an added item needs (name tables are separate).
 
 ## Order of work
