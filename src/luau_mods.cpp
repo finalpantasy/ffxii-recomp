@@ -104,6 +104,8 @@ std::vector<std::shared_ptr<Mod>> g_alive;
 std::mutex g_alive_mu;
 SaveRead g_save_read;
 SaveWrite g_save_write;
+SettingRead g_setting_read;
+SettingWrite g_setting_write;
 
 Mod* ModOf(lua_State* L) { return static_cast<Mod*>(lua_callbacks(L)->userdata); }
 
@@ -502,6 +504,36 @@ int SaveSet(lua_State* L) {
   return 0;
 }
 
+int SettingGet(lua_State* L) {
+  const std::string name = luaL_checkstring(L, 1);
+  if (!g_setting_read) luaL_error(L, "settings are unavailable in this context");
+  const int32_t* value = nullptr;
+  std::string error;
+  if (!g_setting_read(name, value, error)) luaL_error(L, "%s", error.c_str());
+  if (value) lua_pushnumber(L, *value);
+  else lua_pushnil(L);
+  return 1;
+}
+
+int SettingSet(lua_State* L) {
+  const std::string name = luaL_checkstring(L, 1);
+  std::string requested;
+  if (lua_type(L, 2) == LUA_TNUMBER) {
+    const double number = lua_tonumber(L, 2);
+    if (!std::isfinite(number) || std::trunc(number) != number ||
+        number < double(INT32_MIN) || number > double(INT32_MAX))
+      luaL_error(L, "setting numbers must be signed 32-bit integers");
+    requested = std::to_string(int32_t(number));
+  } else {
+    requested = luaL_checkstring(L, 2);
+  }
+  if (!g_setting_write) luaL_error(L, "settings are unavailable in this context");
+  std::string error;
+  if (!g_setting_write(name, requested, error)) luaL_error(L, "%s", error.c_str());
+  ModOf(L)->Log("setting " + name + " = " + requested);
+  return 0;
+}
+
 int SaveOn(lua_State* L) {
   Mod* m = ModOf(L);
   luaL_checktype(L, 1, LUA_TFUNCTION);
@@ -566,6 +598,12 @@ void OpenApi(lua_State* L, Mod* m) {
     lua_setfield(L, -2, event);
   }
   lua_setfield(L, -2, "save");
+  lua_newtable(L);
+  lua_pushcfunction(L, SettingGet, "settings.get");
+  lua_setfield(L, -2, "get");
+  lua_pushcfunction(L, SettingSet, "settings.set");
+  lua_setfield(L, -2, "set");
+  lua_setfield(L, -2, "settings");
   lua_setglobal(L, "ffxii");
   lua_pushcfunction(L, LogFn, "print");
   lua_setglobal(L, "print");
@@ -647,6 +685,11 @@ std::shared_ptr<Mod> NewMod(const ffxii_api* api, const Options& opt) {
 void SetSaveHandlers(SaveRead read, SaveWrite write) {
   g_save_read = std::move(read);
   g_save_write = std::move(write);
+}
+
+void SetSettingsHandlers(SettingRead read, SettingWrite write) {
+  g_setting_read = std::move(read);
+  g_setting_write = std::move(write);
 }
 
 void EmitSaveEvent(const char* event, const char* mod_id, std::uint32_t stored_version) {

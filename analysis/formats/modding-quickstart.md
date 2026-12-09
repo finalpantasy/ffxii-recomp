@@ -154,6 +154,7 @@ The hook gets `cpu`, `original` and the first four integer arguments (the values
 | `ffxii.read_u8` ... `read_u64`, `read_i8` ... `read_i32`, `read_f32`, `read_f64` | read guest memory at an address |
 | `ffxii.write_u8` ... `write_f64` | write guest memory |
 | `ffxii.log(text)`, `print(...)` | write to the game log as `[mod <id>]` |
+| `ffxii.settings.get(name)`, `ffxii.settings.set(name, value)` | read/write a named game setting; enum labels or indices are accepted |
 | `ffxii.save.get(key)`, `ffxii.save.set(key, value)` | read/write typed values in this mod's save namespace |
 | `ffxii.save.on_new_game(fn)`, `on_load(fn)`, `on_save(fn)` | register save-lifecycle callbacks while the script loads |
 
@@ -169,6 +170,8 @@ ffxii.save.on_save(function()
   ffxii.save.set('last_party', {leader = 'Vaan', difficulty = 2})
 end)
 ```
+
+`ffxii.settings.get('Anisotropic')` returns its current signed 32-bit value (4 for 16x), or nil before settings initialization. `ffxii.settings.set('Anisotropic', '16')` and `ffxii.settings.set('Shadow', 'High')` use the same names and values as `--settings-list` and `--set`. Numeric enum indices and signed integer fields are also accepted. Invalid names, unknown values and non-integer numbers raise errors. Script changes last for the process and are retained across settings reloads; they do not rewrite the game's INI file.
 
 Values may be nil, booleans, finite numbers, strings or nested tables. `on_load` receives this mod's stored `save_version`; `on_save` runs before the sidecar is serialized, so its writes are included. `on_new_game` clears the session's old mod state before its callback.
 

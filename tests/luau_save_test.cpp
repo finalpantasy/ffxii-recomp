@@ -30,9 +30,34 @@ int main() {
         stored.assign(data.begin(), data.end());
         return true;
       });
+  int32_t anisotropic = 0;
+  ffxii::luau::SetSettingsHandlers(
+      [&](const std::string& name, const int32_t*& out, std::string& error) {
+        if (name != "Anisotropic") {
+          error = "unknown setting";
+          return false;
+        }
+        out = &anisotropic;
+        return true;
+      },
+      [&](const std::string& name, const std::string& value, std::string& error) {
+        if (name != "Anisotropic" || (value != "16" && value != "4")) {
+          error = "invalid setting value";
+          return false;
+        }
+        anisotropic = 4;
+        return true;
+      });
   const ffxii_api api = Api("save-test");
   std::string error;
   auto mod = ffxii::luau::LoadSource(&api, "save-test", R"(
+    assert(ffxii.settings.get('Anisotropic') == 0)
+    ffxii.settings.set('Anisotropic', '16')
+    assert(ffxii.settings.get('Anisotropic') == 4)
+    ffxii.settings.set('Anisotropic', 4)
+    assert(not pcall(ffxii.settings.set, 'Anisotropic', 1.5))
+    assert(not pcall(ffxii.settings.set, 'Missing', 'On'))
+    assert(not pcall(ffxii.settings.get, 'Missing'))
     ffxii.save.set('number', -12.5)
     ffxii.save.set('bool', true)
     ffxii.save.set('text', 'a\0b')
@@ -92,6 +117,7 @@ int main() {
   }
   ffxii::luau::Unload(mod);
   ffxii::luau::SetSaveHandlers({}, {});
+  ffxii::luau::SetSettingsHandlers({}, {});
   std::puts("Luau save API tests passed");
   return 0;
 }

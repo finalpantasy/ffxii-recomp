@@ -40,6 +40,9 @@ int main() {
   CHECK(list.find("MouseSensityX: signed 32-bit integer") != std::string::npos);
   CHECK(list.find("LastY: signed 32-bit integer\n") != std::string::npos);
 
+  uint32_t index = 99;
+  CHECK(ffxii::settings::IndexOf("Anisotropic", index) && index == 6);
+  CHECK(!ffxii::settings::IndexOf("anisotropic", index));
   CHECK(Good("Anisotropic=16").index == 6);
   CHECK(Good("Anisotropic=16").value == 4);
   CHECK(Good("Anisotropic=4").value == 2);

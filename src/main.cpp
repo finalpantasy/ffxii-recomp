@@ -5,6 +5,7 @@
 
 #include "mod_index.h"
 #include "mod_lab.h"
+#include "luau_mods.h"
 #include "native_mods.h"
 #include "resource_registry.h"
 #include "entry_trace.h"
@@ -226,6 +227,7 @@ int main(int argc, char** argv) {
   game.file_closed = &ffxii::save::FileClosed;
   game.file_sync = &ffxii::save::FileClosed;
   game.before_entry = [] {
+    ffxii::luau::SetSettingsHandlers(&ffxii::settings::Read, &ffxii::settings::Write);
     if (!ffxii::settings::Install()) std::exit(1);
     ffxii::save::Install();
     ffxii::entry_trace::Install();

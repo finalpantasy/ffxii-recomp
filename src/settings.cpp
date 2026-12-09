@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -65,7 +66,8 @@ constexpr Definition kDefinitions[] = {
     {"LastY", nullptr, 0},
 };
 
-std::vector<Override> g_overrides;
+std::mutex g_overrides_mutex;
+std::shared_ptr<const std::vector<Override>> g_overrides = std::make_shared<const std::vector<Override>>();
 
 bool Integer(std::string_view text, std::int32_t& value) {
   if (text.empty()) return false;
@@ -173,18 +175,33 @@ std::uint32_t ValueFor(std::span<const Override> overrides, std::uint32_t index,
   return incoming;
 }
 
-std::span<const Override> Overrides() { return g_overrides; }
+bool IndexOf(std::string_view name, std::uint32_t& index) {
+  const auto definition = std::find_if(std::begin(kDefinitions), std::end(kDefinitions),
+                                       [&](const Definition& d) { return name == d.name; });
+  if (definition == std::end(kDefinitions)) return false;
+  index = std::uint32_t(definition - kDefinitions);
+  return true;
+}
+
+std::shared_ptr<const std::vector<Override>> Overrides() {
+  std::lock_guard lock(g_overrides_mutex);
+  return g_overrides;
+}
 
 bool AddOverride(std::string_view argument, std::string& error) {
   Override override;
   if (!ParseOverride(argument, override, error)) return false;
-  for (auto& existing : g_overrides) {
+  std::lock_guard lock(g_overrides_mutex);
+  auto next = std::make_shared<std::vector<Override>>(*g_overrides);
+  for (auto& existing : *next) {
     if (existing.index == override.index) {
       existing = std::move(override);
+      g_overrides = std::move(next);
       return true;
     }
   }
-  g_overrides.push_back(std::move(override));
+  next->push_back(std::move(override));
+  g_overrides = std::move(next);
   return true;
 }
 

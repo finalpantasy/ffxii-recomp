@@ -26,6 +26,8 @@
 //     ffxii.log(text), print(...)           one line to the recomp's log
 //     ffxii.save.get(key), ffxii.save.set(key, value)
 //         nil/boolean/finite number/string/nested tables in this mod's namespace
+//     ffxii.settings.get(name)             signed 32-bit value; nil before init
+//     ffxii.settings.set(name, value)      enum label/index or signed integer
 //     ffxii.save.on_new_game(fn), on_load(fn), on_save(fn)
 //         load receives this mod's stored save_version; register at script load
 //     ffxii.mod_id, ffxii.game_version
@@ -56,6 +58,10 @@ class Mod;  // one mod's Luau state and hooks
 using SaveRead = std::function<bool(const std::string&, std::vector<std::uint8_t>&, std::string&)>;
 using SaveWrite = std::function<bool(const std::string&, std::span<const std::uint8_t>, std::string&)>;
 void SetSaveHandlers(SaveRead read, SaveWrite write);
+
+using SettingRead = std::function<bool(const std::string&, const std::int32_t*&, std::string&)>;
+using SettingWrite = std::function<bool(const std::string&, const std::string&, std::string&)>;
+void SetSettingsHandlers(SettingRead read, SettingWrite write);
 
 // Runs a registered save callback. mod_id is null for all mods; load supplies
 // that mod's stored save_version. Calls and logs on the current game thread.
