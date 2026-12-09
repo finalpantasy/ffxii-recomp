@@ -171,6 +171,11 @@ int main() {
     CHECK(s2 != s1);
     fs::remove(w / "m" / "files" / "a.bin");
     CHECK(TreeSignature(w.string()) != s2);
+    const uint64_t resources_only = TreeSignature(w.string());
+    Put(w / "resource-ids.ini", "ids");
+    Put(w / "resource-ids.ini.tmp", "temporary");
+    CHECK(TreeSignature(w.string()) == resources_only);
+    CHECK(Build(w.string()).files.empty());
     CHECK(TreeSignature((root / "missing").string()) == 0);
   }
 

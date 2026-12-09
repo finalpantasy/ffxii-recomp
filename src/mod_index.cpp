@@ -55,7 +55,8 @@ void Collect(const fs::path& dir, const fs::path& base, size_t m,
     if (!it->is_regular_file(ec)) continue;
     const fs::path rel = it->path().lexically_relative(base);
     const std::string key = Normalize(Utf8(rel));
-    if (skip_top && (key == "mods-report.txt" || key == "mod.ini")) continue;
+    if (skip_top && (key == "mods-report.txt" || key == "mod.ini" ||
+                         key == "resource-ids.ini" || key == "resource-ids.ini.tmp")) continue;
     cand[key].push_back({m, Utf8(it->path())});
   }
 }
@@ -607,7 +608,7 @@ uint64_t TreeSignature(const std::string& root_s) {
        !ec && it != end; it.increment(ec)) {
     if (!it->is_regular_file(ec)) continue;
     const std::string rel = it->path().lexically_relative(root).generic_string();
-    if (rel == "mods-report.txt") continue;
+    if (rel == "mods-report.txt" || rel == "resource-ids.ini" || rel == "resource-ids.ini.tmp") continue;
     const uintmax_t size = it->file_size(ec);
     const auto mtime = it->last_write_time(ec).time_since_epoch().count();
     rows.push_back(rel + '\n' + std::to_string(size) + '\n' + std::to_string(mtime));

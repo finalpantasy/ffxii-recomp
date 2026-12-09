@@ -908,8 +908,9 @@ bool Merge(const Bytes& base, const std::vector<Source>& sources, MergeResult& r
     }
     res.out = std::move(next);
     res.changed += gone + (registry ? records.size() - kept : l.added.size());
-    for (size_t i = 0; i < l.added.size(); ++i)
-      res.notes.push_back(table + "r " + std::to_string(kept + i) + ": new, " + l.added[i].first);
+    if (!registry)
+      for (size_t i = 0; i < l.added.size(); ++i)
+        res.notes.push_back(table + "r " + std::to_string(kept + i) + ": new, " + l.added[i].first);
     if (moved)
       res.notes.push_back(table + "records: those after a removed one moved down; anything that names them by "
                                   "number now reads a different record");

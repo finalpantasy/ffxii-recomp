@@ -127,3 +127,12 @@ with Steam save 029 (Ozmone Plain, at the crystal) as slot 000, no mods folder.
 Before patch 0054 the same save wrote `FFXII_001` but every close of slot 1 was
 reported as a read, so no sidecar appeared. The game finishes the save file through
 a copy or rename (the exe imports `CopyFileW` and `rename`), which reported nothing.
+
+## Real archive validation (2026-12-09)
+
+`ffxii_recomp --mods-list --stable-ids` merged a named addition into the owner's
+real `battle_pack.bin` without starting the game. Section 13's 557 equipment
+records made `stabletest.item` index 557, copied from original record 1, and the
+registry stored the archive path, table, name, permanent index and template.
+Host tests cover the same placement across changing mod sets. This validates the
+file and registry, not whether the game engine accepts an added record.
