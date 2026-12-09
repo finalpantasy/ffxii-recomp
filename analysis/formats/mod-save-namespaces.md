@@ -178,3 +178,11 @@ The run remained clean (`c2014/dev-7761.log`). Loading logs any mapping whose
 current index differs, or whose resource is absent; it does not rewrite unknown
 save fields. New mappings are added at save time, while old mappings remain
 available for future migration.
+
+Cross-runtime callback verification (2026-12-09): the WebAssembly host test runs
+all three event exports and checks their persisted writes. A trusted native test
+DLL then registered the same callbacks in game; on_load received save_version 3,
+on_save wrote `native-save` before a confirmed crystal save, and a fresh process
+read 11 bytes with that value on load. No FATAL or Unimplemented appeared
+(`c2026/dev-7761.log`, `c2028/dev-7761.log`). The test mod remains local test
+data, not a shipped example.
