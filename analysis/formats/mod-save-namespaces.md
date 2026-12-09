@@ -138,7 +138,11 @@ Host tests cover the same placement across changing mod sets. A hidden, muted
 800x600 live run then loaded this mod from a level-99 Ozmone Plain checkpoint.
 The game's give handler accepted item 0x122D (record 557) and returned count 1;
 equipping it on Vaan and calling the game's 0x30FED0 stat recomputation changed
-Attack from 46 to the added record's 123. The process stayed up and the log has
-no FATAL, Unimplemented or access violation (`c2008/dev-7761.log`). This proves
-one added equipment record is usable. Names, descriptions, shop placement and
-save-side remapping for other record holders remain separate work.
+Attack from 46 to the added record's 123. It saved successfully to spare slot
+002 at Rabanastre Eastgate; after a fresh process loaded that slot, Vaan still
+held item 0x122D with Attack 123, and a zero-count give query confirmed inventory
+count 1. The processes stayed up and the logs have no FATAL, Unimplemented or
+access violation (`c2008/dev-7761.log`, `c2010/dev-7761.log`,
+`c2012/dev-7761.log`). This proves one added equipment record is usable and
+survives save/reload. Names, descriptions, shop placement and save-side
+remapping for other record holders remain separate work.
