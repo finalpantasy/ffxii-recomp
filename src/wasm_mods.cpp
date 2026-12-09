@@ -108,6 +108,7 @@ class Mod {
   Options opt;
   wasmtime_store_t* store = nullptr;
   wasmtime_linker_t* linker = nullptr;
+  std::vector<wasmtime_instance_t> instances;
   std::recursive_mutex mu;
   Call* cur = nullptr;
   // While a host function runs game code (original, call), a hook of this
@@ -560,6 +561,44 @@ bool CallInit(wasmtime_context_t* ctx, wasmtime_instance_t* inst, const char* na
 
 const char* RuntimeVersion() { return WASMTIME_VERSION; }
 
+void EmitSaveEvent(const char* event, const char* mod_id, std::uint32_t stored_version) {
+  std::vector<std::shared_ptr<Mod>> mods;
+  {
+    std::lock_guard<std::mutex> lock(g_alive_mu);
+    mods = g_alive;
+  }
+  const std::string name = std::string("on_") + event;
+  for (const auto& m : mods) {
+    if (mod_id && std::strcmp(mod_id, m->api->mod_id) != 0) continue;
+    std::lock_guard<std::recursive_mutex> lock(m->mu);
+    for (const wasmtime_instance_t& inst : m->instances) {
+      wasmtime_extern_t item;
+      if (!wasmtime_instance_export_get(m->Ctx(), &inst, name.c_str(), name.size(), &item) ||
+          item.kind != WASMTIME_EXTERN_FUNC)
+        continue;
+      wasm_functype_t* ft = wasmtime_func_type(m->Ctx(), &item.of.func);
+      const wasm_valtype_vec_t* params = wasm_functype_params(ft);
+      const wasm_valtype_vec_t* results = wasm_functype_results(ft);
+      const bool load = std::strcmp(event, "load") == 0;
+      const bool valid = results->size == 0 &&
+          ((!load && params->size == 0) ||
+           (load && params->size == 1 && wasm_valtype_kind(params->data[0]) == WASM_I32));
+      wasm_functype_delete(ft);
+      if (!valid) {
+        m->Log(name + ": wrong save-event signature");
+        continue;
+      }
+      wasmtime_val_raw_t arg;
+      arg.i32 = int32_t(stored_version);
+      m->Renew(m->Ctx());
+      wasm_trap_t* trap = nullptr;
+      wasmtime_error_t* error = wasmtime_func_call_unchecked(
+          m->Ctx(), &item.of.func, load ? &arg : nullptr, load ? 1 : 0, &trap);
+      if (error || trap) m->Log(name + " trapped: " + OneLine(ErrText(error, trap)));
+    }
+  }
+}
+
 void Unload(std::shared_ptr<Mod>& mod) {
   if (!mod) return;
   {
@@ -641,6 +680,7 @@ std::shared_ptr<Mod> Load(const ffxii_api* api, const std::vector<std::string>& 
       err = path + ": " + ErrText(e, trap);
       return nullptr;
     }
+    m->instances.push_back(inst);
     int32_t rc = 0;
     wasmtime_context_set_epoch_deadline(
         ctx, m->opt.time_limit_ms ? Ticks(m->opt.time_limit_ms * 10) : kNoDeadline);

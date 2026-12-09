@@ -20,8 +20,11 @@
 #include "x86/lifted.h"
 #include "x86/runtime.h"
 
-namespace ffxii::luau {
+namespace ffxii {
+void EmitRuntimeSaveEvents(const char* event, const char* mod_id, std::uint32_t stored_version);
+namespace luau {
 void EmitSaveEvent(const char* event, const char* mod_id, std::uint32_t stored_version);
+}
 }
 
 namespace ffxii::save {
@@ -157,8 +160,10 @@ void LoadSlot(int slot) {
   }
   std::fprintf(stderr, "[save] slot %d: %zu mod state(s)\n", slot, g_state.mods.size());
   }
-  for (const auto& [id, version] : loaded)
+  for (const auto& [id, version] : loaded) {
     luau::EmitSaveEvent("load", id.c_str(), version);
+    EmitRuntimeSaveEvents("load", id.c_str(), version);
+  }
 }
 
 void LoadHook(recomp::Ctx& c) {
@@ -182,6 +187,7 @@ void NewGameHook(recomp::Ctx& c) {
   }
   std::fprintf(stderr, "[save] new game: reset mod state\n");
   luau::EmitSaveEvent("new_game", nullptr, 0);
+  EmitRuntimeSaveEvents("new_game", nullptr, 0);
 }
 
 }  // namespace
@@ -263,6 +269,7 @@ void FileClosed(const std::string& host_path, bool write_intent) {
     return;
   }
   luau::EmitSaveEvent("save", nullptr, 0);
+  EmitRuntimeSaveEvents("save", nullptr, 0);
   std::lock_guard<std::mutex> lock(g_mu);
   g_slot = slot;
   for (const auto& [name, index] : mods::StableResourceIds())

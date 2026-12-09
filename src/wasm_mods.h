@@ -45,4 +45,7 @@ void Unload(std::shared_ptr<Mod>& mod);
 // Wasmtime's version string.
 const char* RuntimeVersion();
 
+// Calls optional on_new_game/on_load/on_save exports in matching modules.
+void EmitSaveEvent(const char* event, const char* mod_id, std::uint32_t stored_version);
+
 }  // namespace ffxii::wasm

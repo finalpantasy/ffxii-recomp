@@ -24,7 +24,7 @@ int main() {
   stored.clear();
   ffxii_api api{};
   api.mod_id = "wasm-save-test";
-  api.log = [](const ffxii_api*, const char*) {};
+  api.log = [](const ffxii_api*, const char* message) { std::fprintf(stderr, "%s\n", message); };
   api.save_read = [](const ffxii_api*, void* out, uint64_t capacity) -> int64_t {
     if (capacity && !out) return -1;
     if (out && capacity < stored.size()) return -1;
@@ -58,7 +58,16 @@ int main() {
     (if (i32.ne (i32.load8_u (i32.const 32)) (i32.const 65)) (then (return (i32.const 5))))
     (if (i32.ne (i32.load8_u (i32.const 33)) (i32.const 0)) (then (return (i32.const 6))))
     (if (i32.ne (i32.load8_u (i32.const 34)) (i32.const 66)) (then (return (i32.const 7))))
-    (i32.const 0)))
+    (i32.const 0))
+  (func (export "on_load") (param i32)
+    (i32.store (i32.const 40) (local.get 0))
+    (drop (call $write (i32.const 40) (i32.const 4))))
+  (func (export "on_save")
+    (i32.store (i32.const 40) (i32.const 9))
+    (drop (call $write (i32.const 40) (i32.const 4))))
+  (func (export "on_new_game")
+    (i32.store (i32.const 40) (i32.const 11))
+    (drop (call $write (i32.const 40) (i32.const 4)))))
 )");
   std::string error;
   ffxii::wasm::Options options;
@@ -68,12 +77,27 @@ int main() {
     std::fprintf(stderr, "%s\n", error.c_str());
     return 1;
   }
-  ffxii::wasm::Unload(mod);
   if (stored != std::vector<std::uint8_t>({65, 0, 66})) {
     std::fprintf(stderr, "WASM save data did not round trip\n");
     return 1;
   }
+  ffxii::wasm::EmitSaveEvent("load", "wasm-save-test", 7);
+  if (stored != std::vector<std::uint8_t>({7, 0, 0, 0})) {
+    std::fprintf(stderr, "WASM on_load did not receive save_version 7\n");
+    return 1;
+  }
+  ffxii::wasm::EmitSaveEvent("save", nullptr, 0);
+  if (stored != std::vector<std::uint8_t>({9, 0, 0, 0})) {
+    std::fprintf(stderr, "WASM on_save did not run\n");
+    return 1;
+  }
+  ffxii::wasm::EmitSaveEvent("new_game", nullptr, 0);
+  if (stored != std::vector<std::uint8_t>({11, 0, 0, 0})) {
+    std::fprintf(stderr, "WASM on_new_game did not run\n");
+    return 1;
+  }
 
+  ffxii::wasm::Unload(mod);
   WriteFile(dir / "bad.wat", R"(
 (module
   (import "ffxii" "save_write" (func $write (param i32 i32) (result i32)))

@@ -82,6 +82,7 @@ enum ffxii_reg {
 };
 
 typedef struct ffxii_api ffxii_api;
+typedef void (*ffxii_save_event_fn)(const ffxii_api* api, uint32_t stored_version);
 
 struct ffxii_api {
   uint32_t abi;  /* FFXII_MOD_ABI of the recomp */
@@ -121,6 +122,12 @@ struct ffxii_api {
    * A missing blob is empty. Writes return 0, or -1 on error. */
   int64_t (*save_read)(const ffxii_api* api, void* out, uint64_t capacity);
   int32_t (*save_write)(const ffxii_api* api, const void* data, uint64_t size);
+
+  /* Register an optional lifecycle callback. Load receives the mod's stored
+   * save_version; the other events ignore it. Registration replaces it. */
+  void (*on_new_game)(const ffxii_api* api, ffxii_save_event_fn callback);
+  void (*on_load)(const ffxii_api* api, ffxii_save_event_fn callback);
+  void (*on_save)(const ffxii_api* api, ffxii_save_event_fn callback);
 };
 
 /* The one export the recomp looks for. */

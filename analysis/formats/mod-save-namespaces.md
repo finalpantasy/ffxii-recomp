@@ -50,6 +50,8 @@ The namespace is the mod id; a mod reads and writes only its own section.
   `ffxii.save.on_save(fn)`. Load passes the mod's stored `save_version`; save
   runs before serialization, so writes in its callback are included. Register
   callbacks while a script loads, not from hooks or later dev-port chunks.
+  Native mods register the same events through `api->on_new_game/on_load/on_save`;
+  WebAssembly modules export `on_new_game()`, `on_load(i32)` and `on_save()`.
 - `mod.ini`: `save_version = N`, and `save = required` for a mod whose saves are
   not usable without it. Loading such a save without the mod logs it and lists
   it in `mods-report.txt`.

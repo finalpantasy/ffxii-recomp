@@ -196,6 +196,22 @@ int32_t ApiSaveWrite(const ffxii_api* api, const void* data, uint64_t size) {
   return -1;
 }
 
+struct NativeSaveEvents {
+  ffxii_save_event_fn new_game = nullptr;
+  ffxii_save_event_fn load = nullptr;
+  ffxii_save_event_fn save = nullptr;
+};
+std::mutex g_save_events_mu;
+std::map<std::string, NativeSaveEvents> g_save_events;
+
+void ApiSaveEvent(const ffxii_api* api, ffxii_save_event_fn callback, const char* event) {
+  std::lock_guard lock(g_save_events_mu);
+  NativeSaveEvents& events = g_save_events[api->mod_id];
+  if (std::strcmp(event, "new_game") == 0) events.new_game = callback;
+  else if (std::strcmp(event, "load") == 0) events.load = callback;
+  else if (std::strcmp(event, "save") == 0) events.save = callback;
+}
+
 // Per-module API copies (mod_id and mod_dir differ) and their strings,
 // alive for the whole process.
 struct Loaded {
@@ -264,6 +280,9 @@ const ffxii_api* ApiFor(const mods::ModInfo& m) {
   a.log = ApiLog;
   a.save_read = ApiSaveRead;
   a.save_write = ApiSaveWrite;
+  a.on_new_game = [](const ffxii_api* api, ffxii_save_event_fn fn) { ApiSaveEvent(api, fn, "new_game"); };
+  a.on_load = [](const ffxii_api* api, ffxii_save_event_fn fn) { ApiSaveEvent(api, fn, "load"); };
+  a.on_save = [](const ffxii_api* api, ffxii_save_event_fn fn) { ApiSaveEvent(api, fn, "save"); };
   return &a;
 }
 
@@ -361,5 +380,29 @@ void LoadNativeModules() {
 namespace ffxii {
 
 bool GuestRangeOk(uint64_t va, uint64_t len, bool write) { return GuestRange(va, len, write); }
+
+void EmitNativeSaveEvent(const char* event, const char* mod_id, std::uint32_t stored_version) {
+  std::map<std::string, NativeSaveEvents> events;
+  {
+    std::lock_guard lock(g_save_events_mu);
+    events = g_save_events;
+  }
+  for (const auto& [id, callbacks] : events) {
+    if (mod_id && id != mod_id) continue;
+    const ffxii_save_event_fn fn = std::strcmp(event, "new_game") == 0 ? callbacks.new_game
+                                   : std::strcmp(event, "load") == 0 ? callbacks.load
+                                   : std::strcmp(event, "save") == 0 ? callbacks.save : nullptr;
+    if (!fn) continue;
+    const auto it = std::find_if(g_loaded.begin(), g_loaded.end(), [&](const Loaded& m) { return m.id == id; });
+    if (it != g_loaded.end()) fn(&it->api, stored_version);
+  }
+}
+
+void EmitRuntimeSaveEvents(const char* event, const char* mod_id, std::uint32_t stored_version) {
+  EmitNativeSaveEvent(event, mod_id, stored_version);
+#if FFXII_HAVE_WASMTIME
+  wasm::EmitSaveEvent(event, mod_id, stored_version);
+#endif
+}
 
 }  // namespace ffxii
