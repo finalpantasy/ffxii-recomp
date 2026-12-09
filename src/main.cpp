@@ -56,7 +56,9 @@ void Usage() {
                "  --set Name=Value  override a game setting (repeatable; last one wins)\n"
                "                    examples: Anisotropic=16, Shadow=High, DepthofField=Off,\n"
                "                    ScreenMode=SM_BORDERLESS, Resolution=3840x2160\n"
-               "                    enum values also accept their zero-based numeric index\n";
+               "                    enum values also accept their zero-based numeric index\n"
+               "       ffxii_recomp --settings-list\n"
+               "  --settings-list   print every setting and its accepted values, then exit\n";
 }
 
 // The mod loader reads FFXII_MODS_* (src/mods.cpp); a flag sets the same
@@ -82,6 +84,7 @@ int main(int argc, char** argv) {
   // bare by default. --exact-sse-flags or RECOMP_SSE_EXACT_FLAGS=1 tracks them.
   bool exact_flags = false;
   bool mods_list = false;
+  bool settings_list = false;
   if (const char* e = std::getenv("RECOMP_SSE_EXACT_FLAGS")) exact_flags = *e && *e != '0';
   for (int i = 1; i < argc; i++) {
     std::string arg = argv[i];
@@ -105,6 +108,8 @@ int main(int argc, char** argv) {
       SetSwitch("FFXII_MODS_LOG", "1");
     } else if (arg == "--mods-list") {
       mods_list = true;
+    } else if (arg == "--settings-list") {
+      settings_list = true;
     } else if (arg == "--no-overrides") {
       SetSwitch("FFXII_NO_OVERRIDES", "1");
     } else if (arg == "--no-native-mods") {
@@ -166,6 +171,10 @@ int main(int argc, char** argv) {
   recomp::sse::g_lazy_flags = !exact_flags && recomp::sse::kNativeSse;
   if (recomp::sse::g_lazy_flags) recomp::sse::EnsureHostMxcsr();
 #endif
+  if (settings_list) {
+    std::cout << ffxii::settings::List();
+    return 0;
+  }
   if (game_dir.empty()) {
     Usage();
     return 2;

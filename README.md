@@ -86,6 +86,7 @@ Format notes: [VBF archive](analysis/formats/vbf.md), [game text](analysis/forma
 | `--game-dir PATH`, `--exe PATH` | Game installation and executable |
 | `--fps N` | Frame rate, 60 or higher (needs `FrameLimit=60` in the game settings) |
 | `--set Name=Value` | Override a game setting; repeatable, last wins. Enum labels or zero-based indices, `Resolution=WIDTHxHEIGHT`, and signed integers are supported |
+| `--settings-list` | Print all setting names and accepted values, then exit without launching the game |
 | `--fps-overlay` | Show presented fps and the slowest frame |
 | `--interp`, `--interp-no-pace`, `--interp-t T` | Interpolated in-between frames (experimental) |
 | `--mods-dir PATH`, `--mods-disable a,b`, `--mods-log`, `--mods-watch` | Mod folder, disabled mods, file-open log, hot reload |

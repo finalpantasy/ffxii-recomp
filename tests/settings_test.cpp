@@ -1,5 +1,6 @@
 #include "../src/settings.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -32,6 +33,13 @@ static void Bad(const char* argument) {
 }
 
 int main() {
+  const std::string list = ffxii::settings::List();
+  CHECK(std::count(list.begin(), list.end(), '\n') == 31);
+  CHECK(list.find("Anisotropic: 1 (0), 2 (1), 4 (2), 8 (3), 16 (4)") != std::string::npos);
+  CHECK(list.find("Resolution: WIDTHxHEIGHT") != std::string::npos);
+  CHECK(list.find("MouseSensityX: signed 32-bit integer") != std::string::npos);
+  CHECK(list.find("LastY: signed 32-bit integer\n") != std::string::npos);
+
   CHECK(Good("Anisotropic=16").index == 6);
   CHECK(Good("Anisotropic=16").value == 4);
   CHECK(Good("Anisotropic=4").value == 2);

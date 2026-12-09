@@ -90,6 +90,27 @@ bool Resolution(std::string_view text, std::uint32_t& value) {
 
 }  // namespace
 
+std::string List() {
+  std::string out;
+  for (const Definition& definition : kDefinitions) {
+    out += definition.name;
+    out += ": ";
+    if (definition.resolution) {
+      out += "WIDTHxHEIGHT (640..65535 x 360..65535)";
+    } else if (definition.values) {
+      for (std::uint32_t i = 0; i < definition.value_count; ++i) {
+        if (i) out += ", ";
+        out += definition.values[i];
+        out += " (" + std::to_string(i) + ")";
+      }
+    } else {
+      out += "signed 32-bit integer";
+    }
+    out += '\n';
+  }
+  return out;
+}
+
 bool ParseOverride(std::string_view argument, Override& out, std::string& error) {
   const std::size_t equals = argument.find('=');
   if (equals == std::string_view::npos || equals == 0 || equals + 1 == argument.size()) {

@@ -14,6 +14,7 @@ struct Override {
   std::string requested;
 };
 
+std::string List();
 bool ParseOverride(std::string_view argument, Override& out, std::string& error);
 std::uint32_t ValueFor(std::span<const Override> overrides, std::uint32_t index,
                        std::uint32_t incoming);
