@@ -309,7 +309,18 @@ return "none""#))?;
 /// (cancel) first, B only when A changed nothing, until the flag word is back to
 /// its value before the talk. A blind B would accept a fare or a shop quantity.
 pub fn talk(c: &mut Client, id: u32, open: bool, shot: Option<&std::path::Path>) -> Result<String, String> {
-    let [tx, tz, ox, oz] = talk_point(c, id)?;
+    // Objects spawn a few seconds after a map loads (Archades counters, c108): wait
+    // up to 10 s for an unplaced target before giving up.
+    let mut tries = 0;
+    let [tx, tz, ox, oz] = loop {
+        match talk_point(c, id) {
+            Err(e) if e.contains("unplaced") && tries < 10 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+            r => break r?,
+        }
+    };
     let p = pos(c)?;
     let sides: Vec<[f64; 2]> = if ox != 0.0 || oz != 0.0 {
         vec![[ox, oz]]

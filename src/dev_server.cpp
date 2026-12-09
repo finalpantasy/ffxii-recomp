@@ -515,7 +515,18 @@ void Serve(int port) {
   a.sin_family = AF_INET;
   a.sin_port = htons(uint16_t(port));
   a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  if (ls == INVALID_SOCKET || bind(ls, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0 || listen(ls, 4) != 0) {
+  // A game stopped just before this one can hold the port for a few seconds
+  // (c312, c501 ran with no dev port): retry the bind for up to 30 s.
+  bool bound = false;
+  for (int i = 0; ls != INVALID_SOCKET && i < 60; ++i) {
+    if (bind(ls, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0 && listen(ls, 4) == 0) {
+      bound = true;
+      break;
+    }
+    if (i == 0) std::fprintf(stderr, "[dev] port %d busy, retrying\n", port);
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  }
+  if (!bound) {
     std::fprintf(stderr, "[dev] cannot listen on 127.0.0.1:%d\n", port);
     return;
   }

@@ -576,7 +576,10 @@ fn port_free(port: u16, secs: u64) -> bool {
     let t = Instant::now();
     loop {
         let s = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-        if TcpStream::connect_timeout(&s, Duration::from_millis(300)).is_err() {
+        // Free means bindable: a dying game can refuse connects while its socket
+        // still holds the port, and the next game then logs "cannot listen" and
+        // runs with no dev port (c312, c501).
+        if TcpStream::connect_timeout(&s, Duration::from_millis(300)).is_err() && std::net::TcpListener::bind(s).is_ok() {
             return true;
         }
         if t.elapsed().as_secs() >= secs {
