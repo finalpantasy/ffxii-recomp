@@ -41,9 +41,11 @@ Live game (needs a recomp started with FFXII_DEVPORT):
                                turn until it is the talk target; counters from the customer
                                side. open: press B, save the shot, close with A (then B for
                                plain text) so no fare or shop default is accepted
-  warp <map hex> [ent] [armed] load map (ids: analysis maps.tsv) at entrance ent by
-                               exiting to title and reloading the newest save;
-                               armed: only arm it for the next map load
+  warp <map hex> [ent] [armed|slow]  load map (ids: maps.tsv) at entrance ent; from the
+                               field through the game's own map change (5-25 s, keeps
+                               the live party and story); else, or with slow, by exit
+                               to title and reloading the newest save; armed: only
+                               arm the reload for the next map load
   tp <x> <z> [y]               teleport in hops of 1.5 units (pauses,
                                rewrites the position
                                record, runs one frame)
@@ -685,12 +687,10 @@ fn main() {
                 })(),
                 "warp" => {
                     match u32::from_str_radix(need(0, "map hex").trim_start_matches("0x"), 16) {
-                        Ok(m) => walk::warp(
-                            &mut c,
-                            m,
-                            a(1).and_then(|s| s.parse().ok()).unwrap_or(0),
-                            a(2) != Some("armed"),
-                        ),
+                        Ok(m) => {
+                            let ent = a(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+                            walk::warp_any(&mut c, m, ent, a(2) == Some("armed"), a(2) == Some("slow"))
+                        }
                         Err(e) => Err(e.to_string()),
                     }
                 }

@@ -153,6 +153,72 @@ fn tap(c: &mut Client, bits: u16) -> Result<String, String> {
     c.req(&format!("tap {bits:x} 3 4"), None)
 }
 
+/// Luau for the fast warp: the field tick 0x248030 calls the game's own
+/// map-change request 0x314440(map, entrance, 10, 1) (what the map script's
+/// change-map opcode calls, from 0x28027C, 0x31A0F1, 0x3318E5) on the game
+/// thread when FW is set. FWR gets "ret 0" when the request is taken and
+/// "ret 1" when it is refused (a load already running).
+const FAST_HOOK: &str = r#"
+if not FWH then
+  FWR = "idle"
+  FWH = ffxii.hook(0x248030, function(cpu, original)
+    if FW then
+      local a = FW; FW = nil
+      local ok, r = pcall(ffxii.call, cpu, 0x314440, a[1], a[2], 10, 1)
+      FWR = ok and ("ret " .. tostring(r)) or ("error " .. tostring(r))
+    end
+    original(cpu)
+  end)
+end
+return FWH
+"#;
+
+/// Changes map from the field through the game's own map-change request:
+/// no title round trip, the party, items and story stay as they are in
+/// memory (c292: 5-23 s per map against 28-110 s for the reload warp).
+pub fn warp_fast(c: &mut Client, map: u32, ent: u32) -> Result<String, String> {
+    lua(c, FAST_HOOK)?;
+    lua(c, &format!("FWR = 'pending'; FW = {{0x{map:X}, {ent}}}; return true"))?;
+    let t = Instant::now();
+    loop {
+        if t.elapsed().as_secs() > 150 {
+            return Err(format!("warp: map 0x{map:X} not reached after 150 s (flags {})", flags(c)?));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let s = lua(c, "return string.format('%X %s', ffxii.read_u32(0x2164280 + 0x1244), FWR)")?;
+        let mut it = s.split_whitespace();
+        let now = it.next().unwrap_or("");
+        let res: Vec<&str> = it.collect();
+        match res.join(" ").as_str() {
+            "pending" => continue,
+            "ret 0" => {}
+            // Refused while the last load or an arrival script still runs
+            // (c488: a request 1 s after landing on 0x31D): ask again.
+            "ret 1" if t.elapsed().as_secs() < 40 => {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                lua(c, &format!("FWR = 'pending'; FW = {{0x{map:X}, {ent}}}; return true"))?;
+                continue;
+            }
+            r => return Err(format!("warp: the game refused the map change ({r}); wait for the current load to end")),
+        }
+        if now != format!("{map:X}") {
+            continue;
+        }
+        let f = flags(c)?;
+        if f != "400" && f != "0" && f != "41" {
+            continue;
+        }
+        if let Ok(p) = pos(c) {
+            if p[0] != 0.0 || p[2] != 0.0 {
+                return Ok(format!(
+                    "warped to map 0x{map:X} entrance {ent} in {:.1} s: player {:.2} {:.2} {:.2}\n",
+                    t.elapsed().as_secs_f64(), p[0], p[1], p[2]
+                ));
+            }
+        }
+    }
+}
+
 /// Arms the warp for the next map load. With `reload`, also goes through
 /// Exit to Title (pause menu) and loads the first save slot entry, so the
 /// warp happens now; the save the game reloads decides party and items.
@@ -381,4 +447,31 @@ pub fn talk(c: &mut Client, id: u32, open: bool, shot: Option<&std::path::Path>)
         }
     }
     Err(format!("{out}, still open (flags {}){}", flags(c)?, shot_err.map(|e| format!("; shot failed: {e}")).unwrap_or_default()))
+}
+
+/// In the field with control: field flags and a placed player.
+pub fn in_field(c: &mut Client) -> bool {
+    matches!(flags(c).as_deref(), Ok("400") | Ok("0")) && pos(c).is_ok()
+}
+
+/// A placed player (field or a field battle, flags 41): the field tick runs,
+/// so the fast map change can be asked for.
+fn placed(c: &mut Client) -> bool {
+    pos(c).map_or(false, |p| p[0] != 0.0 || p[2] != 0.0)
+}
+
+/// `warp` for the CLI and MCP: `armed` only arms the reload hook, `slow`
+/// forces the title reload; otherwise the fast field map change when the
+/// player is in the field, and the reload from anywhere else.
+pub fn warp_any(c: &mut Client, map: u32, ent: u32, armed: bool, slow: bool) -> Result<String, String> {
+    if armed {
+        warp(c, map, ent, false)
+    } else if !slow && placed(c) {
+        match warp_fast(c, map, ent) {
+            Err(e) if e.contains("refused") && in_field(c) => warp(c, map, ent, true),
+            r => r,
+        }
+    } else {
+        warp(c, map, ent, true)
+    }
 }
