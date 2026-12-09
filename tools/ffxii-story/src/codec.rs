@@ -46,10 +46,19 @@ pub fn decode(blob: &[u8]) -> Result<Save, String> {
     let actual = crc32(&image[CRC_START..CRC_END]);
     let stored = read_u32(&image, 0)?;
     let mirror = read_u32(&image, CRC_END)?;
-    if stored != actual || mirror != actual {
+    if stored != mirror {
         return Err(format!(
             "save checksum mismatch: computed {actual:08X}, header {stored:08X}, mirror {mirror:08X}"
         ));
+    }
+    if stored != actual {
+        // The original game's autosave (slot 000) takes its CRC over the primary
+        // buffer 0x2164280 but writes header fields +0x4C/+0x50/+0x54 into the
+        // alternate buffer 0x21BA940 (builder 0x583D60), so its stored CRC never
+        // matches the file. The game does not check it on load; encode() rewrites it.
+        eprintln!(
+            "warning: stored CRC {stored:08X} != computed {actual:08X} (normal for autosave slot 000)"
+        );
     }
     Ok(Save { image, rotation })
 }
