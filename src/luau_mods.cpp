@@ -70,11 +70,15 @@ class Mod {
   int fixed = 0;  // L's stack height
   std::vector<size_t> slots;
   bool warned = false;
+  bool loading = false;
   // Eval: E is the sandboxed thread whose globals every eval chunk shares
   // (0 until the first Eval); capture collects print/ffxii.log lines while
   // an Eval runs.
   lua_State* E = nullptr;
   std::string* capture = nullptr;
+  int new_game_ref = -1;
+  int load_ref = -1;
+  int save_ref = -1;
 
   void Log(const std::string& s) const {
     if (capture) {
@@ -498,6 +502,24 @@ int SaveSet(lua_State* L) {
   return 0;
 }
 
+int SaveOn(lua_State* L) {
+  Mod* m = ModOf(L);
+  luaL_checktype(L, 1, LUA_TFUNCTION);
+  if (!m->loading || lua_gettop(m->L) != m->fixed)
+    luaL_error(L, "save callbacks can only be registered while the script loads");
+  const char* event = lua_tostring(L, lua_upvalueindex(1));
+  if (event && std::strncmp(event, "on_", 3) == 0) event += 3;
+  int* slot = std::strcmp(event, "new_game") == 0 ? &m->new_game_ref
+              : std::strcmp(event, "load") == 0 ? &m->load_ref
+              : std::strcmp(event, "save") == 0 ? &m->save_ref : nullptr;
+  if (!slot) luaL_error(L, "unknown save event");
+  lua_xpush(L, m->L, 1);
+  if (*slot >= 0) lua_unref(m->L, *slot);
+  *slot = lua_ref(m->L, -1);
+  lua_pop(m->L, 1);
+  return 0;
+}
+
 int LogFn(lua_State* L) {
   std::string line;
   const int n = lua_gettop(L);
@@ -538,6 +560,11 @@ void OpenApi(lua_State* L, Mod* m) {
   lua_setfield(L, -2, "get");
   lua_pushcfunction(L, SaveSet, "save.set");
   lua_setfield(L, -2, "set");
+  for (const char* event : {"on_new_game", "on_load", "on_save"}) {
+    lua_pushstring(L, event);
+    lua_pushcclosure(L, SaveOn, event, 1);
+    lua_setfield(L, -2, event);
+  }
   lua_setfield(L, -2, "save");
   lua_setglobal(L, "ffxii");
   lua_pushcfunction(L, LogFn, "print");
@@ -587,6 +614,11 @@ bool RunChunk(Mod* m, const std::string& name, const std::string& src, const Opt
   }
   if (opt.native && NativeSupported()) luau_codegen_compile(T, -1);
   std::lock_guard<std::recursive_mutex> lock(m->mu);
+  struct Loading {
+    bool& value;
+    ~Loading() { value = false; }
+  } loading{m->loading};
+  m->loading = true;
   if (lua_pcall(T, 0, 0, 0) != LUA_OK) {
     err = name + ": " + (lua_tostring(T, -1) ? lua_tostring(T, -1) : "error");
     return false;
@@ -615,6 +647,31 @@ std::shared_ptr<Mod> NewMod(const ffxii_api* api, const Options& opt) {
 void SetSaveHandlers(SaveRead read, SaveWrite write) {
   g_save_read = std::move(read);
   g_save_write = std::move(write);
+}
+
+void EmitSaveEvent(const char* event, const char* mod_id, std::uint32_t stored_version) {
+  std::vector<std::shared_ptr<Mod>> mods;
+  {
+    std::lock_guard<std::mutex> lock(g_alive_mu);
+    mods = g_alive;
+  }
+  for (const auto& m : mods) {
+    if (mod_id && std::strcmp(mod_id, m->api->mod_id) != 0) continue;
+    const int ref = std::strcmp(event, "new_game") == 0 ? m->new_game_ref
+                    : std::strcmp(event, "load") == 0 ? m->load_ref
+                    : std::strcmp(event, "save") == 0 ? m->save_ref : -1;
+    if (ref < 0) continue;
+    std::lock_guard<std::recursive_mutex> lock(m->mu);
+    lua_State* L = m->H;
+    lua_getref(L, ref);
+    const bool load = std::strcmp(event, "load") == 0;
+    if (load) lua_pushnumber(L, stored_version);
+    if (lua_pcall(L, load ? 1 : 0, 0, 0) != LUA_OK) {
+      m->Log(std::string(event) + " callback error: " +
+             (lua_tostring(L, -1) ? lua_tostring(L, -1) : "?"));
+      lua_pop(L, 1);
+    }
+  }
 }
 
 bool NativeSupported() { return luau_codegen_supported() != 0; }

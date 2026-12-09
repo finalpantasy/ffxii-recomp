@@ -47,13 +47,38 @@ int main() {
     assert(ffxii.save.get('nested')[2].ok == true)
     assert(ffxii.save.get('deleted') == nil)
     assert(ffxii.save.get('missing') == nil)
+    ffxii.save.on_new_game(function()
+      ffxii.save.set('new_seen', true)
+    end)
+    ffxii.save.on_load(function(version)
+      ffxii.save.set('load_seen', version)
+    end)
+    ffxii.save.on_save(function()
+      ffxii.save.set('save_seen', (ffxii.save.get('save_seen') or 0) + 1)
+    end)
   )", {true}, error);
   if (!mod) {
     std::fprintf(stderr, "%s\n", error.c_str());
     return 1;
   }
-  stored = {0};
+  ffxii::luau::EmitSaveEvent("load", "save-test", 7);
+  ffxii::luau::EmitSaveEvent("save", nullptr, 0);
+  ffxii::luau::EmitSaveEvent("new_game", nullptr, 0);
   std::string out;
+  if (!ffxii::luau::Eval(mod, "events", R"(
+    assert(ffxii.save.get('new_seen') == true)
+    assert(ffxii.save.get('load_seen') == 7)
+    assert(ffxii.save.get('save_seen') == 1)
+  )", out, error)) {
+    std::fprintf(stderr, "%s\n", error.c_str());
+    return 1;
+  }
+  if (ffxii::luau::Eval(mod, "late-registration", "ffxii.save.on_save(function() end)", out, error) ||
+      error.find("while the script loads") == std::string::npos) {
+    std::fprintf(stderr, "late callback registration was not rejected: %s\n", error.c_str());
+    return 1;
+  }
+  stored = {0};
   if (ffxii::luau::Eval(mod, "corrupt", "return ffxii.save.get('number')", out, error) ||
       error.find("truncated") == std::string::npos) {
     std::fprintf(stderr, "corrupt state was not rejected: %s\n", error.c_str());

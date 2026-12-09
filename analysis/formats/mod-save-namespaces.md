@@ -1,6 +1,6 @@
 # Design: per-mod save state and stable resource ids
 
-Status (2026-12-08): the sidecar container, the Luau get/set API and the runtime load/save integration work in game. A live round trip passed: a value set with `ffxii.save.set` was saved at a crystal into slot 001, written to `FFXII_001.mods`, and read back by `ffxii.save.get` in a fresh process after loading that slot ("Live round trip" below). Resource-id placement and script migration events are not integrated.
+Status (2026-12-08): the sidecar container, the Luau get/set API and the runtime load/save integration work in game. A live round trip passed: a value set with `ffxii.save.set` was saved at a crystal into slot 001, written to `FFXII_001.mods`, and read back by `ffxii.save.get` in a fresh process after loading that slot ("Live round trip" below). Script migration events are implemented and host-tested. Resource-id placement is not integrated.
 
 ## Constraints
 
@@ -42,8 +42,10 @@ The namespace is the mod id; a mod reads and writes only its own section.
   boolean, number, string and tables of these.
 - C ABI and WASM: one opaque byte blob per mod (`save_read`, `save_write`),
   appended to the API table so ABI version 1 modules keep working.
-- Events: `on_new_game`, `on_load(stored_version)`, `on_save`.
-  `stored_version` lets a mod migrate its own data.
+- Events: `ffxii.save.on_new_game(fn)`, `ffxii.save.on_load(fn)`, and
+  `ffxii.save.on_save(fn)`. Load passes the mod's stored `save_version`; save
+  runs before serialization, so writes in its callback are included. Register
+  callbacks while a script loads, not from hooks or later dev-port chunks.
 - `mod.ini`: `save_version = N`, and `save = required` for a mod whose saves are
   not usable without it. Loading such a save without the mod logs it and lists
   it in `mods-report.txt`.

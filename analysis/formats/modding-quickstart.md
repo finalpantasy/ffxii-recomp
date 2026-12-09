@@ -154,6 +154,23 @@ The hook gets `cpu`, `original` and the first four integer arguments (the values
 | `ffxii.read_u8` ... `read_u64`, `read_i8` ... `read_i32`, `read_f32`, `read_f64` | read guest memory at an address |
 | `ffxii.write_u8` ... `write_f64` | write guest memory |
 | `ffxii.log(text)`, `print(...)` | write to the game log as `[mod <id>]` |
+| `ffxii.save.get(key)`, `ffxii.save.set(key, value)` | read/write typed values in this mod's save namespace |
+| `ffxii.save.on_new_game(fn)`, `on_load(fn)`, `on_save(fn)` | register save-lifecycle callbacks while the script loads |
+
+```lua
+ffxii.save.on_load(function(stored_version)
+  if stored_version < 2 then
+    ffxii.save.set('times_loaded', 0) -- migrate this mod's old state
+  end
+  ffxii.save.set('times_loaded', ffxii.save.get('times_loaded') + 1)
+end)
+
+ffxii.save.on_save(function()
+  ffxii.save.set('last_party', {leader = 'Vaan', difficulty = 2})
+end)
+```
+
+Values may be nil, booleans, finite numbers, strings or nested tables. `on_load` receives this mod's stored `save_version`; `on_save` runs before the sidecar is serialized, so its writes are included. `on_new_game` clears the session's old mod state before its callback.
 
 Numbers are Luau doubles, so register and memory values above 2^53 lose their low bits. Game addresses (below 2^32) are exact.
 

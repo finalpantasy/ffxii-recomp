@@ -16,6 +16,10 @@
 #include "x86/lifted.h"
 #include "x86/runtime.h"
 
+namespace ffxii::luau {
+void EmitSaveEvent(const char* event, const char* mod_id, std::uint32_t stored_version);
+}
+
 namespace ffxii::save {
 namespace {
 
@@ -85,6 +89,8 @@ void AddRegisteredLocked() {
 }
 
 void LoadSlot(int slot) {
+  std::vector<std::pair<std::string, std::uint32_t>> loaded;
+  {
   std::lock_guard<std::mutex> lock(g_mu);
   g_slot = slot;
   g_state = State{};
@@ -108,7 +114,15 @@ void LoadSlot(int slot) {
                    stored.id.c_str(), stored.save_version, it->second.save_version);
   }
   AddRegisteredLocked();
+  for (const auto& [id, info] : g_registered) {
+    const auto stored = std::find_if(g_state.mods.begin(), g_state.mods.end(),
+                                     [&](const ModState& m) { return Fold(m.id) == id; });
+    loaded.emplace_back(info.id, stored == g_state.mods.end() ? info.save_version : stored->save_version);
+  }
   std::fprintf(stderr, "[save] slot %d: %zu mod state(s)\n", slot, g_state.mods.size());
+  }
+  for (const auto& [id, version] : loaded)
+    luau::EmitSaveEvent("load", id.c_str(), version);
 }
 
 void LoadHook(recomp::Ctx& c) {
@@ -123,12 +137,15 @@ void LoadHook(recomp::Ctx& c) {
 
 void NewGameHook(recomp::Ctx& c) {
   g_new_game_original(c);
-  std::lock_guard<std::mutex> lock(g_mu);
-  g_slot = -1;
-  g_pending_load = -1;
-  g_state = State{};
-  AddRegisteredLocked();
+  {
+    std::lock_guard<std::mutex> lock(g_mu);
+    g_slot = -1;
+    g_pending_load = -1;
+    g_state = State{};
+    AddRegisteredLocked();
+  }
   std::fprintf(stderr, "[save] new game: reset mod state\n");
+  luau::EmitSaveEvent("new_game", nullptr, 0);
 }
 
 }  // namespace
@@ -209,6 +226,7 @@ void FileClosed(const std::string& host_path, bool write_intent) {
     std::fprintf(stderr, "[save] not writing mod state: invalid or incomplete slot %d\n", slot);
     return;
   }
+  luau::EmitSaveEvent("save", nullptr, 0);
   std::lock_guard<std::mutex> lock(g_mu);
   g_slot = slot;
   std::string error;
