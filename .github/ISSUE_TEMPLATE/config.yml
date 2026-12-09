@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Modding quickstart
+    url: https://github.com/finalpantasy/ffxii-recomp/blob/main/analysis/formats/modding-quickstart.md
+    about: How mods are laid out, merged and loaded.
+  - name: Security report
+    url: https://github.com/finalpantasy/ffxii-recomp/security/advisories/new
+    about: Report sandbox escapes privately.

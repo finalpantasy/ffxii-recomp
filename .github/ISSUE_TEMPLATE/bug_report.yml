@@ -1,0 +1,40 @@
+name: Bug report
+description: Something in the recompiled game or the mod runtime does not behave like retail.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Do not attach game files, extracted assets or anything with your real name or user path in it.
+  - type: input
+    id: commit
+    attributes:
+      label: Commit
+      description: Output of `git rev-parse --short HEAD`, and whether SwARc has the full patch series.
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command line and environment
+      description: The exact command and any FFXII_* or RECOMP_* variables.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you saw, what retail does instead, and where in the game (area, story point, menu).
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: The last 50 lines of the log, plus any FATAL, unimplemented or import-audit line.
+      render: text
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options: [Boot or menus, Field or battle, Cutscene or movie, Audio, Input, Frame rate, Saves, Mods, Build, Other]

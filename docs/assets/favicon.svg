@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="t">
+  <title id="t">FFXII Recomp logo: a crystal inside a ring of twelve marks</title>
+  <defs>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f3d58e"/>
+      <stop offset="0.5" stop-color="#c99a45"/>
+      <stop offset="1" stop-color="#7c5a22"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#5fd4ff" stop-opacity="0.55"/>
+      <stop offset="0.6" stop-color="#2a7fd6" stop-opacity="0.15"/>
+      <stop offset="1" stop-color="#2a7fd6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="f1" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#e6fbff"/>
+      <stop offset="1" stop-color="#7fdcff"/>
+    </linearGradient>
+    <linearGradient id="f2" x1="1" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#6cc8f5"/>
+      <stop offset="1" stop-color="#2e86d4"/>
+    </linearGradient>
+    <linearGradient id="f3" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3f9be0"/>
+      <stop offset="1" stop-color="#1b4fa3"/>
+    </linearGradient>
+    <linearGradient id="f4" x1="1" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1d5bb3"/>
+      <stop offset="1" stop-color="#0b2257"/>
+    </linearGradient>
+  </defs>
+  <circle cx="256" cy="256" r="200" fill="url(#glow)"/>
+  <!-- ring of twelve -->
+  <circle cx="256" cy="256" r="222" fill="none" stroke="url(#gold)" stroke-width="9"/>
+  <circle cx="256" cy="256" r="196" fill="none" stroke="#c99a45" stroke-opacity="0.45" stroke-width="2"/>
+  <g fill="url(#gold)">
+    <g id="tick"><path d="M256 18 l9 16 -9 16 -9 -16z"/></g>
+    <use href="#tick" transform="rotate(30 256 256)"/>
+    <use href="#tick" transform="rotate(60 256 256)"/>
+    <use href="#tick" transform="rotate(90 256 256)"/>
+    <use href="#tick" transform="rotate(120 256 256)"/>
+    <use href="#tick" transform="rotate(150 256 256)"/>
+    <use href="#tick" transform="rotate(180 256 256)"/>
+    <use href="#tick" transform="rotate(210 256 256)"/>
+    <use href="#tick" transform="rotate(240 256 256)"/>
+    <use href="#tick" transform="rotate(270 256 256)"/>
+    <use href="#tick" transform="rotate(300 256 256)"/>
+    <use href="#tick" transform="rotate(330 256 256)"/>
+  </g>
+  <!-- circuit traces: the code path into the crystal -->
+  <g fill="none" stroke="#5fd4ff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="0.9">
+    <path d="M178 256 H122 L100 234 H78"/>
+    <path d="M334 256 H390 L412 278 H434"/>
+    <path d="M206 168 L170 132 H136"/>
+    <path d="M306 344 L342 380 H376"/>
+  </g>
+  <g fill="#0b1630" stroke="#5fd4ff" stroke-width="4">
+    <circle cx="78" cy="234" r="8"/>
+    <circle cx="434" cy="278" r="8"/>
+    <circle cx="136" cy="132" r="8"/>
+    <circle cx="376" cy="380" r="8"/>
+  </g>
+  <!-- crystal -->
+  <g stroke="#0b1630" stroke-width="3" stroke-linejoin="round">
+    <path d="M256 70 L178 256 L236 266 Z" fill="url(#f1)"/>
+    <path d="M256 70 L334 256 L236 266 Z" fill="url(#f2)"/>
+    <path d="M178 256 L256 442 L236 266 Z" fill="url(#f3)"/>
+    <path d="M334 256 L256 442 L236 266 Z" fill="url(#f4)"/>
+  </g>
+  <path d="M256 70 L236 266 L256 442" fill="none" stroke="#ffffff" stroke-opacity="0.55" stroke-width="2"/>
+  <path d="M244 128 L226 182" stroke="#ffffff" stroke-opacity="0.8" stroke-width="5" stroke-linecap="round"/>
+</svg>

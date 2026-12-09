@@ -1,0 +1,17 @@
+html,body{margin:0;padding:0;overflow:hidden}
+.card{position:relative;overflow:hidden;color:#f4ead4;
+  background:radial-gradient(ellipse at 22% 50%,#123a6e 0%,#0a1a38 45%,#060c1c 100%);
+  font-family:"Palatino Linotype","Book Antiqua",Georgia,serif}
+.card:before{content:"";position:absolute;inset:0;
+  background-image:radial-gradient(#ffffff55 1px,transparent 1.5px),radial-gradient(#9fd8ff40 1px,transparent 1.5px);
+  background-size:97px 89px,61px 53px;background-position:13px 7px,41px 29px;opacity:.55}
+.card:after{content:"";position:absolute;left:0;right:0;bottom:0;height:6px;
+  background:linear-gradient(90deg,#7c5a22,#f3d58e,#c99a45,#7c5a22)}
+.row{position:relative;display:flex;align-items:center;height:100%;box-sizing:border-box}
+.title{font-size:var(--t);letter-spacing:.08em;font-weight:600;line-height:1;
+  background:linear-gradient(180deg,#fff6dc 0%,#f3d58e 55%,#b9873a 100%);-webkit-background-clip:text;color:transparent}
+.title b{font-weight:600;color:transparent}
+.sub{font-family:"Segoe UI",system-ui,sans-serif;color:#cfe6ff;font-size:var(--s);letter-spacing:.02em;margin-top:var(--g)}
+.tags{display:flex;gap:12px;margin-top:calc(var(--g)*1.6);font-family:"Segoe UI",system-ui,sans-serif}
+.tags span{border:1px solid #5fd4ff88;color:#bfeaff;border-radius:999px;padding:6px 16px;font-size:var(--k);background:#0b1f40aa}
+.rule{width:120px;height:2px;margin-top:var(--g);background:linear-gradient(90deg,#f3d58e,transparent)}

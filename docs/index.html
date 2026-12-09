@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FFXII Recomp: native static recompilation of Final Fantasy XII: The Zodiac Age</title>
+<meta name="description" content="FFXII Recomp is an open-source static recompilation of Final Fantasy XII: The Zodiac Age for PC. Native x86-64 code, 120+ fps at normal game speed, and an open modding runtime with Luau, WebAssembly and C mods.">
+<meta name="keywords" content="FFXII, Final Fantasy XII, The Zodiac Age, recomp, static recompilation, PC port, high fps, 120 fps, modding, Luau, WebAssembly, reverse engineering">
+<link rel="canonical" href="https://finalpantasy.github.io/ffxii-recomp/">
+<link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+<meta name="theme-color" content="#0a1a38">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="FFXII Recomp">
+<meta property="og:title" content="FFXII Recomp: Final Fantasy XII: The Zodiac Age, recompiled to native code">
+<meta property="og:description" content="Open-source static recompilation of The Zodiac Age: native code, 120+ fps at normal speed, and open modding.">
+<meta property="og:url" content="https://finalpantasy.github.io/ffxii-recomp/">
+<meta property="og:image" content="https://finalpantasy.github.io/ffxii-recomp/assets/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="FFXII Recomp logo: a crystal inside a ring of twelve marks">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="FFXII Recomp">
+<meta name="twitter:description" content="Final Fantasy XII: The Zodiac Age, statically recompiled to native code, with open modding.">
+<meta name="twitter:image" content="https://finalpantasy.github.io/ffxii-recomp/assets/social-preview.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareSourceCode",
+  "name": "FFXII Recomp",
+  "description": "Static recompilation of Final Fantasy XII: The Zodiac Age (Steam, Windows, 1.0.4.0) into native C++, with an open modding runtime.",
+  "url": "https://finalpantasy.github.io/ffxii-recomp/",
+  "codeRepository": "https://github.com/finalpantasy/ffxii-recomp",
+  "programmingLanguage": ["C++", "C", "Rust", "Luau"],
+  "runtimePlatform": "Windows x64",
+  "license": "https://opensource.org/licenses/MIT",
+  "keywords": "static recompilation, Final Fantasy XII, The Zodiac Age, PC port, modding, high frame rate",
+  "image": "https://finalpantasy.github.io/ffxii-recomp/assets/social-preview.png"
+}
+</script>
+<style>
+:root{--gold:#e7c57a;--ink:#e9eef7;--muted:#9fb4d0;--bg:#060c1c;--card:#0d1a36;--line:#1d3460;--cyan:#5fd4ff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 "Segoe UI",system-ui,-apple-system,sans-serif}
+a{color:var(--cyan)}
+header{background:radial-gradient(ellipse at 25% 40%,#123a6e 0%,#0a1a38 50%,var(--bg) 100%);border-bottom:4px solid #c99a45}
+.wrap{max-width:1080px;margin:0 auto;padding:0 24px}
+.hero{display:flex;gap:40px;align-items:center;padding:64px 0 56px;flex-wrap:wrap}
+.hero img{width:220px;height:220px}
+h1{font-family:"Palatino Linotype","Book Antiqua",Georgia,serif;font-size:clamp(40px,6vw,68px);letter-spacing:.06em;margin:0;line-height:1.05;
+  background:linear-gradient(180deg,#fff6dc,#f3d58e 55%,#b9873a);-webkit-background-clip:text;background-clip:text;color:transparent}
+.lead{font-size:20px;color:#cfe6ff;max-width:620px;margin:14px 0 22px}
+.btn{display:inline-block;padding:11px 22px;border-radius:8px;font-weight:600;text-decoration:none;margin:0 10px 10px 0}
+.btn.p{background:var(--gold);color:#1a1205}
+.btn.s{border:1px solid var(--cyan);color:var(--cyan)}
+h2{font-family:"Palatino Linotype",Georgia,serif;color:var(--gold);font-size:30px;margin:56px 0 16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px}
+.card h3{margin:0 0 6px;font-size:18px;color:#fff}
+.card p{margin:0;color:var(--muted);font-size:15.5px}
+figure{margin:0}
+figure img{width:100%;border-radius:12px;border:1px solid var(--line)}
+figcaption{color:var(--muted);font-size:14px;margin-top:6px}
+ul{padding-left:20px}
+li{margin:4px 0}
+code{background:#13254a;padding:1px 6px;border-radius:4px;font-size:15px}
+footer{border-top:1px solid var(--line);margin-top:64px;padding:28px 0 40px;color:var(--muted);font-size:14px}
+</style>
+</head>
+<body>
+<header><div class="wrap hero">
+  <img src="assets/logo.svg" alt="FFXII Recomp logo: a crystal inside a ring of twelve marks">
+  <div>
+    <h1>FFXII RECOMP</h1>
+    <p class="lead">Final Fantasy XII: The Zodiac Age, statically recompiled from its x86-64 executable to native C++. No emulator and no JIT, with high frame rates at normal game speed and an open modding runtime.</p>
+    <a class="btn p" href="https://github.com/finalpantasy/ffxii-recomp">View on GitHub</a>
+    <a class="btn s" href="https://github.com/finalpantasy/ffxii-recomp/blob/main/analysis/formats/modding-quickstart.md">Modding quickstart</a>
+  </div>
+</div></header>
+
+<main class="wrap">
+  <h2>What it is</h2>
+  <div class="grid">
+    <div class="card"><h3>Native code</h3><p>The retail Steam executable (1.0.4.0) is lifted ahead of time to C++ by the SwARc lifter and compiled with clang. Every integer and SSE instruction form in the game is checked against the real CPU.</p></div>
+    <div class="card"><h3>120+ fps, normal speed</h3><p>Run at 120, 144, 165, 240 or any rate from 60 up. The game updates every displayed frame and keeps 60 ticks a second, without interpolated frames.</p></div>
+    <div class="card"><h3>Open modding</h3><p>File overrides with priorities, text and data merging between mods, Luau scripts, WebAssembly modules and native DLLs that can hook any game function.</p></div>
+    <div class="card"><h3>Bring your own game</h3><p>The repository contains no game code or assets. You build it from your own Steam copy of The Zodiac Age.</p></div>
+  </div>
+
+  <h2>Screenshots</h2>
+  <figure>
+    <img src="https://github.com/finalpantasy/ffxii-recomp/releases/download/screenshots/ffxii-recomp-field.png" alt="The recompiled game in the field: the party at a save crystal on a cliff" loading="lazy">
+    <figcaption>The recompiled Windows build, loading a Steam save, at 800x600 test settings.</figcaption>
+  </figure>
+
+  <h2>Status</h2>
+  <p>Developer preview. Building it takes a developer setup; there is no packaged release yet. Tested so far:</p>
+  <ul>
+    <li>Boot, the opening movie, New Game and loading existing Steam saves.</li>
+    <li>Field play, NPC dialog, menus, battles, cutscenes with subtitles and autosaves.</li>
+    <li>60 fps through heavy fights, and 120 to 165 fps in the field at unchanged game speed.</li>
+    <li>Audio, keyboard, mouse and XInput pads.</li>
+    <li>Late-game areas and the ending sequence loaded from save checkpoints with no crash.</li>
+  </ul>
+
+  <h2>Modding</h2>
+  <p>Each mod is a folder with a <code>mod.ini</code>. Mods that change the same text or data file are merged string by string and field by field, and <code>--mods-list</code> reports every overlap. Scripts run in a sandbox that blocks the host (files, network, processes) but not the game. See the <a href="https://github.com/finalpantasy/ffxii-recomp/blob/main/analysis/formats/modding-quickstart.md">quickstart</a> and the <a href="https://github.com/finalpantasy/ffxii-recomp/tree/main/examples">examples</a>.</p>
+</main>
+
+<footer><div class="wrap">
+  FFXII Recomp is an independent fan project released under the MIT License. It is not affiliated with or endorsed by Square Enix. Final Fantasy is a trademark of Square Enix Holdings Co., Ltd. You need your own legally obtained copy of the game.
+</div></footer>
+</body>
+</html>
