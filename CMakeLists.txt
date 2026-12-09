@@ -39,7 +39,7 @@ add_executable(movie_channel_map_test audio/movie_channel_map_test.cpp)
 target_compile_features(movie_channel_map_test PRIVATE cxx_std_20)
 add_test(NAME movie_channel_map COMMAND movie_channel_map_test)
 
-add_executable(save_state_test tests/save_state_test.cpp src/save_state.cpp)
+add_executable(save_state_test tests/save_state_test.cpp src/save_state.cpp src/save_remap.cpp)
 target_include_directories(save_state_test PRIVATE src)
 target_compile_features(save_state_test PRIVATE cxx_std_20)
 add_test(NAME save_state COMMAND save_state_test)
@@ -154,7 +154,7 @@ if(TARGET ffxii_wasm_mods AND CMAKE_C_COMPILER_ID MATCHES "Clang")
 endif()
 
 if(EXISTS "${FFXII_GENERATED_DIR}/table.cpp")
-    recomp_add_lifted(ffxii_lifted "${FFXII_GENERATED_DIR}" src/mods.cpp src/fps_menu.cpp src/mod_index.cpp ${FFXII_TEXT_SOURCES} src/probe.cpp src/frame_rate.cpp src/watch.cpp src/cbscan.cpp src/direct_hooks.cpp src/overrides.cpp src/save_state.cpp src/save_runtime.cpp src/entry_trace.cpp)
+    recomp_add_lifted(ffxii_lifted "${FFXII_GENERATED_DIR}" src/mods.cpp src/fps_menu.cpp src/mod_index.cpp ${FFXII_TEXT_SOURCES} src/probe.cpp src/frame_rate.cpp src/watch.cpp src/cbscan.cpp src/direct_hooks.cpp src/overrides.cpp src/save_state.cpp src/save_runtime.cpp src/save_remap.cpp src/entry_trace.cpp)
     # MSYS2 clang 23's SLP vectorizer crashes (access violation) on many
     # lifted functions once XMM registers live in locals (2026-11-26:
     # f_007422F0, f_007AF740, f_007651F0 and others), so generated files

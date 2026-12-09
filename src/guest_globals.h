@@ -84,6 +84,10 @@ inline constexpr Global<Mat4> kRenderView2{0x2AED5C0};
 // makes 0x32C910 run the camera reset 0x32DC00).
 inline constexpr Global<uint16_t> kPadButtons{0x2AD9E18};
 
+// --- Save ---
+// Decrypted save block after a load (analysis/formats/save.md).
+inline constexpr Global<uint8_t> kSaveBlock{0x2164280};
+
 // --- Archive ---
 // The VBF archive manager singleton (created by 0x19B190).
 inline constexpr Global<uint64_t> kVbfManager{0x1F81110};

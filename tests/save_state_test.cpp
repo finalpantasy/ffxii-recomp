@@ -1,5 +1,7 @@
 #include "save_state.h"
 
+#include "save_remap.h"
+
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -123,13 +125,37 @@ void FileLifecycle() {
   Expect(!Load(slot, vanilla, loaded, error), "malformed sidecar rejected");
 }
 
+void ResourceRemapping() {
+  std::vector<std::uint8_t> save(353936, 0);
+  const auto put = [&](std::size_t at, std::uint16_t value) {
+    save[at] = std::uint8_t(value);
+    save[at + 1] = std::uint8_t(value >> 8);
+  };
+  const std::size_t first = 0x2200 + 0x58;
+  const std::size_t second = 0x4E68C + 39 * 0x1C8 + 0x60;
+  put(first, 0x122D);
+  put(second, 0x122D);
+  put(first + 2, 0x1001);
+  const std::map<std::string, std::uint32_t> stored{{"battle|p 13 |mod.item", 557}};
+  const std::map<std::string, std::uint32_t> current{{"battle|p 13 |mod.item", 558}};
+  Expect(RemapEquipment(save, stored, current) == 2, "both equipment tables remap");
+  Expect((save[first] | save[first + 1] << 8) == 0x122E, "first table remapped");
+  Expect((save[second] | save[second + 1] << 8) == 0x122E, "second table remapped");
+  Expect((save[first + 2] | save[first + 3] << 8) == 0x1001, "unrelated item unchanged");
+  Expect(RemapEquipment(save, stored, current) == 0, "remap is idempotent");
+  Expect(RemapEquipment(save, stored, {}) == 0, "missing current mapping is preserved");
+  std::vector<std::uint8_t> older(321168, 0);
+  Expect(RemapEquipment(older, stored, current) == 0, "older layout refused");
+}
+
 }  // namespace
 
 int main() {
   try {
     HashAndRoundTrip();
     FileLifecycle();
-    std::cout << "save state: 2 test groups passed\n";
+    ResourceRemapping();
+    std::cout << "save state: 3 test groups passed\n";
     return 0;
   } catch (const std::exception& error) {
     std::cerr << "save state test failed: " << error.what() << '\n';

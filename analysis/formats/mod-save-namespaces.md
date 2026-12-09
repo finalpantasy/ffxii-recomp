@@ -89,6 +89,20 @@ number, per archive path and table. Enable it with `--stable-ids` or
    Only equipment is known. Until the inventory and other holders are mapped,
    report a mismatch and do not rewrite.
 
+### Known-field migration
+
+At load, a changed saved mapping can rewrite the five equipment IDs in both
+40-record character tables of the modern 353,936-byte save layout. Only IDs with
+both saved and current mappings are touched; missing mappings and the older
+321,168-byte layout are preserved and reported, not guessed. Other fields remain
+unknown until they are mapped.
+
+Live migration test (`c2018/dev-7761.log`): the saved sidecar mapped
+`stabletest.item` to 557 and the current registry to 558. Loading logged the
+change and remapped Vaan's equipped item from 0x122D to 0x122E, retaining Attack
+123. A give query on 0x122E returned 0 because inventory counts are not yet
+remapped; this is a known limitation, not hidden by the equipment proof.
+
 ### Removal
 
 The current `remove` line shrinks the list, and the report warns when later

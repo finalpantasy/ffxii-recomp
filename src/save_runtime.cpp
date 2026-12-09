@@ -1,5 +1,7 @@
 #include "save_runtime.h"
 
+#include "guest_globals.h"
+#include "save_remap.h"
 #include "stable_ids.h"
 
 #include <algorithm>
@@ -67,10 +69,15 @@ int FileSlot(const std::string& path) {
   return std::atoi(name.c_str() + 6);
 }
 
+uint32_t VanillaSize(const std::vector<std::uint8_t>& bytes) {
+  if (bytes.size() < 12) return 0;
+  return uint32_t(bytes[4]) | uint32_t(bytes[5]) << 8 |
+         uint32_t(bytes[6]) << 16 | uint32_t(bytes[7]) << 24;
+}
+
 bool ValidVanilla(const std::vector<std::uint8_t>& bytes) {
   if (bytes.size() < 12 || std::memcmp(bytes.data(), "SAFH", 4) != 0) return false;
-  const uint32_t size = uint32_t(bytes[4]) | uint32_t(bytes[5]) << 8 |
-                        uint32_t(bytes[6]) << 16 | uint32_t(bytes[7]) << 24;
+  const uint32_t size = VanillaSize(bytes);
   return size == 353936 || size == 321168;
 }
 
@@ -125,6 +132,17 @@ void LoadSlot(int slot) {
       else if (current->second != index)
         std::fprintf(stderr, "[save] resource '%s' index changed: %u -> %u\n",
                      name.c_str(), index, current->second);
+    }
+  }
+  if (!current_resources.empty()) {
+    std::span<std::uint8_t> block(guest::kSaveBlock.Ptr(), VanillaSize(vanilla));
+    if (RemapEquipment(block, g_state.resources, current_resources)) {
+      for (const auto& [name, index] : g_state.resources) {
+        if (const auto current = current_resources.find(name);
+            current != current_resources.end() && current->second != index)
+          g_state.resources[name] = current->second;
+      }
+      std::fprintf(stderr, "[save] remapped equipment ids in slot %d\n", slot);
     }
   }
   for (const auto& [id, info] : g_registered) {
