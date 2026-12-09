@@ -429,6 +429,32 @@ HOST(HostWriteBytes) {
   return nullptr;
 }
 
+HOST(HostSaveRead) {
+  UNUSED;
+  Mod* m = M(env);
+  const uint32_t p = uint32_t(v[0].i32), n = uint32_t(v[1].i32);
+  void* dst = nullptr;
+  if (n) {
+    dst = ModMem(caller, p, n);
+    if (!dst) return Trap("ffxii_save_read: destination outside module memory");
+  }
+  v[0].i64 = m->api->save_read(m->api, dst, n);
+  return nullptr;
+}
+
+HOST(HostSaveWrite) {
+  UNUSED;
+  Mod* m = M(env);
+  const uint32_t p = uint32_t(v[0].i32), n = uint32_t(v[1].i32);
+  const void* src = nullptr;
+  if (n) {
+    src = ModMem(caller, p, n);
+    if (!src) return Trap("ffxii_save_write: source outside module memory");
+  }
+  v[0].i32 = m->api->save_write(m->api, src, n);
+  return nullptr;
+}
+
 HOST(HostLog) {
   UNUSED;
   const uint32_t p = uint32_t(v[0].i32), n = uint32_t(v[1].i32);
@@ -485,6 +511,8 @@ const HostDef kHost[] = {
     {"write_f64", "Id", "", HostWrite<double>},
     {"read_bytes", "Iii", "", HostReadBytes},
     {"write_bytes", "Iii", "", HostWriteBytes},
+    {"save_read", "ii", "I", HostSaveRead},
+    {"save_write", "ii", "i", HostSaveWrite},
     {"log", "ii", "", HostLog},
 };
 

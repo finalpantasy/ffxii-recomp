@@ -41,7 +41,9 @@ The namespace is the mod id; a mod reads and writes only its own section.
 - Luau: `ffxii.save.get(key)`, `ffxii.save.set(key, value)`; values are nil,
   boolean, number, string and tables of these.
 - C ABI and WASM: one opaque byte blob per mod (`save_read`, `save_write`),
-  appended to the API table so ABI version 1 modules keep working.
+  appended to the API table so ABI version 1 modules keep working. Read with a
+  null output pointer to query the size. Reads return the byte count and writes
+  return 0; both return -1 on error. WASM checks module-memory ranges.
 - Events: `ffxii.save.on_new_game(fn)`, `ffxii.save.on_load(fn)`, and
   `ffxii.save.on_save(fn)`. Load passes the mod's stored `save_version`; save
   runs before serialization, so writes in its callback are included. Register

@@ -167,6 +167,35 @@ void ApiLog(const ffxii_api* api, const char* msg) {
   std::fprintf(stderr, "[mod %s] %s\n", api && api->mod_id ? api->mod_id : "?", msg ? msg : "");
 }
 
+int64_t ApiSaveRead(const ffxii_api* api, void* out, uint64_t capacity) {
+  ffxii::save::ModState state;
+  std::string error;
+  if (!ffxii::save::ReadMod(api->mod_id, state, error) && !error.empty()) {
+    ApiLog(api, error.c_str());
+    return -1;
+  }
+  if (capacity && !out) {
+    ApiLog(api, "save_read: nonzero capacity with a null buffer");
+    return -1;
+  }
+  if (out && capacity < state.data.size()) {
+    ApiLog(api, "save_read: buffer too small");
+    return -1;
+  }
+  if (out) std::memcpy(out, state.data.data(), state.data.size());
+  return int64_t(state.data.size());
+}
+
+int32_t ApiSaveWrite(const ffxii_api* api, const void* data, uint64_t size) {
+  if (size > ffxii::save::kMaxModState || (size && !data)) return -1;
+  std::string error;
+  if (ffxii::save::WriteMod(api->mod_id,
+                     {static_cast<const std::uint8_t*>(data), std::size_t(size)}, error))
+    return 0;
+  ApiLog(api, error.c_str());
+  return -1;
+}
+
 // Per-module API copies (mod_id and mod_dir differ) and their strings,
 // alive for the whole process.
 struct Loaded {
@@ -233,6 +262,8 @@ const ffxii_api* ApiFor(const mods::ModInfo& m) {
   a.ret = ApiRet;
   a.call = ApiCall;
   a.log = ApiLog;
+  a.save_read = ApiSaveRead;
+  a.save_write = ApiSaveWrite;
   return &a;
 }
 

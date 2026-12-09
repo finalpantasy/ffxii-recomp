@@ -48,7 +48,8 @@
  * C++ modules can use include/ffxii_mod.hpp instead: typed arguments and
  * guest memory, Hook<VA, fn>() with a next() for the original, Return()
  * for replacing hooks, printf-style Log and FFXII_MOD_INIT (example:
- * examples/native-cpp-sample/axis_log.cpp).
+ * examples/native-cpp-sample/axis_log.cpp). save_read/save_write provide
+ * one opaque persistent byte blob per mod.
  *
  * Threads. Hooks run on whatever guest thread made the call, so module
  * state shared between calls needs its own locking. Install hooks only in
@@ -114,6 +115,12 @@ struct ffxii_api {
 
   /* One line to the recomp's log, prefixed with the mod id. */
   void (*log)(const ffxii_api* api, const char* message);
+
+  /* This mod's opaque save-state blob. Read with out = NULL to get its size;
+   * otherwise out must hold capacity bytes. Returns the size, or -1 on error.
+   * A missing blob is empty. Writes return 0, or -1 on error. */
+  int64_t (*save_read)(const ffxii_api* api, void* out, uint64_t capacity);
+  int32_t (*save_write)(const ffxii_api* api, const void* data, uint64_t size);
 };
 
 /* The one export the recomp looks for. */

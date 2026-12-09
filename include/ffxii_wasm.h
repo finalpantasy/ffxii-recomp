@@ -83,6 +83,11 @@ FFXII_IMPORT(write_f64) void ffxii_write_f64(uint64_t va, double value);
 FFXII_IMPORT(read_bytes) void ffxii_read_bytes(uint64_t va, void* dst, uint32_t len);
 FFXII_IMPORT(write_bytes) void ffxii_write_bytes(uint64_t va, const void* src, uint32_t len);
 
+/* This mod's opaque save-state blob. save_read(NULL, 0) returns its size;
+ * otherwise dst must hold capacity bytes. Returns size, or -1 on error. */
+FFXII_IMPORT(save_read) int64_t ffxii_save_read(void* dst, uint32_t capacity);
+FFXII_IMPORT(save_write) int32_t ffxii_save_write(const void* src, uint32_t size);
+
 /* One line to the recomp's log as `[mod <id>] text`. */
 FFXII_IMPORT(log) void ffxii_log(const char* text, uint32_t len);
 

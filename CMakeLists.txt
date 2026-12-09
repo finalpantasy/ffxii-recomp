@@ -102,6 +102,11 @@ if(FFXII_WASMTIME_DIR)
     target_compile_features(ffxii_wasm_mods PUBLIC cxx_std_20)
     target_link_libraries(ffxii_wasm_mods PUBLIC wasmtime_c)
     target_compile_definitions(ffxii_wasm_mods PUBLIC FFXII_HAVE_WASMTIME=1)
+    add_executable(wasm_save_test tests/wasm_save_test.cpp)
+    target_include_directories(wasm_save_test PRIVATE src)
+    target_compile_features(wasm_save_test PRIVATE cxx_std_20)
+    target_link_libraries(wasm_save_test PRIVATE ffxii_wasm_mods)
+    add_test(NAME wasm_save COMMAND wasm_save_test)
 endif()
 
 # Mod lab (src/mod_lab.h): the page, the runner and the lab mods in
