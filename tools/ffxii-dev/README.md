@@ -115,6 +115,7 @@ ffxii-dev exp 1 500000           # EXP, then up to the level it reaches (39)
 ffxii-dev licenses all all       # learn every square the game allows: 3 Quickenings each, owned Espers (none, or 92 hex = raw bits)
 ffxii-dev maxout 5               # Penelo to level 99 with every license (Quickenings: save at a crystal and reload first; battle reads them at area load)
 ffxii-dev items pelt             # givable ids: 2069 loot Wolf Pelt, ...
+ffxii-dev inventory potion        # owned counts: 0000 item  12 Potion, ...
 ffxii-dev give Wolf Pelt 5       # by name, through the game's give handler
 ffxii-dev give 3000-3051          # every magick (Flare is 3021)
 ffxii-dev gambit 4                # Basch's active gambit set by name

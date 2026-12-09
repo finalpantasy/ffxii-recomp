@@ -317,12 +317,16 @@ pub fn talk(c: &mut Client, id: u32, open: bool, shot: Option<&std::path::Path>)
         vec![[p[0] - tx, p[2] - tz], [1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]]
     };
     const FACE: [[f64; 2]; 9] = [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [-1.0, 1.0], [-1.0, 0.0], [-1.0, -1.0], [0.0, -1.0], [1.0, -1.0], [1.0, 0.0]];
+    // Counters without a talk offset (wide desks) can need more than 1 unit: try
+    // 1.0, then 1.8 and 2.6 from every side; a side the tp cannot reach is skipped.
     let mut from = None;
-    'outer: for s in sides {
+    'outer: for (dist, s) in [1.0, 1.8, 2.6].into_iter().flat_map(|d| sides.iter().map(move |s| (d, *s))) {
         let l = len(s);
         let (dx, dz) = if l < 0.01 { (1.0, 0.0) } else { (s[0] / l, s[1] / l) };
-        let (sx, sz) = (tx + dx, tz + dz);
-        tp(c, sx, sz, None)?;
+        let (sx, sz) = (tx + dx * dist, tz + dz * dist);
+        if tp(c, sx, sz, None).is_err() {
+            continue;
+        }
         for f in FACE {
             if talk_target(c)? == id {
                 from = Some((sx, sz));

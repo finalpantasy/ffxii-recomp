@@ -375,6 +375,34 @@ function dev.items(filter, exact)
   return table.concat(out, "\n")
 end
 
+
+-- Owned counts, "<id> <kind> <count> <name>", for items, gear and loot whose
+-- name contains filter. A give handler called with n = 0 adds nothing and
+-- returns the current count (agent-chests: two snapshots matched).
+function dev.inventory(cpu, filter)
+  local f = filter and string.lower(filter) or nil
+  local out = {}
+  for _, k in ipairs(dev.KINDS) do
+    if k.kind ~= "magick" then
+      local _, n = dev.wordsub(k.sub)
+      for i = k.lo, math.min(k.hi, n - 1) do
+        local id = k.base + i
+        local h = ffxii.read_u64(dev.CATS + bit32.rshift(id, 12) * 0x58 + 0x48)
+        if h ~= 0 then
+          local c = u32(ffxii.call(cpu, h, id, 0, 0, 1, 0))
+          if c > 0 and c < 1000 then
+            local w = dev.word(k.sub, i) or ""
+            if not f or string.find(string.lower(w), f, 1, true) then
+              out[#out + 1] = string.format("%04X %-4s %3d %s", id, k.kind, c, w)
+            end
+          end
+        end
+      end
+    end
+  end
+  if #out == 0 then return "none" end
+  return table.concat(out, "\n")
+end
 -- Every sub-table entry whose name contains text: "sub/index name".
 function dev.findname(text)
   local pack = ffxii.read_u64(0x208E680)

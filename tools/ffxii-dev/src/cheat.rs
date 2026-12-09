@@ -41,6 +41,7 @@ Dev powers (slot: 0-5 Vaan Ashe Fran Balthier Basch Penelo, a list 0,3, or all):
                                a name (several words ok) is looked up with items; set =
                                set the count instead of adding (cap 99)
   items [filter]               givable ids and names: items, gear, loot, magicks
+  inventory [filter]           owned items, gear and loot with counts (read-only)
   gear [filter]                weapon/armor/accessory ids and names
   names <sub> [filter]         a word-table sub-table (0 magicks, 1 gear,
                                3 abilities, 11 key items, 12 loot and places)
@@ -130,7 +131,7 @@ fn item_id(c: &mut Client, name: &str) -> Result<u32, String> {
 pub fn run(c: &mut Client, cmd: &str, args: &[String]) -> Option<Result<String, String>> {
     let a = |i: usize| args.get(i).map(String::as_str);
     let need = |i: usize, what: &str| a(i).ok_or_else(|| format!("{cmd}: missing {what}"));
-    let known = ["chars", "heal", "gil", "lp", "level", "exp", "licenses", "maxout", "give", "items", "gear", "names", "gambit", "status", "lead", "lineup", "act", "talkables"];
+    let known = ["chars", "heal", "gil", "lp", "level", "exp", "licenses", "maxout", "give", "items", "inventory", "gear", "names", "gambit", "status", "lead", "lineup", "act", "talkables"];
     if !known.contains(&cmd) {
         return None;
     }
@@ -231,6 +232,7 @@ pub fn run(c: &mut Client, cmd: &str, args: &[String]) -> Option<Result<String, 
                 }
             },
             "items" => c.lua(&format!("return dev.items({})", if args.is_empty() { "nil".into() } else { q(&args.join(" ")) })),
+            "inventory" => job(c, &format!("dev.inventory(cpu, {})", if args.is_empty() { "nil".into() } else { q(&args.join(" ")) })),
             "gear" => c.lua(&format!("return dev.wordlist(1, {}, 0x1000)", a(0).map(q).unwrap_or("nil".into()))),
             "names" => match need(0, "sub-table")? {
                 "find" => c.lua(&format!("return dev.findname({})", q(&args[1..].join(" ")))),
