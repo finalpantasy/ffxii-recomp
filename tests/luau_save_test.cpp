@@ -47,7 +47,7 @@ int main() {
     assert(ffxii.save.get('nested')[2].ok == true)
     assert(ffxii.save.get('deleted') == nil)
     assert(ffxii.save.get('missing') == nil)
-  )", {false}, error);
+  )", {true}, error);
   if (!mod) {
     std::fprintf(stderr, "%s\n", error.c_str());
     return 1;

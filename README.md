@@ -12,6 +12,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/finalpantasy/ffxii-recomp/releases/latest"><strong>Download developer preview</strong></a> ·
   <a href="#status">Status</a> ·
   <a href="#modding">Modding</a> ·
   <a href="#command-line-flags">Flags</a> ·
@@ -41,18 +42,18 @@ You need your own copy of the game. This repository contains no game executable,
 
 ## Status
 
-Developer preview. There is no packaged release, and building it takes a developer setup (see below).
+Developer preview for Windows x64. Use the portable executable from [Releases](https://github.com/finalpantasy/ffxii-recomp/releases/latest), or build from source below. You must supply your own Steam installation; the download contains no game content.
 
-What works, tested on the owner's Steam copy:
+What has been exercised on the owner's Steam copy:
 
-- Boot to the title screen, the opening movie, New Game, and Load Game with existing Steam saves.
-- Field play, talking to NPCs, menus, battles, cutscenes with subtitles, and autosaves.
-- The Windows build runs on the real GPU through the system D3D11. The Linux/WSL build runs headless through DXVK.
-- **60 fps** held through heavy multi-enemy fights.
-- **High frame rates at normal game speed:** `--fps 120`, 144, 165, 240 or any rate from 60 up. The game updates every displayed frame and keeps 60 ticks a second. These are real updates, not interpolated frames. You can also pick the rate in Config > Graphics Settings > Frame Rate Limit.
-- Audio output, keyboard, mouse and XInput pads.
+- New Game, Steam-save loading, manual saves and autosaves; field play, dialogue, cutscenes and menus.
+- Combat across every named battle action, including magicks, technicks, items, Quickenings, Espers and all weapon categories.
+- Equipment, both Zodiac job boards, licenses, gambits, party management, shops, bazaar unlocks, hunts and Trial Mode.
+- Save-crystal and gate-crystal travel, airship routes, chocobo rental, treasure and foe loot.
+- **60 fps** through heavy multi-enemy fights, with native **120/144/165/240 fps** support at unchanged game speed. The game updates every displayed frame while retaining 60 simulation ticks per second; this is not frame interpolation. Use `--fps N` or Config > Graphics Settings > Frame Rate Limit.
+- Audio, keyboard, mouse and XInput controls. Windows uses the system D3D11 driver; the Linux/WSL development path runs headless through DXVK.
 
-Not done yet: a Vulkan renderer, the one-file release build that builds itself from your installation on first run, and a full playthrough check. Some lifted code paths (C++ rethrow, `longjmp`, parts of the CRT) are written but have not yet run in game.
+The [coverage audit](analysis/coverage-audit.md) records the scenarios and evidence. This is not yet a claim of full-playthrough completeness: some maps and story scenes remain under triage. Vulkan and the first-run in-game builder are still future work.
 
 ## Performance work
 
@@ -72,6 +73,7 @@ Mods live in `mods/` beside the executable, one folder per mod with a `mod.ini`.
 - **File replacement:** loose files override entries in the game's VBF archive, with priorities, `requires`, `conflicts` and hot reload (`--mods-watch`).
 - **Text and data merging:** patch single strings or single record fields (`=`, `+=`, `*=`, set-if-original). Several mods that change the same file are merged field by field instead of one winning. `--mods-list` prints every overlap and how it was resolved.
 - **Luau scripts** (native code generation) and **WebAssembly modules** (Wasmtime) can hook, wrap or replace any lifted function, read and write game memory, and call game functions. The sandbox blocks access to the host (files outside the mod, the network, processes), never to the game.
+- **Persistent mod state:** `ffxii.save.get(key)` and `ffxii.save.set(key, value)` store typed, namespaced values in a sidecar bound to the vanilla save by SHA-256. The original save remains retail-compatible; stale sidecars are quarantined, previous versions are backed up, and absent mods' data is preserved. This has passed an in-game save/process-restart/load round trip. See [per-mod save namespaces](analysis/formats/mod-save-namespaces.md).
 - **Native modules:** trusted DLLs through a versioned C ABI ([include/ffxii_mod.h](include/ffxii_mod.h)) with C++ helpers ([include/ffxii_mod.hpp](include/ffxii_mod.hpp)).
 - Examples are in [examples/](examples/): stat recomputation, gambit changes, and C, C++, Luau and WASM samples. `--mod-lab` opens a local page that times the same hook in each language.
 
