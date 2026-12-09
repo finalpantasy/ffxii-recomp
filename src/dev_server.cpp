@@ -232,6 +232,22 @@ bool Unhex(const std::string& h, std::string& out) {
   return true;
 }
 
+// Guest address of the player's x, y, z. The field keeps the object the player
+// controls at [0x2099D78] (the talk-search caller reads it at 0x25B849) and its
+// position at [obj + 0xB8]; that follows a rented chocobo, where the talk
+// search (and so the probe) stops running. Falls back to the probe.
+uint64_t PlayerPos() {
+  uint64_t o = 0, q = 0;
+  if (GuestRangeOk(0x2099D78, 8, false)) std::memcpy(&o, g_api->guest_ptr(0x2099D78), 8);
+  if (o && GuestRangeOk(o + 0xB8, 8, false)) std::memcpy(&q, g_api->guest_ptr(o + 0xB8), 8);
+  // While a map loads the object exists at 0, 0, 0 before it is placed; scripts
+  // take a `pos` answer to mean field control, so wait for a real position.
+  float p[3] = {};
+  if (q && GuestRangeOk(q, 12, false)) std::memcpy(p, g_api->guest_ptr(q), sizeof p);
+  if (p[0] != 0 || p[1] != 0 || p[2] != 0) return q;
+  return ::recomp::ffxii::PlayerPosVa();
+}
+
 // One request; false when the connection should close.
 bool Handle(Reader& r, const std::string& line) {
   char cmd[16] = {};
@@ -253,9 +269,9 @@ bool Handle(Reader& r, const std::string& line) {
     return Reply(s, true, b);
   }
   if (c == "pos") {
-    // Player x, y, z from the talk-search probe (floats; y is up). Read off
+    // Player x, y, z (floats; y is up), see PlayerPos. Read off
     // the game thread: three floats, a torn read only costs one sample.
-    const uint64_t va = ::recomp::ffxii::PlayerPosVa();
+    const uint64_t va = PlayerPos();
     if (!va || !GuestRangeOk(va, 12, false)) return Reply(s, false, "no player position yet (field only)\n");
     float p[3];
     std::memcpy(p, g_api->guest_ptr(va), sizeof p);
@@ -266,7 +282,7 @@ bool Handle(Reader& r, const std::string& line) {
   if (c == "npcs") {
     // Actors the talk search compared with the player in the last 2 s,
     // nearest first: actor, address of its x y z, position, distance.
-    const uint64_t pva = ::recomp::ffxii::PlayerPosVa();
+    const uint64_t pva = PlayerPos();
     if (!pva || !GuestRangeOk(pva, 12, false)) return Reply(s, false, "no player position yet (field only)\n");
     std::string out;
     const bool ran = OnGame([&] {
