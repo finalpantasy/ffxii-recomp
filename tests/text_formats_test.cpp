@@ -7,8 +7,10 @@
 #include "../src/text_formats.h"
 #include "../src/text_merge.h"
 #include "../src/text_mods.h"
+#include "../src/resource_registry.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <cstdio>
 #include <fstream>
 #include <iterator>
@@ -463,6 +465,25 @@ static void KeyedLists() {
   CHECK(Merge(pack, {PatchSource("a", "add p 0 r new = r 0\n")}, r, err));
   CHECK(r.out == pack);
 
+  // Stable resource ids preserve additions and gaps across the mod set.
+  ResourceRegistry stable;
+  CHECK(Merge(base, {a, b}, r, err, &stable));
+  now = Records(r.out);
+  CHECK(now.size() == 7 && now[5][0] == 100 && now[6][0] == 101);
+  CHECK(stable.Find("|", "apple") != nullptr && stable.Find("|", "banana") != nullptr);
+  CHECK(stable.Find("|", "apple")->index == 5 && stable.Find("|", "banana")->index == 6);
+  CHECK(Merge(base, {a}, r, err, &stable));
+  now = Records(r.out);
+  CHECK(now.size() == 7 && now[5][0] == 100 && now[6] == Rec(2));
+  CHECK(Merge(base, {b}, r, err, &stable));
+  now = Records(r.out);
+  CHECK(now.size() == 7 && now[5] == Rec(1) && now[6][0] == 101);
+  Source cnew = PatchSource("cnew", "add r cherry = r 4\n");
+  CHECK(Merge(base, {cnew}, r, err, &stable));
+  now = Records(r.out);
+  CHECK(now.size() == 8 && now[7] == Rec(4));
+  CHECK(HasNote(r, "r 7: new, cherry (stable id)"));
+
   // Compatibility patches. m1 and m2 both multiply field 0 of record 1 and
   // change field 2 of record 2; the patch settles both, one back to the
   // original value.
@@ -499,6 +520,32 @@ static void KeyedLists() {
   CHECK(HasNote(r, "s1: changes to this file covered by compatibility patch fix (priority)"));
 }
 
+static void ResourceIds() {
+  const auto dir = std::filesystem::temp_directory_path() / "ffxii-resource-registry-test";
+  std::filesystem::remove_all(dir);
+  const std::string path = (dir / "resource-ids.ini").string();
+  std::string err;
+  ResourceRegistry ids;
+  const ResourceEntry* a = ids.Assign("p 13 ", "mod.a", 5, "r 1", {});
+  const ResourceEntry* b = ids.Assign("p 13 ", "mod.b", 5, "", {0, 1, 255});
+  CHECK(a && b && a->index == 5 && b->index == 6);
+  CHECK(ids.Assign("p 13 ", "mod.a", 5, "r 2", {9}) == a);
+  CHECK(ids.Assign("p 14 ", "mod.a", 5, "r 1", {})->index == 5);
+  CHECK(ids.Assign("p 13 ", "mod.bad", 5, "", {}) == nullptr);
+  CHECK(ids.Save(path, err));
+  ResourceRegistry loaded;
+  const bool loaded_ok = loaded.Load(path, err);
+  if (!loaded_ok) std::printf("registry load: %s\n", err.c_str());
+  CHECK(loaded_ok);
+  CHECK(loaded.entries() == ids.entries());
+  CHECK(loaded.entries() == ids.entries());
+  CHECK(loaded.Assign("p 13 ", "mod.c", 5, "r 0", {})->index == 7);
+  std::ofstream(path, std::ios::trunc) << "p 13 \ta\t5\tr 1\t\np 13 \tb\t5\tr 1\t\n";
+  CHECK(!loaded.Load(path, err));
+  CHECK(err.find("duplicate table index") != std::string::npos);
+  std::filesystem::remove_all(dir);
+}
+
 static bool IsRecord(const std::string& k) {
   return k.rfind("r ", 0) == 0 || k.find(" r ") != std::string::npos;
 }
@@ -511,6 +558,7 @@ static bool ReadFile(const char* p, Bytes& d) {
 }
 
 int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
   // --apply <in> <out> <key> <text> [<key> <text>...]: for cross-checks with ff12text.py.
   if (argc >= 4 && std::string(argv[1]) == "--apply") {
     Bytes d, out;
@@ -535,6 +583,7 @@ int main(int argc, char** argv) {
   Synthetic();
   Merging();
   KeyedLists();
+  ResourceIds();
   int files = 0, texts = 0, units = 0, records = 0, tables = 0;
   for (int i = 1; i < argc; ++i) {
     Bytes d;

@@ -2,6 +2,8 @@
 
 #include "text_merge.h"
 
+#include "resource_registry.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -440,7 +442,8 @@ Patch ParsePatch(const std::string& src, std::vector<std::string>& errors) {
   return out;
 }
 
-bool Merge(const Bytes& base, const std::vector<Source>& sources, MergeResult& res, std::string& err) {
+bool Merge(const Bytes& base, const std::vector<Source>& sources, MergeResult& res, std::string& err,
+           ResourceRegistry* registry) {
   res = {};
   RawUnits b;
   if (!Units(base, b, err)) return false;
@@ -614,6 +617,19 @@ bool Merge(const Bytes& base, const std::vector<Source>& sources, MergeResult& r
       res.notes.push_back(key + ": added by " + std::to_string(adders.size()) + " mods from the same record (merged)");
   }
 
+  if (registry) {
+    for (const auto& [key, adders] : named) {
+      const Source& owner = *added_by.at(key);
+      const auto add = std::find_if(owner.patch.adds.begin(), owner.patch.adds.end(),
+                                    [&](const RecordAdd& a) { return a.key == key; });
+      std::string table, id;
+      SplitRecordKey(key, table, id);
+      const std::string scope = owner.registry_scope + "|" + table;
+      if (!registry->Assign(scope, id, tables.at(table).records.size(), add->from, add->bytes))
+        res.notes.push_back(key + ": no stable resource id available");
+    }
+  }
+
   // An operation is usable when its record exists and the field fits.
   auto usable = [&](const Source& s, const FieldOp& op) {
     const auto it = origin.find(op.record);
@@ -735,7 +751,6 @@ bool Merge(const Bytes& base, const std::vector<Source>& sources, MergeResult& r
   }
   for (const auto& [key, list] : named)
     if (!removed.count(key)) out[key] = merge_record(key);
-
   auto rec = [&](const std::string& k) -> Bytes& {
     auto it = out.find(k);
     return it != out.end() ? it->second : (out[k] = origin.at(k));
@@ -790,6 +805,7 @@ bool Merge(const Bytes& base, const std::vector<Source>& sources, MergeResult& r
   // the lowest-ranked mod up.
   struct NewList {
     std::vector<std::pair<std::string, Bytes>> added;  // label, record
+    std::vector<Bytes> copied_only;
     std::set<std::string> mods;                        // who adds or removes
   };
   std::map<std::string, NewList> lists;
@@ -823,11 +839,15 @@ bool Merge(const Bytes& base, const std::vector<Source>& sources, MergeResult& r
       if (++mine[key] > have[key]) {
         have[key] = mine[key];
         lists[table].added.push_back({"a record from " + v.src->mod + "'s copy", bytes});
+        lists[table].copied_only.push_back(bytes);
       }
     }
   }
   for (const auto& [key, who] : copied)
     if (who.size() > 1) res.notes.push_back(key.first + "records added by " + List(who) + " alike (identical)");
+  std::map<std::string, Bytes> final_named;
+  for (const auto& [key, value] : out)
+    if (named.count(key)) final_named[key] = value;
   for (const auto& [key, list] : named) out.erase(key);
 
   for (auto it = out.begin(); it != out.end();) it = it->second == b.at(it->first) ? out.erase(it) : std::next(it);
@@ -850,7 +870,36 @@ bool Merge(const Bytes& base, const std::vector<Source>& sources, MergeResult& r
     }
     if (!gone && l.added.empty()) continue;
     const size_t kept = records.size();
-    for (const auto& a : l.added) records.push_back(a.second);
+    if (registry) {
+      for (const auto& [key, entry] : registry->entries()) {
+        const std::string suffix = "|" + table;
+        if (key.first.size() < suffix.size() || key.first.compare(key.first.size() - suffix.size(), suffix.size(), suffix) != 0)
+          continue;
+        if (entry.index < records.size()) {
+          const std::string name = table + "r " + key.second;
+          if (final_named.count(name))
+            res.notes.push_back(name + ": stable index " + std::to_string(entry.index) + " is occupied");
+          continue;
+        }
+        records.resize(entry.index, Bytes(t.record_size, 0));
+        const std::string name = table + "r " + key.second;
+        if (const auto active = final_named.find(name); active != final_named.end()) {
+          records.push_back(active->second);
+        } else if (!entry.from.empty() && b.count(entry.from)) {
+          records.push_back(b.at(entry.from));
+        } else if (entry.bytes.size() == t.record_size) {
+          records.push_back(entry.bytes);
+        } else {
+          records.push_back(Bytes(t.record_size, 0));
+          res.notes.push_back(name + ": stored template is unavailable; leaving an inactive gap");
+        }
+        if (final_named.count(name))
+          res.notes.push_back(table + "r " + std::to_string(entry.index) + ": new, " + key.second + " (stable id)");
+      }
+      for (const Bytes& bytes : l.copied_only) records.push_back(bytes);
+    } else {
+      for (const auto& a : l.added) records.push_back(a.second);
+    }
     Bytes next;
     std::string se;
     if (!SetRecords(res.out, table, records, next, se)) {
@@ -858,7 +907,7 @@ bool Merge(const Bytes& base, const std::vector<Source>& sources, MergeResult& r
       continue;
     }
     res.out = std::move(next);
-    res.changed += gone + l.added.size();
+    res.changed += gone + (registry ? records.size() - kept : l.added.size());
     for (size_t i = 0; i < l.added.size(); ++i)
       res.notes.push_back(table + "r " + std::to_string(kept + i) + ": new, " + l.added[i].first);
     if (moved)

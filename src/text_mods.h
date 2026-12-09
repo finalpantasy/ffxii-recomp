@@ -15,6 +15,8 @@
 
 namespace ffxii::text {
 
+class ResourceRegistry;
+
 struct ModTextMerges {
   // Normalized archive path -> merged file. Paths that turned out not to be
   // text files, or are not in the archive, are absent (the winner serves).
@@ -24,6 +26,7 @@ struct ModTextMerges {
 };
 
 // `archive` may be closed: then patches cannot apply and each is a problem.
-ModTextMerges MergeModText(const mods::Index& ix, vbf::Archive& archive);
+ModTextMerges MergeModText(const mods::Index& ix, vbf::Archive& archive,
+                           ResourceRegistry* registry = nullptr);
 
 }  // namespace ffxii::text

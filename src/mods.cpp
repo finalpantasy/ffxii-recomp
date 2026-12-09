@@ -31,6 +31,7 @@
 
 #include "fps_menu.h"
 #include "mod_index.h"
+#include "resource_registry.h"
 #include "text_mods.h"
 #include "guest_globals.h"
 #include "runtime/env.h"
@@ -104,6 +105,17 @@ ffxii::mods::Index BuildIndex(ffxii::text::ModTextMerges& text) {
   const std::unordered_set<std::string> off = ffxii::mods::ParseIdList(d ? d : "");
   ffxii::mods::Index index = ffxii::mods::Build(g_root, off);
   text = {};
+  ffxii::text::ResourceRegistry resources;
+  std::string resource_report;
+  const char* stable = recomp::Env("STABLE_IDS");
+  const bool stable_ids = stable && *stable && *stable != '0';
+  if (stable_ids) {
+    std::string error;
+    if (!resources.Load(g_root + "/resource-ids.ini", error)) {
+      ++text.problems;
+      resource_report = "  resource registry: " + error + "\n";
+    }
+  }
   if (!index.copies.empty() || !index.patches.empty()) {
     std::lock_guard lock(g_vbf_mu);
     static bool tried = false;
@@ -113,9 +125,16 @@ ffxii::mods::Index BuildIndex(ffxii::text::ModTextMerges& text) {
       if (!g_vbf.Open(recomp::g_proc->game_dir + "/FFXII_TZA.vbf", err))
         std::fprintf(stderr, "[mods] %s; text merging off\n", err.c_str());
     }
-    text = ffxii::text::MergeModText(index, g_vbf);
+    text = ffxii::text::MergeModText(index, g_vbf, stable_ids ? &resources : nullptr);
   }
-  const std::string rep = index.Report() + text.report;
+  if (stable_ids) {
+    std::string error;
+    if (!resources.Save(g_root + "/resource-ids.ini", error)) {
+      ++text.problems;
+      resource_report += "  resource registry: " + error + "\n";
+    }
+  }
+  const std::string rep = index.Report() + resource_report + text.report;
   std::fprintf(stderr, "[mods] %s\n%s", g_root.c_str(), rep.c_str());
   if (std::FILE* f = std::fopen((g_root + "/mods-report.txt").c_str(), "wb")) {
     std::fputs(rep.c_str(), f);

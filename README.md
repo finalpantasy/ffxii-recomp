@@ -88,6 +88,7 @@ Format notes: [VBF archive](analysis/formats/vbf.md), [game text](analysis/forma
 | `--fps-overlay` | Show presented fps and the slowest frame |
 | `--interp`, `--interp-no-pace`, `--interp-t T` | Interpolated in-between frames (experimental) |
 | `--mods-dir PATH`, `--mods-disable a,b`, `--mods-log`, `--mods-watch` | Mod folder, disabled mods, file-open log, hot reload |
+| `--stable-ids` | Keep permanent indices for named record additions in `resource-ids.ini` |
 | `--mods-list` | Print the resolved mod report and exit (exit code 1 on errors) |
 | `--no-native-mods`, `--luau-interp`, `--wasm-time-limit MS` | Mod runtime controls |
 | `--mod-lab`, `--mod-lab-run` | Hook-cost benchmark page, or its JSON output |

@@ -1,6 +1,6 @@
 # Design: per-mod save state and stable resource ids
 
-Status (2026-12-08): the sidecar container, the Luau get/set API and the runtime load/save integration work in game. A live round trip passed: a value set with `ffxii.save.set` was saved at a crystal into slot 001, written to `FFXII_001.mods`, and read back by `ffxii.save.get` in a fresh process after loading that slot ("Live round trip" below). Script migration events are implemented and host-tested. Resource-id placement is not integrated.
+Status (2026-12-08): the sidecar container, the Luau get/set API and the runtime load/save integration work in game. A live round trip passed: a value set with `ffxii.save.set` was saved at a crystal into slot 001, written to `FFXII_001.mods`, and read back by `ffxii.save.get` in a fresh process after loading that slot ("Live round trip" below). Script migration events are implemented and host-tested. Stable resource-id placement is available with `--stable-ids` and covered by host tests; engine capacity and all save-side id references are still unknown.
 
 ## Constraints
 
@@ -74,7 +74,8 @@ A resource id is a string that does not depend on load order:
 ### Numbers
 
 Keep a registry `resource-ids.ini` beside the mods folder: resource id to record
-number, per table.
+number, per archive path and table. Enable it with `--stable-ids` or
+`FFXII_STABLE_IDS=1`; it is updated atomically and survives hot reloads.
 
 1. A new name takes the lowest number never used in that table. Numbers are not
    reused.

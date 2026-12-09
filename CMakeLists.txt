@@ -29,7 +29,7 @@ add_test(NAME mod_index COMMAND mod_index_test)
 # Game text formats and mod text merging (zlib reads the archive originals).
 set(ZLIB_USE_STATIC_LIBS ON)
 find_package(ZLIB REQUIRED)
-set(FFXII_TEXT_SOURCES src/text_formats.cpp src/text_merge.cpp src/text_mods.cpp src/vbf_reader.cpp)
+set(FFXII_TEXT_SOURCES src/text_formats.cpp src/text_merge.cpp src/text_mods.cpp src/vbf_reader.cpp src/resource_registry.cpp)
 add_executable(text_formats_test tests/text_formats_test.cpp ${FFXII_TEXT_SOURCES} src/mod_index.cpp)
 target_compile_features(text_formats_test PRIVATE cxx_std_20)
 target_link_libraries(text_formats_test PRIVATE ZLIB::ZLIB)

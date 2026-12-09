@@ -87,7 +87,7 @@ remove p 13 r 556                     # drop original record 556
 - Records merge by key, not by position. An original record's key is its original number; an added record's key is the name after `r` (letters, digits, `_ . - :`, not starting with a digit). Prefix names with your mod id, because two mods that use one name mean the same record.
 - Additions and removals from every mod apply together. Two mods adding one name from the same starting bytes share the record; from different bytes, the higher-ranked mod's record is used ("priority"). Field lines from any mod apply to it.
 - A record that one mod removes and another changes goes by rank, in either direction ("priority").
-- Added records follow the kept original ones, lowest-ranked mod first. The report gives each its final number, which depends on the installed mods.
+- By default, added records follow the kept original ones, lowest-ranked mod first. With `--stable-ids` (`FFXII_STABLE_IDS=1`), each named addition keeps a permanent number in `resource-ids.ini`, even when another mod is disabled; gaps retain the disabled record's template. The report gives each final number.
 - A whole copy with a different number of records is lined up with the original by content, so its added and removed records merge like patch lines. A copy that removes one record and adds another (same count) is still compared by position.
 - **The game refers to many records by number** (equipment id is 0x1000 plus the record number in section 13). Removing a record that others follow moves them down, and the report says so. Use `remove` only on the last records of a table, or on a table you know is walked as a list. Whether the game can use an added record at all has not been tested; see `mod-save-namespaces.md`.
 

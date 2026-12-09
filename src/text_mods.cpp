@@ -24,7 +24,7 @@ bool ReadHost(const std::string& p, Bytes& out) {
 
 }  // namespace
 
-ModTextMerges MergeModText(const mods::Index& ix, vbf::Archive& archive) {
+ModTextMerges MergeModText(const mods::Index& ix, vbf::Archive& archive, ResourceRegistry* registry) {
   ModTextMerges res;
   std::set<std::string> paths;
   for (const auto& kv : ix.copies) paths.insert(kv.first);
@@ -85,9 +85,10 @@ ModTextMerges MergeModText(const mods::Index& ix, vbf::Archive& archive) {
     for (size_t m : order) {
       sources.push_back(std::move(by_mod[m]));
       sources.back().patch_for = ix.mods[m].patch_for;
+      sources.back().registry_scope = path;
     }
     MergeResult mr;
-    if (!Merge(base, sources, mr, err)) {
+    if (!Merge(base, sources, mr, err, registry)) {
       problem(err);
       continue;
     }

@@ -6,6 +6,7 @@
 #include "mod_index.h"
 #include "mod_lab.h"
 #include "native_mods.h"
+#include "resource_registry.h"
 #include "entry_trace.h"
 #include "overrides.h"
 #include "save_runtime.h"
@@ -19,7 +20,7 @@ namespace {
 void Usage() {
   std::cerr << "       ffxii_recomp --help\n"
                "usage: ffxii_recomp --game-dir PATH [--exe PATH] [--exact-sse-flags]\n"
-               "         [--mods-dir PATH] [--mods-disable ID,ID] [--mods-log] [--mods-watch]\n"
+               "         [--mods-dir PATH] [--mods-disable ID,ID] [--mods-log] [--mods-watch] [--stable-ids]\n"
                "         [--mods-list] [--no-native-mods]\n"
                "  --mods-watch      reload the mods folder when its files change\n"
                "  --mods-list       print the mods that would load and exit (1 on errors)\n"
@@ -102,6 +103,8 @@ int main(int argc, char** argv) {
       SetSwitch("FFXII_WASM_TIME_LIMIT_MS", argv[++i]);
     } else if (arg == "--mods-watch") {
       SetSwitch("FFXII_MODS_WATCH", "1");
+    } else if (arg == "--stable-ids") {
+      SetSwitch("FFXII_STABLE_IDS", "1");
     } else if (arg == "--interp") {
       // SwARc d3d11.cpp/dxgi.cpp: record each frame on deferred contexts and
       // present a blended copy before it.
@@ -170,7 +173,20 @@ int main(int argc, char** argv) {
     if ((!index.copies.empty() || !index.patches.empty()) &&
         !archive.Open((game_dir / "FFXII_TZA.vbf").string(), verr))
       std::cout << "archive: " << verr << '\n';
-    const ffxii::text::ModTextMerges text = ffxii::text::MergeModText(index, archive);
+    ffxii::text::ResourceRegistry resources;
+    const char* stable = std::getenv("FFXII_STABLE_IDS");
+    const bool stable_ids = stable && *stable && *stable != '0';
+    std::string resource_error;
+    if (stable_ids && !resources.Load(root + "/resource-ids.ini", resource_error)) {
+      std::cout << "resource registry: " << resource_error << '\n';
+      return 1;
+    }
+    const ffxii::text::ModTextMerges text =
+        ffxii::text::MergeModText(index, archive, stable_ids ? &resources : nullptr);
+    if (stable_ids && !resources.Save(root + "/resource-ids.ini", resource_error)) {
+      std::cout << "resource registry: " << resource_error << '\n';
+      return 1;
+    }
     std::cout << "mods folder: " << root << '\n' << index.Report() << text.report;
     return index.errors.empty() && text.problems == 0 ? 0 : 1;
   }

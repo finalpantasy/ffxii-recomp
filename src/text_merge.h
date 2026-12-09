@@ -41,7 +41,9 @@
 // same addition twice counts once ("identical"). A record one mod removes and
 // another changes goes by rank ("priority"). Added records follow the kept
 // original ones, lowest-ranked mod first; the report gives each its final
-// index. A whole copy with a different record count is lined up with the
+// index. With a ResourceRegistry, named additions instead keep permanent
+// absolute indices and inactive additions retain template-filled gaps.
+// A whole copy with a different record count is lined up with the
 // original by record content: its new records count as additions.
 //
 // A compatibility patch mod (Source::patch_for) also claims what it sets to
@@ -54,6 +56,8 @@
 #include "text_formats.h"
 
 namespace ffxii::text {
+
+class ResourceRegistry;
 
 enum class FieldType { kU8, kU16, kU32, kI8, kI16, kI32, kF32 };
 enum class FieldOpKind { kSet, kSetIfOriginal, kAdd, kSub, kMul, kOr, kClear };
@@ -90,6 +94,7 @@ struct Source {
   bool has_file = false;
   Bytes file;         // whole edited copy (has_file)
   Patch patch;
+  std::string registry_scope;  // archive path when stable resource ids are enabled
   std::vector<std::string> patch_for;  // mod ids this one is a compatibility patch for
 };
 
@@ -102,6 +107,7 @@ struct MergeResult {
 // Merges `sources` (best-ranked first) onto `base`, the archive original.
 // Returns false only when base is not a supported file; problems with a
 // single source (bad key, unencodable text, changed structure) are notes.
-bool Merge(const Bytes& base, const std::vector<Source>& sources, MergeResult& res, std::string& err);
+bool Merge(const Bytes& base, const std::vector<Source>& sources, MergeResult& res, std::string& err,
+           ResourceRegistry* registry = nullptr);
 
 }  // namespace ffxii::text
