@@ -1,0 +1,12 @@
+[package]
+name = "lanelink"
+version = "0.1.0"
+edition = "2021"
+description = "Link an FFXII lane against prebuilt generated-code objects"
+license = "MIT"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+debug = false

@@ -1,0 +1,13 @@
+[package]
+name = "ffxii-story"
+version = "0.1.0"
+edition = "2021"
+description = "Inspect and patch story state in a copy of an FFXII TZA save"
+license = "MIT"
+
+[dependencies]
+flate2 = "1"
+
+[profile.release]
+opt-level = 3
+debug = false

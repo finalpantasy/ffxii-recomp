@@ -1,0 +1,116 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 15:00:00 -0500
+Subject: [PATCH] SSE: native float-to-integer conversions under lazy flags
+
+CvtToI32Ool, CvtToI64Ool and CvtToDqOol run the corresponding host
+instruction when native SSE and lazy flags are active. The guest and host
+MXCSR are then at the default: nearest, all exceptions masked, no DAZ/FTZ.
+The host gives the same rounding and integer-indefinite results, and lazy
+mode deliberately does not preserve sticky exception flags. Exact mode,
+RECOMP_SOFT_SSE and non-default MXCSR retain the SoftFloat path.
+RECOMP_SSE_CVT_SOFT=1 disables only these new paths for lazy-mode A/B tests.
+
+Only the out-of-line implementation changes; existing generated objects do
+not need rebuilding. This also covers packed CVTPS2DQ/PD2DQ and truncating
+forms, complementing the older scalar inline cvtint experiment.
+
+---
+
+diff --git a/src/x86/sse.cpp b/src/x86/sse.cpp
+index 49d2832..36fada4 100644
+--- a/src/x86/sse.cpp
++++ b/src/x86/sse.cpp
+@@ -28,6 +28,10 @@ const bool kNativeSse = [] {
+   return !(e && *e && *e != '0');
+ }();
+ bool g_lazy_flags = false;
++const bool kNativeCvt = kNativeSse && [] {
++  const char* e = std::getenv("RECOMP_SSE_CVT_SOFT");
++  return !(e && *e && *e != '0');
++}();
+ #endif
+ 
+ namespace {
+@@ -649,6 +653,27 @@ void RsqrtOol(Xmm& d, const Xmm& s) {
+ void Cvtsi2sdOol(Xmm& d, int32_t v) { SetLane<uint64_t>(d, 0, i32_to_f64(v).v); }
+ 
+ uint32_t CvtToI32Ool(Ctx& c, bool dbl, const Xmm& s, bool truncate, uint64_t va) {
++#if defined(__x86_64__)
++  if (kNativeCvt && quiet::Lazy(c)) {
++    uint32_t r;
++    if (dbl) {
++      double v;
++      std::memcpy(&v, s.b, 8);
++      if (truncate)
++        asm("cvttsd2si %1, %0" : "=r"(r) : "x"(v));
++      else
++        asm("cvtsd2si %1, %0" : "=r"(r) : "x"(v));
++    } else {
++      float v;
++      std::memcpy(&v, s.b, 4);
++      if (truncate)
++        asm("cvttss2si %1, %0" : "=r"(r) : "x"(v));
++      else
++        asm("cvtss2si %1, %0" : "=r"(r) : "x"(v));
++    }
++    return r;
++  }
++#endif
+   Scope sc(c, va);
+   uint8_t mode = truncate ? uint8_t(softfloat_round_minMag) : RoundingMode(c.mxcsr);
+   sc.Begin();
+@@ -660,6 +685,27 @@ uint32_t CvtToI32Ool(Ctx& c, bool dbl, const Xmm& s, bool truncate, uint64_t va)
+ }
+ 
+ uint64_t CvtToI64Ool(Ctx& c, bool dbl, const Xmm& s, bool truncate, uint64_t va) {
++#if defined(__x86_64__)
++  if (kNativeCvt && quiet::Lazy(c)) {
++    uint64_t r;
++    if (dbl) {
++      double v;
++      std::memcpy(&v, s.b, 8);
++      if (truncate)
++        asm("cvttsd2si %1, %0" : "=r"(r) : "x"(v));
++      else
++        asm("cvtsd2si %1, %0" : "=r"(r) : "x"(v));
++    } else {
++      float v;
++      std::memcpy(&v, s.b, 4);
++      if (truncate)
++        asm("cvttss2si %1, %0" : "=r"(r) : "x"(v));
++      else
++        asm("cvtss2si %1, %0" : "=r"(r) : "x"(v));
++    }
++    return r;
++  }
++#endif
+   Scope sc(c, va);
+   uint8_t mode = truncate ? uint8_t(softfloat_round_minMag) : RoundingMode(c.mxcsr);
+   sc.Begin();
+@@ -722,6 +768,25 @@ void CvtIntToFOol(Ctx& c, bool dbl, bool src64, uint64_t v, Xmm& d, uint64_t va)
+ }
+ 
+ void CvtToDqOol(Ctx& c, bool dbl, bool truncate, Xmm& d, const Xmm& s, uint64_t va) {
++#if defined(__x86_64__)
++  if (kNativeCvt && quiet::Lazy(c)) {
++    V4 r, v;
++    std::memcpy(&v, s.b, 16);
++    if (dbl) {
++      if (truncate)
++        asm("cvttpd2dq %1, %0" : "=x"(r) : "x"(v));
++      else
++        asm("cvtpd2dq %1, %0" : "=x"(r) : "x"(v));
++    } else {
++      if (truncate)
++        asm("cvttps2dq %1, %0" : "=x"(r) : "x"(v));
++      else
++        asm("cvtps2dq %1, %0" : "=x"(r) : "x"(v));
++    }
++    std::memcpy(d.b, &r, 16);
++    return;
++  }
++#endif
+   Scope sc(c, va);
+   const uint8_t mode = truncate ? uint8_t(softfloat_round_minMag) : RoundingMode(c.mxcsr);
+   Xmm r{};

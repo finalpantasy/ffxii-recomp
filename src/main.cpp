@@ -6,6 +6,7 @@
 #include "mod_index.h"
 #include "mod_lab.h"
 #include "native_mods.h"
+#include "entry_trace.h"
 #include "overrides.h"
 #include "save_runtime.h"
 #include "text_mods.h"
@@ -189,6 +190,7 @@ int main(int argc, char** argv) {
   game.file_sync = &ffxii::save::FileClosed;
   game.before_entry = [] {
     ffxii::save::Install();
+    ffxii::entry_trace::Install();
     ffxii::overrides::Install();
     ffxii::LoadNativeModules();
   };
