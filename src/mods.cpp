@@ -32,6 +32,7 @@
 #include "fps_menu.h"
 #include "mod_index.h"
 #include "resource_registry.h"
+#include "stable_ids.h"
 #include "text_mods.h"
 #include "guest_globals.h"
 #include "runtime/env.h"
@@ -74,6 +75,8 @@ ffxii::vbf::Archive g_vbf;  // originals for text merging; opened when needed
 std::mutex g_vbf_mu;
 bool g_root_set = false;
 bool g_enabled = false;
+std::mutex g_stable_mu;
+std::map<std::string, std::uint32_t> g_stable_ids;
 
 
 void Return(Ctx& c, uint64_t v) {
@@ -133,6 +136,12 @@ ffxii::mods::Index BuildIndex(ffxii::text::ModTextMerges& text) {
       ++text.problems;
       resource_report += "  resource registry: " + error + "\n";
     }
+  }
+  {
+    std::lock_guard lock(g_stable_mu);
+    g_stable_ids.clear();
+    for (const auto& [key, entry] : resources.entries())
+      g_stable_ids[key.first + key.second] = uint32_t(entry.index);
   }
   const std::string rep = index.Report() + resource_report + text.report;
   std::fprintf(stderr, "[mods] %s\n%s", g_root.c_str(), rep.c_str());
@@ -323,3 +332,8 @@ void f_002150D0(Ctx& c) {
 }
 
 }  // namespace recomp::gen
+
+std::map<std::string, std::uint32_t> ffxii::mods::StableResourceIds() {
+  std::lock_guard lock(g_stable_mu);
+  return g_stable_ids;
+}

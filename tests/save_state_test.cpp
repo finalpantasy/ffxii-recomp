@@ -52,6 +52,7 @@ void HashAndRoundTrip() {
   state.save_hash = abc;
   state.mods = {{"zeta", "2.0", 7, true, Bytes({0, 1, 2, 255})},
                 {"alpha", "", 0, false, {}}};
+  state.resources = {{"battle|p 13 |mod.item", 557}, {"other|r |mod.skill", 42}};
   std::vector<std::uint8_t> encoded;
   std::string error;
   Expect(Encode(state, encoded, error), error.c_str());
@@ -63,6 +64,16 @@ void HashAndRoundTrip() {
   Expect(decoded.mods[1].save_version == 7 && decoded.mods[1].required &&
              decoded.mods[1].data == Bytes({0, 1, 2, 255}),
          "binary mod data round trip");
+  Expect(decoded.resources == state.resources, "resource-id map round trip");
+
+  State legacy;
+  legacy.mods = {{"alpha", "1", 0, false, {}}};
+  std::vector<std::uint8_t> old_encoded;
+  Expect(Encode(legacy, old_encoded, error), error.c_str());
+  old_encoded[8] = 1;
+  old_encoded.resize(old_encoded.size() - 4);
+  Expect(Decode(old_encoded, decoded, error) && decoded.mods.size() == 1 && decoded.resources.empty(),
+         "version 1 sidecar remains readable");
 
   auto trailing = encoded;
   trailing.push_back(0);

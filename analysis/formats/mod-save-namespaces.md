@@ -23,7 +23,9 @@ A sidecar next to each slot: `FFXII_nnn.mods`. The vanilla file stays byte for
 byte what the original game would write, so the slot still loads in retail.
 
 Contents: format version; SHA-256 of the vanilla save file it belongs to; the
-mods active at save time (id, version, `save_version`); one section per mod id.
+mods active at save time (id, version, `save_version`); one section per mod id;
+and the scoped stable resource IDs and absolute indices used by that save.
+Version 2 stores the resource map and remains able to read version 1.
 
 - **Binding.** A sidecar applies only when its hash matches the slot's file. If
   retail or a copy replaced the slot, rename the sidecar to `.mods.orphan` and
@@ -146,3 +148,11 @@ access violation (`c2008/dev-7761.log`, `c2010/dev-7761.log`,
 `c2012/dev-7761.log`). This proves one added equipment record is usable and
 survives save/reload. Names, descriptions, shop placement and save-side
 remapping for other record holders remain separate work.
+
+After loading and re-saving that slot with `--stable-ids`, its version-2 sidecar
+contained `stabletest` 1 and the mapping from `battle_pack.bin|p 13` plus
+`stabletest.item` to absolute index 557. Its SHA-256 matched the new vanilla save.
+The run remained clean (`c2014/dev-7761.log`). Loading logs any mapping whose
+current index differs, or whose resource is absent; it does not rewrite unknown
+save fields. New mappings are added at save time, while old mappings remain
+available for future migration.

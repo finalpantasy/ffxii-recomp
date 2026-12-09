@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <span>
 #include <string>
 #include <vector>
@@ -23,6 +24,7 @@ struct ModState {
 struct State {
   std::array<std::uint8_t, 32> save_hash{};
   std::vector<ModState> mods;
+  std::map<std::string, std::uint32_t> resources;  // scoped stable id -> absolute index
 };
 
 std::array<std::uint8_t, 32> SaveHash(std::span<const std::uint8_t> vanilla);

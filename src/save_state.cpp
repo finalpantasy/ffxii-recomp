@@ -19,7 +19,7 @@ namespace {
 namespace fs = std::filesystem;
 
 constexpr std::uint8_t kMagic[] = {'F', 'F', 'X', 'I', 'I', 'M', 'O', 'D'};
-constexpr std::uint32_t kVersion = 1;
+constexpr std::uint32_t kVersion = 2;
 
 constexpr std::uint32_t kShaK[] = {
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -190,6 +190,20 @@ bool Encode(const State& state, std::vector<std::uint8_t>& out, std::string& err
       return false;
     }
   }
+  Put32(out, uint32_t(state.resources.size()));
+  for (const auto& [name, index] : state.resources) {
+    if (name.empty() || name.size() > UINT16_MAX) {
+      error = "resource id is empty or too long";
+      return false;
+    }
+    Put16(out, uint16_t(name.size()));
+    Put32(out, index);
+    out.insert(out.end(), name.begin(), name.end());
+  }
+  if (out.size() > kMaxSidecar) {
+    error = "save-state sidecar exceeds 64 MiB";
+    return false;
+  }
   return true;
 }
 
@@ -207,7 +221,7 @@ bool Decode(std::span<const std::uint8_t> bytes, State& out, std::string& error)
     return false;
   }
   const uint32_t version = Get32(bytes, at, ok);
-  if (version != kVersion) {
+  if (version == 0 || version > kVersion) {
     error = "unsupported save-state sidecar version";
     return false;
   }
@@ -249,6 +263,26 @@ bool Decode(std::span<const std::uint8_t> bytes, State& out, std::string& error)
     mod.data.assign(bytes.begin() + at, bytes.begin() + at + data_size);
     at += data_size;
     parsed.mods.push_back(std::move(mod));
+  }
+  if (version >= 2) {
+    const uint32_t count = Get32(bytes, at, ok);
+    if (!ok) {
+      error = "truncated resource-id table";
+      return false;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+      const uint16_t size = Get16(bytes, at, ok);
+      const uint32_t index = Get32(bytes, at, ok);
+      std::string name;
+      if (!ok || !ReadString(bytes, at, size, name, ok) || name.empty()) {
+        error = "invalid resource-id entry";
+        return false;
+      }
+      if (!parsed.resources.emplace(std::move(name), index).second) {
+        error = "duplicate resource id in save-state sidecar";
+        return false;
+      }
+    }
   }
   if (at != bytes.size()) {
     error = "trailing bytes in save-state sidecar";

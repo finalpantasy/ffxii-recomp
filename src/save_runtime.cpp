@@ -1,5 +1,7 @@
 #include "save_runtime.h"
 
+#include "stable_ids.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -114,6 +116,17 @@ void LoadSlot(int slot) {
                    stored.id.c_str(), stored.save_version, it->second.save_version);
   }
   AddRegisteredLocked();
+  const auto current_resources = mods::StableResourceIds();
+  if (!current_resources.empty()) {
+    for (const auto& [name, index] : g_state.resources) {
+      const auto current = current_resources.find(name);
+      if (current == current_resources.end())
+        std::fprintf(stderr, "[save] resource '%s' is not in the current registry\n", name.c_str());
+      else if (current->second != index)
+        std::fprintf(stderr, "[save] resource '%s' index changed: %u -> %u\n",
+                     name.c_str(), index, current->second);
+    }
+  }
   for (const auto& [id, info] : g_registered) {
     const auto stored = std::find_if(g_state.mods.begin(), g_state.mods.end(),
                                      [&](const ModState& m) { return Fold(m.id) == id; });
@@ -229,6 +242,8 @@ void FileClosed(const std::string& host_path, bool write_intent) {
   luau::EmitSaveEvent("save", nullptr, 0);
   std::lock_guard<std::mutex> lock(g_mu);
   g_slot = slot;
+  for (const auto& [name, index] : mods::StableResourceIds())
+    g_state.resources.emplace(name, index);
   std::string error;
   if (!Store(host_path, vanilla, g_state, error)) {
     std::fprintf(stderr, "[save] cannot store mod state for slot %d: %s\n", slot, error.c_str());
