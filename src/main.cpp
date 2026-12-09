@@ -10,6 +10,7 @@
 #include "entry_trace.h"
 #include "overrides.h"
 #include "save_runtime.h"
+#include "settings.h"
 #include "text_mods.h"
 #include "runtime/platform.h"
 #include "win32/process.h"
@@ -50,7 +51,12 @@ void Usage() {
                "         [--fps N]\n"
                "  --fps N           native frame rate, 60 or more (90, 120, 144, 165, 240):\n"
                "                    the game updates N times a second at unchanged speed;\n"
-               "                    needs FrameLimit 60 in the game's settings\n";
+               "                    needs FrameLimit 60 in the game's settings\n"
+               "         [--set Name=Value]...\n"
+               "  --set Name=Value  override a game setting (repeatable; last one wins)\n"
+               "                    examples: Anisotropic=16, Shadow=High, DepthofField=Off,\n"
+               "                    ScreenMode=SM_BORDERLESS, Resolution=3840x2160\n"
+               "                    enum values also accept their zero-based numeric index\n";
 }
 
 // The mod loader reads FFXII_MODS_* (src/mods.cpp); a flag sets the same
@@ -85,6 +91,12 @@ int main(int argc, char** argv) {
       exe = argv[++i];
     } else if (arg == "--exact-sse-flags") {
       exact_flags = true;
+    } else if (arg == "--set" && i + 1 < argc) {
+      std::string error;
+      if (!ffxii::settings::AddOverride(argv[++i], error)) {
+        std::cerr << "--set: " << error << '\n';
+        return 2;
+      }
     } else if (arg == "--mods-dir" && i + 1 < argc) {
       SetSwitch("FFXII_MODS_DIR", argv[++i]);
     } else if (arg == "--mods-disable" && i + 1 < argc) {
@@ -205,6 +217,7 @@ int main(int argc, char** argv) {
   game.file_closed = &ffxii::save::FileClosed;
   game.file_sync = &ffxii::save::FileClosed;
   game.before_entry = [] {
+    if (!ffxii::settings::Install()) std::exit(1);
     ffxii::save::Install();
     ffxii::entry_trace::Install();
     ffxii::overrides::Install();

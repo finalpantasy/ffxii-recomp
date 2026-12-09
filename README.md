@@ -85,6 +85,7 @@ Format notes: [VBF archive](analysis/formats/vbf.md), [game text](analysis/forma
 |---|---|
 | `--game-dir PATH`, `--exe PATH` | Game installation and executable |
 | `--fps N` | Frame rate, 60 or higher (needs `FrameLimit=60` in the game settings) |
+| `--set Name=Value` | Override a game setting; repeatable, last wins. Enum labels or zero-based indices, `Resolution=WIDTHxHEIGHT`, and signed integers are supported |
 | `--fps-overlay` | Show presented fps and the slowest frame |
 | `--interp`, `--interp-no-pace`, `--interp-t T` | Interpolated in-between frames (experimental) |
 | `--mods-dir PATH`, `--mods-disable a,b`, `--mods-log`, `--mods-watch` | Mod folder, disabled mods, file-open log, hot reload |
@@ -93,6 +94,8 @@ Format notes: [VBF archive](analysis/formats/vbf.md), [game text](analysis/forma
 | `--no-native-mods`, `--luau-interp`, `--wasm-time-limit MS` | Mod runtime controls |
 | `--mod-lab`, `--mod-lab-run` | Hook-cost benchmark page, or its JSON output |
 | `--exact-sse-flags` | Keep exact MXCSR exception flags (slower) |
+
+For example: `--set Anisotropic=16 --set Shadow=High --set DepthofField=Off --set Resolution=3840x2160`. These are session overrides, not changes to your saved settings. Advanced integer fields include brightness, mouse sensitivity, monitor and window position. Hardware-device fields are also exposed for testing; changing `DeviceID` or the LUID fields can select an invalid adapter.
 
 ## Building
 
