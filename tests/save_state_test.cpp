@@ -136,16 +136,32 @@ void ResourceRemapping() {
   put(first, 0x122D);
   put(second, 0x122D);
   put(first + 2, 0x1001);
+  const std::size_t inventory = 0x6948 + (0x122D - 0x1000 + 0x40) * 2;
+  put(inventory, 0x122D | 0xA800);
   const std::map<std::string, std::uint32_t> stored{{"battle|p 13 |mod.item", 557}};
   const std::map<std::string, std::uint32_t> current{{"battle|p 13 |mod.item", 558}};
-  Expect(RemapEquipment(save, stored, current) == 2, "both equipment tables remap");
+  const std::size_t changed = RemapKnownIds(save, stored, current);
+  if (changed != 3)
+    std::printf("changed %zu, inventory %04X at %zX\n", changed,
+                unsigned(save[inventory] | save[inventory + 1] << 8), inventory);
+  Expect(changed == 3, "equipment tables and inventory remap");
   Expect((save[first] | save[first + 1] << 8) == 0x122E, "first table remapped");
   Expect((save[second] | save[second + 1] << 8) == 0x122E, "second table remapped");
   Expect((save[first + 2] | save[first + 3] << 8) == 0x1001, "unrelated item unchanged");
-  Expect(RemapEquipment(save, stored, current) == 0, "remap is idempotent");
-  Expect(RemapEquipment(save, stored, {}) == 0, "missing current mapping is preserved");
+  const std::size_t migrated = 0x6948 + (0x122E - 0x1000 + 0x40) * 2;
+  Expect(save[inventory] == 0 && save[inventory + 1] == 0, "old inventory slot cleared");
+  Expect((save[migrated] | save[migrated + 1] << 8) == (0x122D | 0xA800),
+         "packed inventory word moves unchanged to the new id");
+  Expect(RemapKnownIds(save, stored, current) == 0, "remap is idempotent");
+  Expect(RemapKnownIds(save, stored, {}) == 0, "missing current mapping is preserved");
+  std::vector<std::uint16_t> live(0x400, 0);
+  live[0x122D - 0x1000 + 0x40] = 0x122D | 0xA800;
+  Expect(RemapInventory(live, stored, current) == 1, "live inventory migrated");
+  Expect(live[0x122D - 0x1000 + 0x40] == 0, "live old inventory slot cleared");
+  Expect(live[0x122E - 0x1000 + 0x40] == (0x122D | 0xA800),
+         "live packed inventory word preserved");
   std::vector<std::uint8_t> older(321168, 0);
-  Expect(RemapEquipment(older, stored, current) == 0, "older layout refused");
+  Expect(RemapKnownIds(older, stored, current) == 0, "older layout refused");
 }
 
 }  // namespace

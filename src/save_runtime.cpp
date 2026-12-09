@@ -136,13 +136,18 @@ void LoadSlot(int slot) {
   }
   if (!current_resources.empty()) {
     std::span<std::uint8_t> block(guest::kSaveBlock.Ptr(), VanillaSize(vanilla));
-    if (RemapEquipment(block, g_state.resources, current_resources)) {
+    const std::size_t inventory_size =
+        (guest::kDataSectionVa + guest::kDataSectionSize - 0x21B7054) / sizeof(std::uint16_t);
+    const std::size_t migrated = RemapKnownIds(block, g_state.resources, current_resources) +
+        RemapInventory(std::span<std::uint16_t>(reinterpret_cast<std::uint16_t*>(guest::kInventoryWords.Ptr()), inventory_size),
+                       g_state.resources, current_resources);
+    if (migrated) {
       for (const auto& [name, index] : g_state.resources) {
         if (const auto current = current_resources.find(name);
             current != current_resources.end() && current->second != index)
           g_state.resources[name] = current->second;
       }
-      std::fprintf(stderr, "[save] remapped equipment ids in slot %d\n", slot);
+      std::fprintf(stderr, "[save] remapped known ids in slot %d\n", slot);
     }
   }
   for (const auto& [id, info] : g_registered) {

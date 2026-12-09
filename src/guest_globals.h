@@ -87,6 +87,8 @@ inline constexpr Global<uint16_t> kPadButtons{0x2AD9E18};
 // --- Save ---
 // Decrypted save block after a load (analysis/formats/save.md).
 inline constexpr Global<uint8_t> kSaveBlock{0x2164280};
+// Live packed inventory, populated before the post-load hook.
+inline constexpr Global<uint16_t> kInventoryWords{0x21B7054};
 
 // --- Archive ---
 // The VBF archive manager singleton (created by 0x19B190).
