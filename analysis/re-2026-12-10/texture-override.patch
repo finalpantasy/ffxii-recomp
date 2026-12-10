@@ -1,0 +1,852 @@
+diff --git a/platforms/win32/CMakeLists.txt b/platforms/win32/CMakeLists.txt
+--- a/platforms/win32/CMakeLists.txt
++++ b/platforms/win32/CMakeLists.txt
+@@ -209,7 +209,8 @@
+ # DXGI and Direct3D 11 objects for x64 guests.
+ add_library(recomp_dxgi SHARED src/win32/dxgi.cpp)
+ target_link_libraries(recomp_dxgi PUBLIC recomp_win32 recomp_d3d11)
+-add_library(recomp_d3d11 SHARED src/win32/d3d11.cpp src/win32/dxvk.cpp)
++add_library(recomp_d3d11 SHARED src/win32/d3d11.cpp src/win32/dxvk.cpp
++            src/win32/texture_override.cpp)
+ target_link_libraries(recomp_d3d11 PUBLIC recomp_win32)
+ if(FFXII_DXVK_NATIVE_DIR)
+   find_library(RECOMP_DXVK_D3D11 dxvk_d3d11
+diff --git a/platforms/win32/src/win32/d3d11.cpp b/platforms/win32/src/win32/d3d11.cpp
+--- a/platforms/win32/src/win32/d3d11.cpp
++++ b/platforms/win32/src/win32/d3d11.cpp
+@@ -27,6 +27,7 @@
+ #include "win32/d3d11.h"
+ #include "win32/dxvk.h"
+ #include "win32/hle.h"
++#include "win32/texture_override.h"
+ #include "win32/kernel32_state.h"
+ #include "win32/user32_window.h"
+ #include "x86/runtime.h"
+@@ -732,7 +733,15 @@
+   static int warned = 0;
+   for (uint32_t i = 0; i < count; ++i) {
+     const gaddr guest = source ? Rd64(source + size_t(i) * 8) : 0;
+-    result[i] = guest ? DxvkHost<T>(guest) : nullptr;
++    if constexpr (std::is_same_v<T, ID3D11ShaderResourceView>) {
++      // A view of a replaced texture binds the replacement's view (texture_override.h).
++      DxvkObject* object = guest ? com::As<DxvkObject>(guest) : nullptr;
++      result[i] = !object ? nullptr
++                  : object->tex_view ? TexBindSrv(object)
++                                     : reinterpret_cast<T*>(object->host);
++    } else {
++      result[i] = guest ? DxvkHost<T>(guest) : nullptr;
++    }
+     // A guest pointer that is not one of our wrappers binds nothing.
+     if (guest && !result[i] && warned < 32) {
+       warned++;
+@@ -775,6 +784,9 @@
+   HRESULT hr = DxvkHost<ID3D11Device>(Arg(c, 0))->CreateTexture2D(
+       desc, initial.empty() ? nullptr : initial.data(), &host);
+   Wr64(Arg(c, 3), SUCCEEDED(hr) ? WrapOut(host) : 0);
++  if (SUCCEEDED(hr) && TexOverrideEnabled())
++    TexOnCreate(com::As<DxvkObject>(Rd64(Arg(c, 3))), DxvkHost<ID3D11Device>(Arg(c, 0)), *desc,
++                initial.empty() ? nullptr : initial.data(), Rd64(c.rsp));
+   // <ID>_D3D_RTLOG=1: one line per render-target or depth texture (size,
+   // format, samples, bind flags, guest caller), the inventory a renderer
+   // needs to scale the game's buffers independently of its settings.
+@@ -989,7 +1001,7 @@
+   }
+   (void)refill;
+   object->mappings[uint32_t(Arg(c, 2))] =
+-      DxvkMapping{mapped.pData, shadow, size, uint32_t(type)};
++      DxvkMapping{mapped.pData, shadow, size, uint32_t(type), mapped.RowPitch};
+   Wr64(out, shadow);
+   Wr32(out + 8, mapped.RowPitch);
+   Wr32(out + 12, mapped.DepthPitch);
+@@ -1023,6 +1035,10 @@
+     bool keep_shadow = false;
+     if (mapping.type != D3D11_MAP_READ) {
+       std::memcpy(mapping.host_data, GPtr(mapping.guest_data), mapping.size);
++      // A written map of a tracked texture is a full upload of that subresource.
++      if (object->tex)
++        TexOnUpload(object, subresource, nullptr, GPtr(mapping.guest_data), mapping.row_pitch,
++                    Rd64(c.rsp));
+       D3D11_RESOURCE_DIMENSION dim = D3D11_RESOURCE_DIMENSION_UNKNOWN;
+       if (g_rec.deferred) resource->GetType(&dim);
+       if (dim == D3D11_RESOURCE_DIMENSION_BUFFER && (mapping.type == D3D11_MAP_WRITE_DISCARD ||
+@@ -1342,6 +1358,12 @@
+         DxvkHost<ID3D11Resource>(Arg(c, 1)),                                              \
+         reinterpret_cast<const desc_type*>(Ptr(Arg(c, 2))), &host);                       \
+     Wr64(Arg(c, 3), SUCCEEDED(hr) ? WrapOut(host) : 0);                                   \
++    if constexpr (std::is_same_v<iface, ID3D11ShaderResourceView>)                       \
++      if (SUCCEEDED(hr))                                                                 \
++        TexOnCreateSrv(com::As<DxvkObject>(Rd64(Arg(c, 3))), com::As<DxvkObject>(Arg(c, 1)), \
++                       Arg(c, 2) ? reinterpret_cast<const D3D11_SHADER_RESOURCE_VIEW_DESC*>( \
++                                       Ptr(Arg(c, 2)))                                    \
++                                 : nullptr);                                              \
+     return uint32_t(hr);                                                                 \
+   }
+ D3D11_CREATE_VIEW(CreateShaderResourceView, D3dDeviceCreateSrv, ID3D11ShaderResourceView,
+@@ -2122,6 +2144,11 @@
+   const void* src = Ptr(Arg(c, 4));
+   ID3D11DeviceContext* host = DxvkHost<ID3D11DeviceContext>(Arg(c, 0));
+   if (g_rec.deferred && host == g_rec.immediate) host = g_rec.deferred;
++  if (src) {
++    DxvkObject* object = com::As<DxvkObject>(Arg(c, 1));
++    if (object && object->tex)
++      TexOnUpload(object, uint32_t(Arg(c, 2)), box, src, uint32_t(Arg(c, 5)), Rd64(c.rsp));
++  }
+   host->UpdateSubresource(res, uint32_t(Arg(c, 2)), box, src, uint32_t(Arg(c, 5)),
+                           uint32_t(Arg(c, 6)));
+   if (host == g_rec.deferred && g_rec.blend) {
+diff --git a/platforms/win32/src/win32/dxvk.h b/platforms/win32/src/win32/dxvk.h
+--- a/platforms/win32/src/win32/dxvk.h
++++ b/platforms/win32/src/win32/dxvk.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <map>
++#include <memory>
+ #include <vector>
+ 
+ #include <windows.h>
+@@ -17,14 +18,22 @@
+   gaddr guest_data = 0;
+   size_t size = 0;
+   uint32_t type = 0;
++  uint32_t row_pitch = 0;  // of the host mapping; texture uploads read it
+ };
+ 
++struct TexState;  // texture_override.cpp
++struct TexView;
++
+ struct DxvkObject : com::Object {
+   IUnknown* host = nullptr;
+   std::map<uint32_t, DxvkMapping> mappings;
+   // Frame recording: the last full contents of a dynamic buffer, and the
+   // command list (serial) in which it was last mapped with WRITE_DISCARD.
+   uint64_t discard_list = 0;
++  // Texture replacement (texture_override.h): set on a tracked Texture2D and
++  // on each whole-chain shader resource view of one; null everywhere else.
++  std::shared_ptr<TexState> tex;
++  std::shared_ptr<TexView> tex_view;
+ 
+   ~DxvkObject();
+ };
+diff --git a/platforms/win32/src/win32/texture_override.cpp b/platforms/win32/src/win32/texture_override.cpp
+new file mode 100644
+--- /dev/null
++++ b/platforms/win32/src/win32/texture_override.cpp
+@@ -0,0 +1,659 @@
++// Texture replacement for mods; see texture_override.h and
++// reports/static-1210/texture-override.md.
++
++#include "win32/texture_override.h"
++
++#include <algorithm>
++#include <atomic>
++#include <condition_variable>
++#include <cstdio>
++#include <cstring>
++#include <deque>
++#include <filesystem>
++#include <memory>
++#include <mutex>
++#include <string>
++#include <thread>
++#include <unordered_map>
++#include <unordered_set>
++#include <vector>
++
++#include "runtime/env.h"
++#include "win32/dxvk.h"
++
++namespace recomp::hle {
++
++// ---- XXH64 (reference algorithm by Yann Collet, BSD-2) ----------------------
++// Streaming, so pitched rows hash without a packed copy. Unit test against the
++// reference vectors: XXH64("", 0) = EF46DB3751D8E999.
++namespace {
++constexpr uint64_t kP1 = 0x9E3779B185EBCA87ULL, kP2 = 0xC2B2AE3D27D4EB4FULL,
++                   kP3 = 0x165667B19E3779F9ULL, kP4 = 0x85EBCA77C2B2AE63ULL,
++                   kP5 = 0x27D4EB2F165667C5ULL;
++inline uint64_t Rotl(uint64_t x, int r) { return (x << r) | (x >> (64 - r)); }
++inline uint64_t Load64(const uint8_t* p) { uint64_t v; std::memcpy(&v, p, 8); return v; }
++inline uint32_t Load32(const uint8_t* p) { uint32_t v; std::memcpy(&v, p, 4); return v; }
++inline uint64_t Round(uint64_t acc, uint64_t in) { return Rotl(acc + in * kP2, 31) * kP1; }
++inline uint64_t Merge(uint64_t acc, uint64_t v) { return (acc ^ Round(0, v)) * kP1 + kP4; }
++
++struct Xxh64 {
++  uint64_t v[4];
++  uint64_t seed, total = 0;
++  uint8_t buf[32];
++  size_t n = 0;
++  explicit Xxh64(uint64_t s = 0) : seed(s) {
++    v[0] = s + kP1 + kP2; v[1] = s + kP2; v[2] = s; v[3] = s - kP1;
++  }
++  void Block(const uint8_t* p) { for (int i = 0; i < 4; ++i) v[i] = Round(v[i], Load64(p + 8 * i)); }
++  void Update(const void* data, size_t len) {
++    const uint8_t* p = static_cast<const uint8_t*>(data);
++    total += len;
++    if (n) {
++      const size_t take = std::min(len, 32 - n);
++      std::memcpy(buf + n, p, take);
++      n += take; p += take; len -= take;
++      if (n < 32) return;
++      Block(buf);
++      n = 0;
++    }
++    for (; len >= 32; p += 32, len -= 32) Block(p);
++    if (len) { std::memcpy(buf, p, len); n = len; }
++  }
++  uint64_t Digest() const {
++    uint64_t h;
++    if (total >= 32) {
++      h = Rotl(v[0], 1) + Rotl(v[1], 7) + Rotl(v[2], 12) + Rotl(v[3], 18);
++      for (int i = 0; i < 4; ++i) h = Merge(h, v[i]);
++    } else {
++      h = seed + kP5;
++    }
++    h += total;
++    const uint8_t* p = buf;
++    size_t len = n;
++    for (; len >= 8; p += 8, len -= 8) h = Rotl(h ^ Round(0, Load64(p)), 27) * kP1 + kP4;
++    if (len >= 4) { h = Rotl(h ^ (uint64_t(Load32(p)) * kP1), 23) * kP2 + kP3; p += 4; len -= 4; }
++    for (; len; ++p, --len) h = Rotl(h ^ (uint64_t(*p) * kP5), 11) * kP1;
++    h ^= h >> 33; h *= kP2; h ^= h >> 29; h *= kP3; h ^= h >> 32;
++    return h;
++  }
++};
++
++// ---- formats ----------------------------------------------------------------
++struct FormatInfo {
++  uint32_t block = 1;  // 4 for block-compressed formats
++  uint32_t bytes = 0;  // per texel or per 4x4 block; 0 = not handled
++};
++
++FormatInfo Info(DXGI_FORMAT f) {
++  switch (f) {
++    case DXGI_FORMAT_BC1_TYPELESS: case DXGI_FORMAT_BC1_UNORM: case DXGI_FORMAT_BC1_UNORM_SRGB:
++    case DXGI_FORMAT_BC4_TYPELESS: case DXGI_FORMAT_BC4_UNORM: case DXGI_FORMAT_BC4_SNORM:
++      return {4, 8};
++    case DXGI_FORMAT_BC2_TYPELESS: case DXGI_FORMAT_BC2_UNORM: case DXGI_FORMAT_BC2_UNORM_SRGB:
++    case DXGI_FORMAT_BC3_TYPELESS: case DXGI_FORMAT_BC3_UNORM: case DXGI_FORMAT_BC3_UNORM_SRGB:
++    case DXGI_FORMAT_BC5_TYPELESS: case DXGI_FORMAT_BC5_UNORM: case DXGI_FORMAT_BC5_SNORM:
++    case DXGI_FORMAT_BC6H_TYPELESS: case DXGI_FORMAT_BC6H_UF16: case DXGI_FORMAT_BC6H_SF16:
++    case DXGI_FORMAT_BC7_TYPELESS: case DXGI_FORMAT_BC7_UNORM: case DXGI_FORMAT_BC7_UNORM_SRGB:
++      return {4, 16};
++    case DXGI_FORMAT_R8G8B8A8_TYPELESS: case DXGI_FORMAT_R8G8B8A8_UNORM:
++    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: case DXGI_FORMAT_B8G8R8A8_TYPELESS:
++    case DXGI_FORMAT_B8G8R8A8_UNORM: case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
++    case DXGI_FORMAT_B8G8R8X8_TYPELESS: case DXGI_FORMAT_B8G8R8X8_UNORM:
++    case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB: case DXGI_FORMAT_R10G10B10A2_UNORM:
++    case DXGI_FORMAT_R16G16_UNORM: case DXGI_FORMAT_R16G16_FLOAT: case DXGI_FORMAT_R32_FLOAT:
++      return {1, 4};
++    case DXGI_FORMAT_B5G6R5_UNORM: case DXGI_FORMAT_B5G5R5A1_UNORM: case DXGI_FORMAT_B4G4R4A4_UNORM:
++    case DXGI_FORMAT_R8G8_UNORM: case DXGI_FORMAT_R16_UNORM: case DXGI_FORMAT_R16_FLOAT:
++      return {1, 2};
++    case DXGI_FORMAT_R8_UNORM: case DXGI_FORMAT_A8_UNORM:
++      return {1, 1};
++    case DXGI_FORMAT_R16G16B16A16_UNORM: case DXGI_FORMAT_R16G16B16A16_FLOAT:
++      return {1, 8};
++    case DXGI_FORMAT_R32G32B32A32_FLOAT:
++      return {1, 16};
++    default:
++      return {};
++  }
++}
++
++size_t RowBytes(DXGI_FORMAT f, uint32_t width) {
++  const FormatInfo i = Info(f);
++  return size_t((width + i.block - 1) / i.block) * i.bytes;
++}
++uint32_t Rows(DXGI_FORMAT f, uint32_t height) {
++  const FormatInfo i = Info(f);
++  return (height + i.block - 1) / i.block;
++}
++
++// sRGB pairs: {typeless, linear, srgb}. A replacement with a pair is created
++// typeless so its view can follow the guest view's color space.
++struct SrgbPair { DXGI_FORMAT typeless, linear, srgb; };
++constexpr SrgbPair kPairs[] = {
++    {DXGI_FORMAT_BC1_TYPELESS, DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_BC1_UNORM_SRGB},
++    {DXGI_FORMAT_BC2_TYPELESS, DXGI_FORMAT_BC2_UNORM, DXGI_FORMAT_BC2_UNORM_SRGB},
++    {DXGI_FORMAT_BC3_TYPELESS, DXGI_FORMAT_BC3_UNORM, DXGI_FORMAT_BC3_UNORM_SRGB},
++    {DXGI_FORMAT_BC7_TYPELESS, DXGI_FORMAT_BC7_UNORM, DXGI_FORMAT_BC7_UNORM_SRGB},
++    {DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB},
++    {DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB},
++    {DXGI_FORMAT_B8G8R8X8_TYPELESS, DXGI_FORMAT_B8G8R8X8_UNORM, DXGI_FORMAT_B8G8R8X8_UNORM_SRGB},
++};
++const SrgbPair* PairOf(DXGI_FORMAT f) {
++  for (const SrgbPair& p : kPairs)
++    if (f == p.typeless || f == p.linear || f == p.srgb) return &p;
++  return nullptr;
++}
++bool IsSrgb(DXGI_FORMAT f) {
++  const SrgbPair* p = PairOf(f);
++  return p && f == p->srgb;
++}
++// A dump file names a concrete format; typeless textures dump as linear.
++DXGI_FORMAT Concrete(DXGI_FORMAT f) {
++  const SrgbPair* p = PairOf(f);
++  if (p && f == p->typeless) return p->linear;
++  if (f == DXGI_FORMAT_BC4_TYPELESS) return DXGI_FORMAT_BC4_UNORM;
++  if (f == DXGI_FORMAT_BC5_TYPELESS) return DXGI_FORMAT_BC5_UNORM;
++  if (f == DXGI_FORMAT_BC6H_TYPELESS) return DXGI_FORMAT_BC6H_UF16;
++  return f;
++}
++
++bool LogOn() {
++  static const bool on = Env("TEX_LOG") != nullptr;
++  return on;
++}
++
++constexpr uint32_t kMinSide = 4;          // smaller textures are never hashed
++constexpr size_t kShadowCap = 64u << 20;  // largest mip 0 kept for partial updates
++constexpr uint32_t kMaxChanges = 4;       // hash changes before a texture is volatile
++}  // namespace
++
++// ---- state ------------------------------------------------------------------
++struct TexReplacement {
++  ID3D11Device* device = nullptr;  // not owned; outlives every texture
++  ID3D11Texture2D* texture = nullptr;
++  DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;  // as created (typeless when it has an sRGB pair)
++  uint32_t width = 0, height = 0, mips = 0;
++  std::mutex mu;
++  std::unordered_map<uint32_t, ID3D11ShaderResourceView*> views;  // by view format
++
++  ~TexReplacement() {
++    for (auto& [format, view] : views) view->Release();
++    if (texture) texture->Release();
++  }
++
++  ID3D11ShaderResourceView* View(DXGI_FORMAT guest_format) {
++    DXGI_FORMAT vf = Concrete(format);
++    if (const SrgbPair* p = PairOf(format)) vf = IsSrgb(guest_format) ? p->srgb : p->linear;
++    std::lock_guard<std::mutex> lock(mu);
++    auto it = views.find(uint32_t(vf));
++    if (it != views.end()) return it->second;
++    D3D11_SHADER_RESOURCE_VIEW_DESC d{};
++    d.Format = vf;
++    d.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
++    d.Texture2D.MostDetailedMip = 0;
++    d.Texture2D.MipLevels = UINT(-1);
++    ID3D11ShaderResourceView* view = nullptr;
++    if (FAILED(device->CreateShaderResourceView(texture, &d, &view))) view = nullptr;
++    views[uint32_t(vf)] = view;
++    return view;
++  }
++};
++
++struct TexState {
++  std::mutex mu;
++  ID3D11Device* device = nullptr;
++  D3D11_TEXTURE2D_DESC desc{};
++  uint64_t caller = 0;
++  uint64_t hash = 0;
++  bool hashed = false;
++  bool is_volatile = false;  // content keeps changing (video, glyph cache): never replaced
++  uint32_t changes = 0;
++  std::vector<uint8_t> shadow;  // packed mip 0, once a partial update arrives
++  std::atomic<bool> dirty{false};
++  std::atomic<uint32_t> gen{0};
++  std::shared_ptr<TexReplacement> rep;
++  // Replacements bound before: kept alive until the texture dies, so a view
++  // pointer another thread just read stays valid. At most kMaxChanges + 1.
++  std::vector<std::shared_ptr<TexReplacement>> history;
++};
++
++struct TexView {
++  std::shared_ptr<TexState> tex;
++  DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;  // the guest view's format
++  std::atomic<uint32_t> gen{~0u};
++  std::atomic<ID3D11ShaderResourceView*> bind{nullptr};
++};
++
++namespace {
++struct Config {
++  std::mutex mu;
++  std::vector<std::string> dirs;
++  std::atomic<bool> scanned{false};
++  std::unordered_map<uint64_t, std::string> files;  // hash -> path, first dir wins
++  std::unordered_map<uint64_t, std::weak_ptr<TexReplacement>> loaded;
++  std::unordered_set<uint64_t> failed;
++  std::string dump;
++  std::unordered_set<uint64_t> dumped;
++  std::atomic<bool> enabled{false};
++};
++Config& Cfg() {
++  static Config c;
++  return c;
++}
++
++bool ParseHashStem(const std::string& stem, uint64_t* out) {
++  if (stem.size() < 16 || (stem.size() > 16 && stem[16] != '_')) return false;
++  uint64_t h = 0;
++  for (int i = 0; i < 16; ++i) {
++    const char ch = stem[i];
++    const int d = ch >= '0' && ch <= '9' ? ch - '0'
++                  : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10
++                  : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : -1;
++    if (d < 0) return false;
++    h = (h << 4) | uint64_t(d);
++  }
++  *out = h;
++  return true;
++}
++
++// Caller holds Cfg().mu.
++void ScanLocked(Config& c) {
++  if (c.scanned) return;
++  c.scanned = true;
++  std::vector<std::string> dirs = c.dirs;
++  if (const char* extra = Env("TEX_LOAD")) {
++    std::string s = extra;
++    for (size_t at = 0; at <= s.size();) {
++      size_t end = s.find(';', at);
++      if (end == std::string::npos) end = s.size();
++      if (end > at) dirs.push_back(s.substr(at, end - at));
++      at = end + 1;
++    }
++  }
++  if (const char* dump = Env("TEX_DUMP")) {
++    c.dump = dump;
++    std::error_code ec;
++    std::filesystem::create_directories(c.dump, ec);
++  }
++  for (const std::string& dir : dirs) {
++    std::error_code ec;
++    for (auto it = std::filesystem::directory_iterator(dir, ec);
++         !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
++      const std::filesystem::path& p = it->path();
++      std::string ext = p.extension().string();
++      for (char& ch : ext) ch = char(std::tolower(uint8_t(ch)));
++      uint64_t h = 0;
++      if (ext == ".dds" && ParseHashStem(p.stem().string(), &h))
++        c.files.emplace(h, p.string());  // emplace keeps the higher-priority dir
++    }
++  }
++  c.enabled = !c.dump.empty() || !c.files.empty();
++  if (LogOn())
++    std::fprintf(stderr, "[tex] %zu replacement(s) in %zu dir(s)%s%s\n", c.files.size(),
++                 dirs.size(), c.dump.empty() ? "" : ", dumping to ", c.dump.c_str());
++}
++
++// ---- dump -------------------------------------------------------------------
++struct DumpJob {
++  std::string path;
++  std::vector<uint8_t> bytes;
++  std::string index_line;
++};
++
++class DumpWriter {
++ public:
++  void Push(DumpJob job) {
++    {
++      std::lock_guard<std::mutex> lock(mu_);
++      if (!started_) {
++        started_ = true;
++        std::thread([this] { Run(); }).detach();
++      }
++      jobs_.push_back(std::move(job));
++    }
++    cv_.notify_one();
++  }
++
++ private:
++  void Run() {
++    for (;;) {
++      DumpJob job;
++      {
++        std::unique_lock<std::mutex> lock(mu_);
++        cv_.wait(lock, [this] { return !jobs_.empty(); });
++        job = std::move(jobs_.front());
++        jobs_.pop_front();
++      }
++      if (FILE* f = std::fopen(job.path.c_str(), "wb")) {
++        std::fwrite(job.bytes.data(), 1, job.bytes.size(), f);
++        std::fclose(f);
++      }
++      const std::string index = Cfg().dump + "/index.tsv";
++      if (FILE* f = std::fopen(index.c_str(), "ab")) {
++        std::fputs(job.index_line.c_str(), f);
++        std::fclose(f);
++      }
++    }
++  }
++  std::mutex mu_;
++  std::condition_variable cv_;
++  std::deque<DumpJob> jobs_;
++  bool started_ = false;
++};
++DumpWriter& Writer() {
++  static DumpWriter* w = new DumpWriter;  // never destroyed: the thread outlives statics
++  return *w;
++}
++
++// DDS with a DX10 header: magic, DDS_HEADER (31 dwords), DDS_HEADER_DXT10 (5 dwords).
++std::vector<uint8_t> DdsHeader(DXGI_FORMAT format, uint32_t width, uint32_t height,
++                               uint32_t mips, size_t row_bytes, uint32_t rows) {
++  uint32_t h[1 + 31 + 5] = {};
++  h[0] = 0x20534444;  // "DDS "
++  uint32_t* d = h + 1;
++  const bool bc = Info(format).block == 4;
++  d[0] = 124;
++  d[1] = 0x1 | 0x2 | 0x4 | 0x1000 | 0x20000 | (bc ? 0x80000 : 0x8);  // CAPS HEIGHT WIDTH PIXELFORMAT MIPMAPCOUNT LINEARSIZE|PITCH
++  d[2] = height;
++  d[3] = width;
++  d[4] = uint32_t(bc ? row_bytes * rows : row_bytes);
++  d[6] = mips;
++  d[18] = 32;          // DDS_PIXELFORMAT.dwSize
++  d[19] = 0x4;         // DDPF_FOURCC
++  d[20] = 0x30315844;  // "DX10"
++  d[26] = 0x1000 | (mips > 1 ? 0x400008 : 0);  // TEXTURE (| MIPMAP | COMPLEX)
++  uint32_t* x = d + 31;
++  x[0] = uint32_t(Concrete(format));
++  x[1] = 3;  // D3D10_RESOURCE_DIMENSION_TEXTURE2D
++  x[3] = 1;  // array size
++  std::vector<uint8_t> out(sizeof h);
++  std::memcpy(out.data(), h, sizeof h);
++  return out;
++}
++
++void Dump(const TexState& s, const uint8_t* mip0, size_t pitch) {
++  Config& c = Cfg();
++  {
++    std::lock_guard<std::mutex> lock(c.mu);
++    if (c.dump.empty() || !c.dumped.insert(s.hash).second) return;
++  }
++  const size_t row = RowBytes(s.desc.Format, s.desc.Width);
++  const uint32_t rows = Rows(s.desc.Format, s.desc.Height);
++  DumpJob job;
++  char name[32];
++  std::snprintf(name, sizeof name, "%016llX", (unsigned long long)s.hash);
++  job.path = c.dump + "/" + name + ".dds";
++  job.bytes = DdsHeader(s.desc.Format, s.desc.Width, s.desc.Height, 1, row, rows);
++  job.bytes.reserve(job.bytes.size() + row * rows);
++  for (uint32_t r = 0; r < rows; ++r)
++    job.bytes.insert(job.bytes.end(), mip0 + r * pitch, mip0 + r * pitch + row);
++  char line[160];
++  std::snprintf(line, sizeof line, "%s\t%u\t%u\t%u\t%u\t%u\t0x%X\t%llX\n", name, s.desc.Width,
++                s.desc.Height, uint32_t(s.desc.Format), s.desc.MipLevels, uint32_t(s.desc.Usage),
++                s.desc.BindFlags, (unsigned long long)s.caller);
++  job.index_line = line;
++  Writer().Push(std::move(job));
++}
++
++// ---- load -------------------------------------------------------------------
++std::shared_ptr<TexReplacement> LoadDds(const std::string& path, ID3D11Device* device) {
++  std::vector<uint8_t> file;
++  if (FILE* f = std::fopen(path.c_str(), "rb")) {
++    std::fseek(f, 0, SEEK_END);
++    const long size = std::ftell(f);
++    std::fseek(f, 0, SEEK_SET);
++    if (size > 0) {
++      file.resize(size_t(size));
++      if (std::fread(file.data(), 1, file.size(), f) != file.size()) file.clear();
++    }
++    std::fclose(f);
++  }
++  auto fail = [&](const char* why) -> std::shared_ptr<TexReplacement> {
++    if (LogOn()) std::fprintf(stderr, "[tex] %s: %s\n", path.c_str(), why);
++    return nullptr;
++  };
++  if (file.size() < 128 || Load32(file.data()) != 0x20534444) return fail("not a DDS file");
++  const uint8_t* d = file.data() + 4;
++  auto dw = [&](int i) { return Load32(d + 4 * i); };
++  const uint32_t height = dw(2), width = dw(3);
++  const uint32_t mips = std::max(1u, dw(6));
++  const uint32_t pf_flags = dw(19), fourcc = dw(20), bits = dw(21);
++  size_t offset = 128;
++  DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
++  if (dw(27) & 0x200) return fail("cube maps are not supported");
++  if (pf_flags & 0x4) {
++    switch (fourcc) {
++      case 0x30315844: {  // DX10
++        if (file.size() < 148) return fail("truncated DX10 header");
++        format = DXGI_FORMAT(Load32(file.data() + 128));
++        if (Load32(file.data() + 132) != 3 || Load32(file.data() + 140) > 1)
++          return fail("only single 2D textures are supported");
++        offset = 148;
++        break;
++      }
++      case 0x31545844: format = DXGI_FORMAT_BC1_UNORM; break;  // DXT1
++      case 0x33545844: format = DXGI_FORMAT_BC2_UNORM; break;  // DXT3
++      case 0x35545844: format = DXGI_FORMAT_BC3_UNORM; break;  // DXT5
++      case 0x31495441: case 0x55344342: format = DXGI_FORMAT_BC4_UNORM; break;  // ATI1 BC4U
++      case 0x32495441: case 0x55354342: format = DXGI_FORMAT_BC5_UNORM; break;  // ATI2 BC5U
++      default: return fail("unsupported FourCC");
++    }
++  } else if ((pf_flags & 0x40) && bits == 32) {  // DDPF_RGB
++    const uint32_t r = dw(22), a = dw(25);
++    format = r == 0xFF ? DXGI_FORMAT_R8G8B8A8_UNORM
++             : a ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_B8G8R8X8_UNORM;
++  }
++  if (!Info(format).bytes || !width || !height) return fail("unsupported pixel format");
++  std::vector<D3D11_SUBRESOURCE_DATA> subs(mips);
++  for (uint32_t m = 0; m < mips; ++m) {
++    const uint32_t w = std::max(1u, width >> m), h = std::max(1u, height >> m);
++    const size_t row = RowBytes(format, w), size = row * Rows(format, h);
++    if (offset + size > file.size()) return fail("file shorter than its mip chain");
++    subs[m] = {file.data() + offset, UINT(row), UINT(size)};
++    offset += size;
++  }
++  auto rep = std::make_shared<TexReplacement>();
++  rep->device = device;
++  rep->format = PairOf(format) ? PairOf(format)->typeless : format;
++  rep->width = width;
++  rep->height = height;
++  rep->mips = mips;
++  D3D11_TEXTURE2D_DESC desc{};
++  desc.Width = width;
++  desc.Height = height;
++  desc.MipLevels = mips;
++  desc.ArraySize = 1;
++  desc.Format = rep->format;
++  desc.SampleDesc.Count = 1;
++  desc.Usage = D3D11_USAGE_IMMUTABLE;
++  desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
++  if (FAILED(device->CreateTexture2D(&desc, subs.data(), &rep->texture)))
++    return fail("CreateTexture2D failed (format not supported by the device?)");
++  return rep;
++}
++
++std::shared_ptr<TexReplacement> Lookup(uint64_t hash, ID3D11Device* device,
++                                       const D3D11_TEXTURE2D_DESC& original) {
++  Config& c = Cfg();
++  std::string path;
++  {
++    std::lock_guard<std::mutex> lock(c.mu);
++    auto f = c.files.find(hash);
++    if (f == c.files.end() || c.failed.count(hash)) return nullptr;
++    if (auto live = c.loaded[hash].lock()) return live;  // same image in several textures
++    path = f->second;
++  }
++  // Loading runs outside the lock: a 4K BC7 file is 21 MB with mips.
++  std::shared_ptr<TexReplacement> rep = LoadDds(path, device);
++  std::lock_guard<std::mutex> lock(c.mu);
++  if (!rep) {
++    c.failed.insert(hash);
++    return nullptr;
++  }
++  if (auto raced = c.loaded[hash].lock()) return raced;
++  c.loaded[hash] = rep;
++  if (LogOn()) {
++    const bool aspect = uint64_t(rep->width) * original.Height == uint64_t(rep->height) * original.Width;
++    std::fprintf(stderr, "[tex] %016llX %ux%u -> %s %ux%u fmt %u mips %u%s\n",
++                 (unsigned long long)hash, original.Width, original.Height, path.c_str(),
++                 rep->width, rep->height, uint32_t(rep->format), rep->mips,
++                 aspect ? "" : " (aspect ratio differs: UVs will stretch)");
++  }
++  return rep;
++}
++
++// Caller holds s.mu. mip0 is pitched; rows past the format's row size are ignored.
++void Resolve(TexState& s, const uint8_t* mip0, size_t pitch) {
++  if (s.is_volatile) return;
++  const size_t row = RowBytes(s.desc.Format, s.desc.Width);
++  const uint32_t rows = Rows(s.desc.Format, s.desc.Height);
++  Xxh64 x;
++  for (uint32_t r = 0; r < rows; ++r) x.Update(mip0 + r * pitch, row);
++  const uint64_t parts[3] = {x.Digest(), uint64_t(s.desc.Format),
++                             (uint64_t(s.desc.Width) << 32) | s.desc.Height};
++  Xxh64 y;
++  y.Update(parts, sizeof parts);
++  const uint64_t hash = y.Digest();
++  if (s.hashed && hash == s.hash) return;
++  if (s.hashed && ++s.changes >= kMaxChanges) {
++    s.is_volatile = true;
++    if (s.rep) s.history.push_back(std::move(s.rep));
++    s.rep = nullptr;
++    s.shadow.clear();
++    s.shadow.shrink_to_fit();
++    s.gen.fetch_add(1, std::memory_order_release);
++    if (LogOn())
++      std::fprintf(stderr, "[tex] %ux%u fmt %u caller %llX changes every upload: not replaced\n",
++                   s.desc.Width, s.desc.Height, uint32_t(s.desc.Format),
++                   (unsigned long long)s.caller);
++    return;
++  }
++  s.hash = hash;
++  s.hashed = true;
++  Dump(s, mip0, pitch);
++  std::shared_ptr<TexReplacement> rep = Lookup(hash, s.device, s.desc);
++  if (rep == s.rep) return;
++  if (s.rep) s.history.push_back(std::move(s.rep));
++  s.rep = std::move(rep);
++  s.gen.fetch_add(1, std::memory_order_release);
++}
++}  // namespace
++
++// ---- entry points -------------------------------------------------------------
++void D3d11AddTextureDir(const char* dir) {
++  if (!dir || !*dir) return;
++  Config& c = Cfg();
++  std::lock_guard<std::mutex> lock(c.mu);
++  c.dirs.emplace_back(dir);
++  c.scanned = false;
++  c.files.clear();
++  ScanLocked(c);
++}
++
++void D3d11ClearTextureDirs() {
++  Config& c = Cfg();
++  std::lock_guard<std::mutex> lock(c.mu);
++  c.dirs.clear();
++  c.files.clear();
++  c.failed.clear();
++  c.scanned = false;
++  ScanLocked(c);
++}
++
++bool TexOverrideEnabled() {
++  Config& c = Cfg();
++  if (!c.scanned) {
++    std::lock_guard<std::mutex> lock(c.mu);
++    ScanLocked(c);
++  }
++  return c.enabled.load(std::memory_order_relaxed);
++}
++
++void TexOnCreate(DxvkObject* texture, ID3D11Device* device, const D3D11_TEXTURE2D_DESC& d,
++                 const D3D11_SUBRESOURCE_DATA* initial, uint64_t caller) {
++  if (!texture || !device) return;
++  constexpr UINT kSkipBind =
++      D3D11_BIND_RENDER_TARGET | D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_UNORDERED_ACCESS;
++  if ((d.BindFlags & kSkipBind) || !(d.BindFlags & D3D11_BIND_SHADER_RESOURCE) ||
++      d.ArraySize != 1 || d.SampleDesc.Count != 1 || d.Usage == D3D11_USAGE_STAGING ||
++      (d.MiscFlags & D3D11_RESOURCE_MISC_TEXTURECUBE) || !Info(d.Format).bytes ||
++      d.Width < kMinSide || d.Height < kMinSide)
++    return;
++  auto s = std::make_shared<TexState>();
++  s->device = device;
++  s->desc = d;
++  s->caller = caller;
++  texture->tex = s;
++  if (initial && initial[0].pSysMem) {
++    std::lock_guard<std::mutex> lock(s->mu);
++    Resolve(*s, static_cast<const uint8_t*>(initial[0].pSysMem), initial[0].SysMemPitch);
++  }
++}
++
++void TexOnUpload(DxvkObject* texture, uint32_t subresource, const D3D11_BOX* box,
++                 const void* data, uint32_t row_pitch, uint64_t caller) {
++  if (!texture || !texture->tex || !data || subresource != 0) return;  // mip 0 only
++  TexState& s = *texture->tex;
++  std::lock_guard<std::mutex> lock(s.mu);
++  if (s.is_volatile) return;
++  if (caller) s.caller = caller;
++  const D3D11_TEXTURE2D_DESC& d = s.desc;
++  const uint8_t* src = static_cast<const uint8_t*>(data);
++  const bool full = !box || (box->left == 0 && box->top == 0 && box->right >= d.Width &&
++                             box->bottom >= d.Height);
++  if (full && s.shadow.empty()) {
++    Resolve(s, src, row_pitch);
++    return;
++  }
++  // Partial update (atlas, glyph cache, streamed tiles): keep a packed copy
++  // of mip 0 and hash it at the next bind, once the uploads for it are done.
++  const size_t row = RowBytes(d.Format, d.Width);
++  const uint32_t rows = Rows(d.Format, d.Height);
++  if (s.shadow.empty()) {
++    if (row * rows > kShadowCap) return;
++    s.shadow.assign(row * rows, 0);
++  }
++  const uint32_t block = Info(d.Format).block;
++  const uint32_t left = full ? 0 : box->left / block, top = full ? 0 : box->top / block;
++  const uint32_t right = full ? d.Width : std::min(box->right, d.Width);
++  const uint32_t bottom = full ? d.Height : std::min(box->bottom, d.Height);
++  const size_t offset = RowBytes(d.Format, left * block);
++  const size_t bytes = RowBytes(d.Format, right) - offset;
++  const uint32_t last = Rows(d.Format, bottom);
++  for (uint32_t r = top; r < last; ++r)
++    std::memcpy(s.shadow.data() + r * row + offset, src + size_t(r - top) * row_pitch, bytes);
++  s.dirty.store(true, std::memory_order_release);
++}
++
++void TexOnCreateSrv(DxvkObject* view, DxvkObject* texture,
++                    const D3D11_SHADER_RESOURCE_VIEW_DESC* desc) {
++  if (!view || !texture || !texture->tex) return;
++  // Views of a mip range other than the whole chain from mip 0 keep the original.
++  if (desc && (desc->ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D ||
++               desc->Texture2D.MostDetailedMip != 0))
++    return;
++  auto v = std::make_shared<TexView>();
++  v->tex = texture->tex;
++  v->format = desc ? desc->Format : texture->tex->desc.Format;
++  view->tex_view = std::move(v);
++}
++
++ID3D11ShaderResourceView* TexBindSrv(DxvkObject* object) {
++  auto* original = reinterpret_cast<ID3D11ShaderResourceView*>(object->host);
++  TexView& v = *object->tex_view;
++  TexState& s = *v.tex;
++  if (s.dirty.load(std::memory_order_acquire)) {
++    std::lock_guard<std::mutex> lock(s.mu);
++    if (s.dirty.exchange(false) && !s.shadow.empty())
++      Resolve(s, s.shadow.data(), RowBytes(s.desc.Format, s.desc.Width));
++  }
++  const uint32_t gen = s.gen.load(std::memory_order_acquire);
++  if (gen != v.gen.load(std::memory_order_acquire)) {
++    std::lock_guard<std::mutex> lock(s.mu);
++    v.bind.store(s.rep ? s.rep->View(v.format) : nullptr, std::memory_order_relaxed);
++    v.gen.store(s.gen.load(std::memory_order_relaxed), std::memory_order_release);
++  }
++  ID3D11ShaderResourceView* bind = v.bind.load(std::memory_order_relaxed);
++  return bind ? bind : original;
++}
++
++}  // namespace recomp::hle
+diff --git a/platforms/win32/src/win32/texture_override.h b/platforms/win32/src/win32/texture_override.h
+new file mode 100644
+--- /dev/null
++++ b/platforms/win32/src/win32/texture_override.h
+@@ -0,0 +1,53 @@
++#pragma once
++
++// Texture replacement for mods (design: reports/static-1210/texture-override.md).
++//
++// Every sampled 2D texture the guest creates gets a hash: XXH64 of mip 0 rows
++// packed without pitch padding, then XXH64 of {that, DXGI format, width,
++// height}, printed as 16 hex digits. The hash is taken when mip 0 is first
++// known on the CPU: initial data at CreateTexture2D, a full UpdateSubresource or
++// a written Map/Unmap of subresource 0, or (after partial updates) at the next
++// bind of one of its views.
++//
++//   <ID>_TEX_DUMP=<dir>        write each distinct mip 0 once as <dir>/<hash>.dds
++//                              (DX10 header, the game's format) plus <dir>/index.tsv
++//   <ID>_TEX_LOAD=<dir>[;...]  extra replacement directories, after the mod dirs
++//   <ID>_TEX_LOG=1             one line per replacement, volatile texture and DDS error
++//
++// A replacement is <dir>/<hash>.dds or <dir>/<hash>_<anything>.dds: BC1-BC7,
++// RGBA8/BGRA8 or any DX10-header 2D format, any size, its own mip chain. The
++// guest keeps its texture and views; binding one of its shader resource views
++// binds a view of the replacement instead (same sRGB-ness as the guest view).
++// Render targets, depth, UAV, arrays, cubes, MSAA and staging textures are skipped.
++
++#include <d3d11.h>
++
++#include <cstdint>
++
++namespace recomp::hle {
++
++struct DxvkObject;
++
++// Directories searched for replacements, highest priority first. The game
++// layer calls this with mods/<id>/textures for each enabled mod in load order.
++void D3d11AddTextureDir(const char* dir);
++// Drops the directory list and cached lookups (mod hot reload).
++void D3d11ClearTextureDirs();
++
++// True when dumping is on or at least one replacement file exists; every hook
++// below is skipped otherwise, so the feature costs nothing when unused.
++bool TexOverrideEnabled();
++
++// CreateTexture2D, after the guest wrapper exists. initial may be null.
++void TexOnCreate(DxvkObject* texture, ID3D11Device* device, const D3D11_TEXTURE2D_DESC& desc,
++                 const D3D11_SUBRESOURCE_DATA* initial, uint64_t caller);
++// UpdateSubresource of a texture, or Unmap of a written texture map (box null).
++void TexOnUpload(DxvkObject* texture, uint32_t subresource, const D3D11_BOX* box,
++                 const void* data, uint32_t row_pitch, uint64_t caller);
++// CreateShaderResourceView: links the view to its texture's state. desc may be null.
++void TexOnCreateSrv(DxvkObject* view, DxvkObject* texture,
++                    const D3D11_SHADER_RESOURCE_VIEW_DESC* desc);
++// Bind time, for a view with tex_view set: the host view to bind.
++ID3D11ShaderResourceView* TexBindSrv(DxvkObject* view);
++
++}  // namespace recomp::hle

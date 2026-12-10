@@ -1,0 +1,200 @@
+--- a/platforms/win32/src/win32/steam.cpp	2026-12-10 10:32:18.817097700 -0500
++++ b/platforms/win32/src/win32/steam.cpp	2026-12-10 10:33:37.191126200 -0500
+@@ -1,6 +1,10 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <mutex>
++#include <set>
++#include <string>
++#include <vector>
+ 
+ #include "runtime/log.h"
+ #include "win32/hle.h"
+@@ -77,13 +81,112 @@
+   return out;
+ }
+ HLE64("steam_api64.dll", OfflineGetAppID, 0) { return kAppId; }
++// Callbacks. SteamAPI_RegisterCallback(CCallbackBase* cb, int id); MSVC x64
++// layout of CCallbackBase: +0 vtable, +8 u8 m_nCallbackFlags (1 = registered),
++// +0xC int m_iCallback. MSVC orders overloaded virtuals in reverse, so slot 0
++// is Run(void*, bool, SteamAPICall_t) (865550: tail-calls slot 1), slot 1 is
++// Run(void*) (865540: m_Func(m_pObj, param)), slot 2 GetCallbackSizeBytes.
++// Queued results are delivered from SteamAPI_RunCallbacks (once per frame,
++// 7a312e), like the real client: never from inside the call that caused them.
++constexpr int kUserStatsReceived = 1101;  // {u64 m_nGameID, i32 m_eResult, u64 m_steamIDUser}
++constexpr int kUserStatsStored = 1102;    // {u64 m_nGameID, i32 m_eResult}
++constexpr uint8_t kCallbackRegistered = 1;
++
++struct Registered {
++  gaddr cb;
++  int id;
++};
++struct Pending {
++  int id;
++  uint8_t data[0x18];
++};
++std::mutex g_cb_mu;
++std::vector<Registered> g_callbacks;
++std::vector<Pending> g_pending;
++
++void QueueStatsCallback(int id) {
++  Pending p{id, {}};
++  uint64_t game = kAppId;
++  int32_t result = 1;  // k_EResultOK
++  uint64_t user = FixedSteamId();
++  std::memcpy(p.data + 0x00, &game, 8);
++  std::memcpy(p.data + 0x08, &result, 4);
++  if (id == kUserStatsReceived) std::memcpy(p.data + 0x10, &user, 8);
++  std::lock_guard<std::mutex> lock(g_cb_mu);
++  g_pending.push_back(p);
++}
++
++bool IsRegistered(gaddr cb, int id) {
++  std::lock_guard<std::mutex> lock(g_cb_mu);
++  for (auto& r : g_callbacks)
++    if (r.cb == cb && r.id == id) return true;
++  return false;
++}
++
++// Unlocked achievement API names, from the "set <name>" lines of the file.
++std::mutex g_ach_mu;
++std::set<std::string>& Unlocked() {
++  static std::set<std::string> names = [] {
++    std::set<std::string> r;
++    std::string path = AchievementFile();
++    if (FILE* f = path.empty() ? nullptr : std::fopen(path.c_str(), "rb")) {
++      char line[256];
++      while (std::fgets(line, sizeof line, f)) {
++        std::string s(line);
++        while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
++        if (s.rfind("set ", 0) == 0) r.insert(s.substr(4));
++      }
++      std::fclose(f);
++    }
++    return r;
++  }();
++  return names;
++}
++
++// ISteamUser::BLoggedOn: lets sub_20ccc0 call RequestCurrentStats.
++HLE64("steam_api64.dll", OfflineBLoggedOn, 0) { return 1; }
++// ISteamUserStats::RequestCurrentStats: answered by one UserStatsReceived,
++// whose handler (20c940) sets m_bInitialized ([mgr+0x18]) and reads every
++// record through GetAchievement / GetAchievementDisplayAttribute.
++HLE64("steam_api64.dll", OfflineRequestCurrentStats, 0) {
++  static std::once_flag once;
++  std::call_once(once, [] { QueueStatsCallback(kUserStatsReceived); });
++  return 1;
++}
++// ISteamUserStats::GetAchievement(name, bool* achieved).
++HLE64("steam_api64.dll", OfflineGetAchievement, 0) {
++  std::string name = GStr(Arg(c, 1));
++  gaddr out = Arg(c, 2);
++  bool unlocked;
++  {
++    std::lock_guard<std::mutex> lock(g_ach_mu);
++    unlocked = Unlocked().count(name) != 0;
++  }
++  if (out) Wr8(out, unlocked ? 1 : 0);
++  return 1;
++}
++// ISteamUserStats::GetAchievementDisplayAttribute(name, key): "" rather than
++// NULL, since 20ca1a/20ca57 format the result with %s into the record.
++HLE64("steam_api64.dll", OfflineGetAchievementDisplayAttribute, 0) {
++  static gaddr empty = [] {
++    gaddr p = HeapAllocProcess(8, true);
++    return p;
++  }();
++  return empty;
++}
+ // ISteamUserStats::SetAchievement(name) / StoreStats().
+ HLE64("steam_api64.dll", OfflineSetAchievement, 0) {
+-  AchievementLog("set", GStr(Arg(c, 1)));
++  std::string name = GStr(Arg(c, 1));
++  {
++    std::lock_guard<std::mutex> lock(g_ach_mu);
++    Unlocked().insert(name);
++  }
++  AchievementLog("set", name);
+   return 1;
+ }
+ HLE64("steam_api64.dll", OfflineStoreStats, 0) {
+   AchievementLog("store", "");
++  QueueStatsCallback(kUserStatsStored);
+   return 1;
+ }
+ 
+@@ -112,11 +215,18 @@
+ const ContextSlots& Slots() {
+   static const ContextSlots s = [] {
+     ContextSlots r;
+-    r.user = MakeInterface({{2, "OfflineGetSteamID"}});
++    // Achievements are live only with FFXII_ACH_FILE: BLoggedOn stays 0
++    // otherwise, so the game never requests stats (the old behavior).
++    bool ach = !AchievementFile().empty();
++    r.user = ach ? MakeInterface({{1, "OfflineBLoggedOn"}, {2, "OfflineGetSteamID"}})
++                 : MakeInterface({{2, "OfflineGetSteamID"}});
+     r.utils = MakeInterface({{9, "OfflineGetAppID"}});
+-    r.stats = AchievementFile().empty()
+-                  ? MakeInterface({})
+-                  : MakeInterface({{7, "OfflineSetAchievement"}, {10, "OfflineStoreStats"}});
++    r.stats = ach ? MakeInterface({{0, "OfflineRequestCurrentStats"},
++                                   {6, "OfflineGetAchievement"},
++                                   {7, "OfflineSetAchievement"},
++                                   {10, "OfflineStoreStats"},
++                                   {12, "OfflineGetAchievementDisplayAttribute"}})
++                  : MakeInterface({});
+     r.apps = MakeInterface({{4, "OfflineAppsLanguage"}});
+     r.controller = MakeInterface({});
+     return r;
+@@ -128,9 +238,46 @@
+ 
+ HLE64("steam_api64.dll", SteamAPI_RestartAppIfNecessary, 1) { return 0; }
+ HLE64("steam_api64.dll", SteamAPI_Init, 0) { return 0; }
+-HLE64("steam_api64.dll", SteamAPI_RunCallbacks, 0) { return 0; }
+-HLE64("steam_api64.dll", SteamAPI_RegisterCallback, 2) { return 0; }
+-HLE64("steam_api64.dll", SteamAPI_UnregisterCallback, 1) { return 0; }
++HLE64("steam_api64.dll", SteamAPI_RunCallbacks, 0) {
++  std::vector<Pending> pending;
++  std::vector<Registered> targets;
++  {
++    std::lock_guard<std::mutex> lock(g_cb_mu);
++    if (g_pending.empty()) return 0;
++    pending.swap(g_pending);
++    targets = g_callbacks;
++  }
++  static gaddr param = HeapAllocProcess(sizeof(Pending::data), true);
++  for (const Pending& p : pending) {
++    for (const Registered& r : targets) {
++      if (r.id != p.id || !IsRegistered(r.cb, r.id)) continue;  // a handler may unregister
++      for (uint32_t i = 0; i < sizeof p.data; i++) Wr8(param + i, p.data[i]);
++      gaddr run = Rd64(Rd64(r.cb) + 8);  // vtable slot 1: Run(void*)
++      CallGuest(c, run, {r.cb, param});
++    }
++  }
++  return 0;
++}
++HLE64("steam_api64.dll", SteamAPI_RegisterCallback, 2) {
++  gaddr cb = Arg(c, 0);
++  int id = int(Arg(c, 1));
++  if (!cb) return 0;
++  Wr8(cb + 8, Rd8(cb + 8) | kCallbackRegistered);
++  Wr32(cb + 0xc, uint32_t(id));
++  std::lock_guard<std::mutex> lock(g_cb_mu);
++  g_callbacks.push_back({cb, id});
++  return 0;
++}
++HLE64("steam_api64.dll", SteamAPI_UnregisterCallback, 1) {
++  gaddr cb = Arg(c, 0);
++  if (!cb) return 0;
++  Wr8(cb + 8, Rd8(cb + 8) & ~kCallbackRegistered);
++  std::lock_guard<std::mutex> lock(g_cb_mu);
++  for (size_t i = 0; i < g_callbacks.size();)
++    if (g_callbacks[i].cb == cb) g_callbacks.erase(g_callbacks.begin() + i);
++    else i++;
++  return 0;
++}
+ HLE64("steam_api64.dll", SteamAPI_GetHSteamUser, 0) { return 1; }
+ HLE64("steam_api64.dll", SteamAPI_GetHSteamPipe, 0) { return 1; }
+ // Arg 0 is the inline {pInit, counter, CSteamAPIContext} block; the result is

@@ -1,8 +1,7 @@
 diff --git a/platforms/win32/src/win32/d3d11.cpp b/platforms/win32/src/win32/d3d11.cpp
-index b580181..bdf24e1 100644
 --- a/platforms/win32/src/win32/d3d11.cpp
 +++ b/platforms/win32/src/win32/d3d11.cpp
-@@ -931,6 +931,86 @@ void CountMap(ID3D11Resource* resource, D3D11_MAP type) {
+@@ -931,6 +931,86 @@
    std::fprintf(stderr, "\n");
  }
  
@@ -89,7 +88,7 @@ index b580181..bdf24e1 100644
  uint32_t Map(Ctx& c) {
    D3D11_MAP type = D3D11_MAP(uint32_t(Arg(c, 3)));
    // A deferred context maps only with WRITE_DISCARD or NO_OVERWRITE; other
-@@ -969,6 +1049,44 @@ uint32_t Map(Ctx& c) {
+@@ -969,6 +1049,44 @@
      context->Unmap(resource, uint32_t(Arg(c, 2)));
      return kEOutOfMemory;
    }
@@ -134,7 +133,7 @@ index b580181..bdf24e1 100644
    gaddr shadow = HeapAllocProcess(size, false);
    if (!shadow) {
      context->Unmap(resource, uint32_t(Arg(c, 2)));
-@@ -1022,10 +1140,20 @@ uint32_t Unmap(Ctx& c) {
+@@ -1022,10 +1140,20 @@
      const DxvkMapping mapping = it->second;
      bool keep_shadow = false;
      if (mapping.type != D3D11_MAP_READ) {
@@ -157,7 +156,7 @@ index b580181..bdf24e1 100644
                                                       mapping.type == D3D11_MAP_WRITE_NO_OVERWRITE)) {
          auto [it2, fresh] = g_dyn.try_emplace(resource);
          if (fresh) resource->AddRef();
-@@ -1046,12 +1174,11 @@ uint32_t Unmap(Ctx& c) {
+@@ -1046,12 +1174,11 @@
        }
        D3D11_BUFFER_DESC desc{};
        if (g_buffer_upload_hook && BufferDesc(resource, &desc))
@@ -172,7 +171,7 @@ index b580181..bdf24e1 100644
    } else {
      context->Unmap(resource, subresource);
    }
-@@ -2095,12 +2222,14 @@ HLE_NAMED_X(kDll, "ID3D11DeviceContext::ClearDepthStencilView", D3dClearDsv, kCd
+@@ -2095,12 +2222,14 @@
    return 0;
  }
  HLE_NAMED_X(kDll, "ID3D11DeviceContext::CopyResource", D3dCopyResource, kCdecl, true) {
@@ -188,10 +187,9 @@ index b580181..bdf24e1 100644
        DxvkHost<ID3D11Resource>(Arg(c, 1)), uint32_t(Arg(c, 2)), uint32_t(Arg(c, 3)),
        uint32_t(Arg(c, 4)), uint32_t(Arg(c, 5)), DxvkHost<ID3D11Resource>(Arg(c, 6)),
 diff --git a/platforms/win32/src/win32/dxvk.cpp b/platforms/win32/src/win32/dxvk.cpp
-index abaf8bd..3d07b0c 100644
 --- a/platforms/win32/src/win32/dxvk.cpp
 +++ b/platforms/win32/src/win32/dxvk.cpp
-@@ -51,7 +51,8 @@ std::map<HWND, gaddr>& Windows() {
+@@ -51,7 +51,8 @@
  
  DxvkObject::~DxvkObject() {
    for (const auto& [subresource, mapping] : mappings)
@@ -202,10 +200,9 @@ index abaf8bd..3d07b0c 100644
  
  void RegisterDxvkInterface(const GUID& iid, const char* dll, const char* name,
 diff --git a/platforms/win32/src/win32/dxvk.h b/platforms/win32/src/win32/dxvk.h
-index d40713e..1c61df4 100644
 --- a/platforms/win32/src/win32/dxvk.h
 +++ b/platforms/win32/src/win32/dxvk.h
-@@ -17,6 +17,7 @@ struct DxvkMapping {
+@@ -17,6 +17,7 @@
    gaddr guest_data = 0;
    size_t size = 0;
    uint32_t type = 0;
@@ -213,7 +210,7 @@ index d40713e..1c61df4 100644
  };
  
  struct DxvkObject : com::Object {
-@@ -25,6 +26,14 @@ struct DxvkObject : com::Object {
+@@ -25,6 +26,14 @@
    // Frame recording: the last full contents of a dynamic buffer, and the
    // command list (serial) in which it was last mapped with WRITE_DISCARD.
    uint64_t discard_list = 0;
