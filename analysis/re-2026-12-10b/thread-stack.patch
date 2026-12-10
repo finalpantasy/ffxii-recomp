@@ -1,0 +1,57 @@
+--- a/src/x86/process.cpp
++++ b/src/x86/process.cpp
+@@ -3,6 +3,11 @@
+ // through Process's hooks.
+ 
+ #include <pthread.h>
++#ifdef _WIN32
++#include <process.h>
++#include <windows.h>
++#include <cerrno>
++#endif
+ #ifndef _WIN32
+ #include <sys/mman.h>
+ #endif
+@@ -299,6 +304,34 @@
+ }
+ 
+ // Starts fn(arg) on a new detached host thread with the big guest stack.
++#ifdef _WIN32
++// winpthreads' pthread_create passes the size to _beginthreadex as the initial
++// COMMIT (no STACK_SIZE_PARAM_IS_A_RESERVATION), so each 256 MB guest thread
++// would charge 256 MB of pagefile-backed commit. Reserve instead, and log why.
++struct WinThunk {
++  void* (*fn)(void*);
++  void* arg;
++};
++static unsigned __stdcall WinThreadMain(void* p) {
++  WinThunk t = *static_cast<WinThunk*>(p);
++  delete static_cast<WinThunk*>(p);
++  t.fn(t.arg);
++  return 0;
++}
++static void SpawnHostThread(void* (*fn)(void*), void* arg) {
++  auto* thunk = new WinThunk{fn, arg};
++  unsigned tid = 0;
++  uintptr_t h = _beginthreadex(nullptr, static_cast<unsigned>(kHostStack), WinThreadMain, thunk,
++                               0x00010000 /* STACK_SIZE_PARAM_IS_A_RESERVATION */, &tid);
++  if (h == 0) {
++    int e = errno;
++    unsigned long le = GetLastError();
++    delete thunk;
++    FatalF("_beginthreadex failed: errno=%d GetLastError=%lu", e, le);
++  }
++  CloseHandle(reinterpret_cast<HANDLE>(h));
++}
++#else
+ static void SpawnHostThread(void* (*fn)(void*), void* arg) {
+   pthread_attr_t attr;
+   pthread_attr_init(&attr);
+@@ -308,6 +341,7 @@
+   pthread_attr_destroy(&attr);
+   pthread_detach(th);
+ }
++#endif
+ 
+ struct ThreadStart {
+   Thread* t;
