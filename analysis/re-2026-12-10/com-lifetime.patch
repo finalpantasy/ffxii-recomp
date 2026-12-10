@@ -1,0 +1,45 @@
+--- a/platforms/win32/src/win32/dxvk.cpp
++++ b/platforms/win32/src/win32/dxvk.cpp
+@@ -88,23 +88,35 @@ gaddr WrapDxvkKnown(IUnknown* host, const GUID& iid) {
+   return WrapDxvk(host, spec.dll, spec.name, *spec.methods);
+ }
+ 
++// Refcount model: a wrapper holds exactly one host reference for its whole
++// life (WrapDxvk keeps the reference it is handed for a new wrapper and
++// drops the duplicate for an existing one). Guest AddRef/Release move only
++// the guest count; the host reference goes when the guest count reaches 0.
+ uint32_t AddRefDxvk(gaddr guest) {
+-  DxvkObject* object = com::As<DxvkObject>(guest);
+-  if (!object) return 0;
+-  object->host->AddRef();
++  if (!com::As<DxvkObject>(guest)) return 0;
+   return com::AddRef(guest);
+ }
+ 
+ uint32_t ReleaseDxvk(gaddr guest) {
+   DxvkObject* object = com::As<DxvkObject>(guest);
+   if (!object) return 0;
+   IUnknown* host = object->host;
+-  uint32_t left = com::Release(guest);
+-  if (!left) {
++  uint32_t left;
++  {
++    // The last guest Release and the Objects() erase happen under one Mu()
++    // hold, so WrapDxvk (also under Mu()) never finds an entry whose guest
++    // block com::Release has already freed. Lock order Mu() -> com's lock,
++    // the same as WrapDxvk.
+     std::lock_guard<std::recursive_mutex> lock(Mu());
+-    Objects().erase(host);
+-    host->Release();
++    left = com::Release(guest);
++    if (!left) {
++      auto it = Objects().find(host);
++      if (it != Objects().end() && it->second == guest) Objects().erase(it);
++    }
+   }
++  // The wrapper's one host reference, dropped outside Mu() so host teardown
++  // never runs under our lock.
++  if (!left) host->Release();
+   return left;
+ }
+ 

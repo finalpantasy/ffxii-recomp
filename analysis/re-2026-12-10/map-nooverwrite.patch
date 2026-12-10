@@ -1,0 +1,230 @@
+diff --git a/platforms/win32/src/win32/d3d11.cpp b/platforms/win32/src/win32/d3d11.cpp
+index b580181..bdf24e1 100644
+--- a/platforms/win32/src/win32/d3d11.cpp
++++ b/platforms/win32/src/win32/d3d11.cpp
+@@ -931,6 +931,86 @@ void CountMap(ID3D11Resource* resource, D3D11_MAP type) {
+   std::fprintf(stderr, "\n");
+ }
+ 
++// Kept, poisoned shadows for dynamic buffers outside recording. A DISCARD map
++// fills the bytes the last map wrote with the buffer's poison word, and Unmap
++// copies only up to the last word that is not poison: the bytes after it are
++// undefined after a DISCARD, and a NO_OVERWRITE map starts from the shadow,
++// which already holds the buffer's defined contents (no read-back).
++// RECOMP_D3D_MAP_FULL=1 turns it off (the old full copy each way), for A/B.
++bool KeptShadows() {
++  static const bool on = std::getenv("RECOMP_D3D_MAP_FULL") == nullptr;
++  return on;
++}
++
++// A 32-bit word the game's data is independent of: a wrong trim needs the
++// last word a map writes to equal it (2^-32 for any data).
++uint32_t NextPoison() {
++  static std::atomic<uint64_t> state{0x9E3779B97F4A7C15ull ^
++                                     uint64_t(std::chrono::steady_clock::now().time_since_epoch().count())};
++  for (;;) {
++    uint64_t x = state.fetch_add(0x9E3779B97F4A7C15ull) + 0x9E3779B97F4A7C15ull;
++    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
++    x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
++    const uint32_t p = uint32_t(x ^ (x >> 31));
++    if (p != 0 && p != 0xFFFFFFFFu) return p;
++  }
++}
++
++void FillWords(uint8_t* dst, uint32_t word, size_t bytes) {
++  const uint64_t w2 = uint64_t(word) << 32 | word;
++  size_t i = 0;
++  for (; i + 8 <= bytes; i += 8) std::memcpy(dst + i, &w2, 8);
++  if (i < bytes) std::memcpy(dst + i, &word, 4);  // bytes is a multiple of 4
++}
++
++// One past the last 4-byte word of p[0, size) that is not `word`; 0 if all are.
++size_t PoisonEnd(const uint8_t* p, uint32_t word, size_t size) {
++  const uint64_t w2 = uint64_t(word) << 32 | word;
++  size_t end = size;
++  if (end & 4) {
++    uint32_t v;
++    std::memcpy(&v, p + end - 4, 4);
++    if (v != word) return end;
++    end -= 4;
++  }
++  // 32 bytes at a time from the back: the untouched tail is usually most of it.
++  while (end >= 32) {
++    uint64_t a, b, c2, d;
++    std::memcpy(&a, p + end - 32, 8);
++    std::memcpy(&b, p + end - 24, 8);
++    std::memcpy(&c2, p + end - 16, 8);
++    std::memcpy(&d, p + end - 8, 8);
++    if (((a ^ w2) | (b ^ w2) | (c2 ^ w2) | (d ^ w2)) != 0) break;
++    end -= 32;
++  }
++  while (end >= 4) {
++    uint32_t v;
++    std::memcpy(&v, p + end - 4, 4);
++    if (v != word) return end;
++    end -= 4;
++  }
++  return 0;
++}
++
++// A GPU copy into a resource: its kept shadow no longer matches the buffer.
++void MarkShadowStale(gaddr guest) {
++  if (DxvkObject* object = guest ? com::As<DxvkObject>(guest) : nullptr)
++    if (object->shadow) object->shadow_stale = true;
++}
++
++// RECOMP_D3D_MAP_STATS=1: bytes Unmap copied to the host vs the full sizes.
++void CountUnmapBytes(size_t copied, size_t full) {
++  static const bool on = std::getenv("RECOMP_D3D_MAP_STATS") != nullptr;
++  if (!on) return;
++  static std::atomic<uint64_t> n{0}, bytes{0}, whole{0};
++  bytes += copied;
++  whole += full;
++  if (++n % 20000) return;
++  std::fprintf(stderr, "[d3d11] unmaps %llu: copied %llu of %llu bytes\n",
++               (unsigned long long)n.load(), (unsigned long long)bytes.load(),
++               (unsigned long long)whole.load());
++}
++
+ uint32_t Map(Ctx& c) {
+   D3D11_MAP type = D3D11_MAP(uint32_t(Arg(c, 3)));
+   // A deferred context maps only with WRITE_DISCARD or NO_OVERWRITE; other
+@@ -969,6 +1049,44 @@ uint32_t Map(Ctx& c) {
+     context->Unmap(resource, uint32_t(Arg(c, 2)));
+     return kEOutOfMemory;
+   }
++  const uint32_t sub = uint32_t(Arg(c, 2));
++  D3D11_RESOURCE_DIMENSION dim = D3D11_RESOURCE_DIMENSION_UNKNOWN;
++  resource->GetType(&dim);
++  if (KeptShadows() && !g_rec.deferred && object && writes_only && sub == 0 &&
++      dim == D3D11_RESOURCE_DIMENSION_BUFFER && (size & 3) == 0) {
++    if (object->shadow_size != size) {
++      if (object->shadow) HeapFreeProcess(object->shadow);
++      object->shadow = HeapAllocProcess(size, false);
++      object->shadow_size = object->shadow ? size : 0;
++      object->poison = NextPoison();
++      if (object->shadow) FillWords(GPtr(object->shadow), object->poison, size);
++      object->shadow_end = 0;
++      object->shadow_stale = true;  // the buffer's contents are not read yet
++    }
++    if (object->shadow) {
++      uint8_t* s = GPtr(object->shadow);
++      if (type == D3D11_MAP_WRITE_DISCARD) {
++        // Only [0, shadow_end) can differ from poison: refill just that.
++        FillWords(s, object->poison, object->shadow_end);
++        object->shadow_end = 0;
++        object->shadow_stale = false;
++      } else if (object->shadow_stale) {
++        // NO_OVERWRITE with no earlier map (initial data) or after a GPU
++        // copy into the buffer: read it once.
++        std::memcpy(s, mapped.pData, size);
++        object->shadow_end = size;
++        object->shadow_stale = false;
++      }
++      object->mappings[sub] = DxvkMapping{mapped.pData, object->shadow, size, uint32_t(type), true};
++      Wr64(out, object->shadow);
++      Wr32(out + 8, mapped.RowPitch);
++      Wr32(out + 12, mapped.DepthPitch);
++      return 0;
++    }
++  }
++  // A map outside the kept shadow (recording, other map types) may change the
++  // buffer behind it: read it again before the next NO_OVERWRITE.
++  if (object && object->shadow) object->shadow_stale = true;
+   gaddr shadow = HeapAllocProcess(size, false);
+   if (!shadow) {
+     context->Unmap(resource, uint32_t(Arg(c, 2)));
+@@ -1022,10 +1140,20 @@ uint32_t Unmap(Ctx& c) {
+     const DxvkMapping mapping = it->second;
+     bool keep_shadow = false;
+     if (mapping.type != D3D11_MAP_READ) {
+-      std::memcpy(mapping.host_data, GPtr(mapping.guest_data), mapping.size);
++      size_t n = mapping.size;
++      if (mapping.persistent) {
++        // DISCARD: shadow_end is 0, so n is the end of what the game wrote.
++        // NO_OVERWRITE: also keep everything defined before (same values).
++        n = std::max(object->shadow_end,
++                     PoisonEnd(GPtr(mapping.guest_data), object->poison, mapping.size));
++        object->shadow_end = n;
++      }
++      CountUnmapBytes(n, mapping.size);
++      if (n) std::memcpy(mapping.host_data, GPtr(mapping.guest_data), n);
+       D3D11_RESOURCE_DIMENSION dim = D3D11_RESOURCE_DIMENSION_UNKNOWN;
+       if (g_rec.deferred) resource->GetType(&dim);
+-      if (dim == D3D11_RESOURCE_DIMENSION_BUFFER && (mapping.type == D3D11_MAP_WRITE_DISCARD ||
++      if (!mapping.persistent && dim == D3D11_RESOURCE_DIMENSION_BUFFER &&
++          (mapping.type == D3D11_MAP_WRITE_DISCARD ||
+                                                      mapping.type == D3D11_MAP_WRITE_NO_OVERWRITE)) {
+         auto [it2, fresh] = g_dyn.try_emplace(resource);
+         if (fresh) resource->AddRef();
+@@ -1046,12 +1174,11 @@ uint32_t Unmap(Ctx& c) {
+       }
+       D3D11_BUFFER_DESC desc{};
+       if (g_buffer_upload_hook && BufferDesc(resource, &desc))
+-        g_buffer_upload_hook(GPtr(mapping.guest_data), mapping.size, desc.BindFlags,
+-                             desc.ByteWidth);
++        g_buffer_upload_hook(GPtr(mapping.guest_data), n, desc.BindFlags, desc.ByteWidth);
+     }
+     object->mappings.erase(it);
+     context->Unmap(resource, subresource);
+-    if (!keep_shadow) HeapFreeProcess(mapping.guest_data);
++    if (!keep_shadow && !mapping.persistent) HeapFreeProcess(mapping.guest_data);
+   } else {
+     context->Unmap(resource, subresource);
+   }
+@@ -2095,12 +2222,14 @@ HLE_NAMED_X(kDll, "ID3D11DeviceContext::ClearDepthStencilView", D3dClearDsv, kCd
+   return 0;
+ }
+ HLE_NAMED_X(kDll, "ID3D11DeviceContext::CopyResource", D3dCopyResource, kCdecl, true) {
++  MarkShadowStale(Arg(c, 1));
+   Rec(Arg(c, 0), &ID3D11DeviceContext::CopyResource, DxvkHost<ID3D11Resource>(Arg(c, 1)),
+       DxvkHost<ID3D11Resource>(Arg(c, 2)));
+   return 0;
+ }
+ HLE_NAMED_X(kDll, "ID3D11DeviceContext::CopySubresourceRegion", D3dCopySubresource,
+             kCdecl, true) {
++  MarkShadowStale(Arg(c, 1));
+   Rec(Arg(c, 0), &ID3D11DeviceContext::CopySubresourceRegion,
+       DxvkHost<ID3D11Resource>(Arg(c, 1)), uint32_t(Arg(c, 2)), uint32_t(Arg(c, 3)),
+       uint32_t(Arg(c, 4)), uint32_t(Arg(c, 5)), DxvkHost<ID3D11Resource>(Arg(c, 6)),
+diff --git a/platforms/win32/src/win32/dxvk.cpp b/platforms/win32/src/win32/dxvk.cpp
+index abaf8bd..3d07b0c 100644
+--- a/platforms/win32/src/win32/dxvk.cpp
++++ b/platforms/win32/src/win32/dxvk.cpp
+@@ -51,7 +51,8 @@ std::map<HWND, gaddr>& Windows() {
+ 
+ DxvkObject::~DxvkObject() {
+   for (const auto& [subresource, mapping] : mappings)
+-    HeapFreeProcess(mapping.guest_data);
++    if (!mapping.persistent) HeapFreeProcess(mapping.guest_data);
++  if (shadow) HeapFreeProcess(shadow);
+ }
+ 
+ void RegisterDxvkInterface(const GUID& iid, const char* dll, const char* name,
+diff --git a/platforms/win32/src/win32/dxvk.h b/platforms/win32/src/win32/dxvk.h
+index d40713e..1c61df4 100644
+--- a/platforms/win32/src/win32/dxvk.h
++++ b/platforms/win32/src/win32/dxvk.h
+@@ -17,6 +17,7 @@ struct DxvkMapping {
+   gaddr guest_data = 0;
+   size_t size = 0;
+   uint32_t type = 0;
++  bool persistent = false;  // guest_data is the object's kept shadow: never freed at Unmap
+ };
+ 
+ struct DxvkObject : com::Object {
+@@ -25,6 +26,14 @@ struct DxvkObject : com::Object {
+   // Frame recording: the last full contents of a dynamic buffer, and the
+   // command list (serial) in which it was last mapped with WRITE_DISCARD.
+   uint64_t discard_list = 0;
++  // Dynamic buffers outside recording: one guest shadow kept across maps.
++  // Bytes from shadow_end on hold the 32-bit word `poison`; bytes before it
++  // are what the game last wrote (= the host buffer's defined contents).
++  gaddr shadow = 0;
++  size_t shadow_size = 0;
++  size_t shadow_end = 0;
++  uint32_t poison = 0;
++  bool shadow_stale = false;  // a GPU copy wrote the buffer since the last map
+ 
+   ~DxvkObject();
+ };

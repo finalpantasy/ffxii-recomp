@@ -1,0 +1,137 @@
+--- a/platforms/win32/src/win32/hle.cpp	2026-12-10 10:28:59.666755300 -0500
++++ b/platforms/win32/src/win32/hle.cpp	2026-12-10 10:29:51.018705100 -0500
+@@ -30,7 +30,10 @@
+       "kernel32.dll", "user32.dll",  "gdi32.dll",    "advapi32.dll",
+       "ole32.dll",    "version.dll", "winmm.dll",    "wsock32.dll",
+       "ddraw.dll",    "mss32.dll",   "binkw32.dll",  "dbghelp.dll",
+-      "imm32.dll",    "shfolder.dll", "ntdll.dll",   "opengl32.dll"};
++      "imm32.dll",    "shfolder.dll", "ntdll.dll",   "opengl32.dll",
++      // Appended (indices are module handles): the XInput DLLs xinput.cpp
++      // provides, so LoadLibrary / GetProcAddress find them.
++      "xinput1_3.dll", "xinput9_1_0.dll"};
+   return dlls;
+ }
+ 
+@@ -71,6 +74,14 @@
+   gaddr idx = (hmodule - ModuleRegion()) / 0x10000;
+   if (hmodule < ModuleRegion() || idx >= k.size()) return 0;
+   const std::string& dll = k[idx];
++  // Real xinput1_3 exports its functions by name too; xinput.cpp registers
++  // them by ordinal ("#2", "#3", "#4", "#100").
++  if (dll == "xinput1_3.dll") {
++    if (name == "XInputGetState") return ProcAddress(hmodule, "#2");
++    if (name == "XInputSetState") return ProcAddress(hmodule, "#3");
++    if (name == "XInputGetCapabilities") return ProcAddress(hmodule, "#4");
++    if (name == "XInputGetStateEx") return ProcAddress(hmodule, "#100");
++  }
+   if (IsDataExport(dll, name)) return BindImport(dll, name);
+   if (!HasHandler(dll, name)) {
+     auto ex = DeclaredExports().find(dll);
+--- a/platforms/win32/src/win32/advapi32.cpp	2026-12-10 10:29:00.041390900 -0500
++++ b/platforms/win32/src/win32/advapi32.cpp	2026-12-10 10:29:51.349284000 -0500
+@@ -140,6 +140,21 @@
+   return kErrorSuccess;
+ }
+ 
++// x64 wide twin of RegOpenKeyExA: HKEY results are 8 bytes. The game's
++// startup probe gets ERROR_FILE_NOT_FOUND unless a key was created before.
++HLE64("advapi32.dll", RegOpenKeyExW, 5) {
++  std::lock_guard<std::mutex> l(g_reg_mu);
++  LoadOnce();
++  std::string base = RootName(uint32_t(Arg(c, 0)));
++  if (base.empty()) return kErrorInvalidHandle;
++  std::string path = Join(base, Narrow(GWStr(Arg(c, 1))));
++  if (!g_reg.count(path)) return kErrorFileNotFound;
++  uint32_t h = g_next_hkey += 4;
++  g_open[h] = path;
++  Wr64(Arg(c, 4), h);
++  return kErrorSuccess;
++}
++
+ HLE("advapi32.dll", RegCreateKeyExA, 9) {
+   std::lock_guard<std::mutex> l(g_reg_mu);
+   LoadOnce();
+@@ -158,7 +173,7 @@
+   return kErrorSuccess;
+ }
+ 
+-HLE("advapi32.dll", RegCloseKey, 1) {
++HLE64("advapi32.dll", RegCloseKey, 1) {
+   std::lock_guard<std::mutex> l(g_reg_mu);
+   g_open.erase(Arg(c, 0));
+   return kErrorSuccess;
+--- a/platforms/win32/src/win32/xinput.cpp	2026-12-10 10:29:00.262638800 -0500
++++ b/platforms/win32/src/win32/xinput.cpp	2026-12-10 10:29:51.686694900 -0500
+@@ -137,7 +137,7 @@
+ 
+ // XInputGetState(dwUserIndex, pState): XINPUT_STATE {dwPacketNumber,
+ // XINPUT_GAMEPAD}; the packet number changes when the state does.
+-HLE_NAMED("xinput1_3.dll", "#2", XInputGetState, 2) {
++HLE_NAMED_X("xinput1_3.dll", "#2", XInputGetState, 2, true) {
+   std::lock_guard<std::mutex> l(g_mu);
+   Pad* p = PadAt(Arg(c, 0));
+   if (!p) return ERROR_DEVICE_NOT_CONNECTED;
+@@ -161,9 +161,23 @@
+   return ERROR_SUCCESS;
+ }
+ 
++// Ordinal 100, XInputGetStateEx (undocumented): XInputGetState plus the
++// Guide button (0x0400) in wButtons.
++HLE_NAMED_X("xinput1_3.dll", "#100", XInputGetStateEx, 2, true) {
++  uint64_t r = hle_XInputGetState(c);
++  if (r != ERROR_SUCCESS) return r;
++  std::lock_guard<std::mutex> l(g_mu);
++  Pad* p = PadAt(Arg(c, 0));
++  if (p && p->gp && SDL_GetGamepadButton(p->gp, SDL_GAMEPAD_BUTTON_GUIDE)) {
++    uint16_t b = uint16_t(Rd32(Arg(c, 1) + 4) | 0x0400);
++    std::memcpy(GPtr(Arg(c, 1) + 4), &b, 2);
++  }
++  return ERROR_SUCCESS;
++}
++
+ // XInputSetState(dwUserIndex, pVibration): XINPUT_VIBRATION
+ // {wLeftMotorSpeed, wRightMotorSpeed}; held until changed.
+-HLE_NAMED("xinput1_3.dll", "#3", XInputSetState, 2) {
++HLE_NAMED_X("xinput1_3.dll", "#3", XInputSetState, 2, true) {
+   std::lock_guard<std::mutex> l(g_mu);
+   Pad* p = PadAt(Arg(c, 0));
+   if (!p) return ERROR_DEVICE_NOT_CONNECTED;
+@@ -186,7 +200,7 @@
+ // XInputGetCapabilities(dwUserIndex, dwFlags, pCapabilities):
+ // XINPUT_CAPABILITIES {Type, SubType, Flags, Gamepad, Vibration}: a
+ // gamepad with every control and both motors.
+-HLE_NAMED("xinput1_3.dll", "#4", XInputGetCapabilities, 3) {
++HLE_NAMED_X("xinput1_3.dll", "#4", XInputGetCapabilities, 3, true) {
+   std::lock_guard<std::mutex> l(g_mu);
+   Pad* p = PadAt(Arg(c, 0));
+   if (!p) return ERROR_DEVICE_NOT_CONNECTED;
+--- a/platforms/win32/src/win32/user32_input.cpp	2026-12-10 10:29:00.427386700 -0500
++++ b/platforms/win32/src/win32/user32_input.cpp	2026-12-10 10:29:52.160959700 -0500
+@@ -440,6 +440,13 @@
+   return ShowMessageBox(Arg(c, 0), GStr(Arg(c, 1)), GStr(Arg(c, 2)), Arg(c, 3));
+ }
+ 
++// Desktop probes (secure-desktop / lock-screen detection): the game only
++// checks for non-NULL / TRUE, so report one always-active desktop.
++constexpr uint64_t kFakeDesktop = 0xDE5C0001;
++HLE64("user32.dll", OpenDesktopA, 4) { return kFakeDesktop; }
++HLE64("user32.dll", CloseDesktop, 1) { return 1; }
++HLE64("user32.dll", SwitchDesktop, 1) { return 1; }
++
+ HLE64("user32.dll", MessageBoxW, 4) {
+   return ShowMessageBox(Arg(c, 0), Narrow(GWStr(Arg(c, 1))),
+                         Narrow(GWStr(Arg(c, 2))), Arg(c, 3));
+--- a/platforms/win32/src/win32/kernel32.cpp	2026-12-10 10:29:18.228291900 -0500
++++ b/platforms/win32/src/win32/kernel32.cpp	2026-12-10 10:29:52.678572800 -0500
+@@ -422,7 +422,11 @@
+     }
+   }
+   if (name < 0x10000) {
++    // Known HLE DLLs register ordinal exports as "#N".
++    gaddr a = ProcAddress(mod, "#" + std::to_string(uint32_t(name)));
++    if (a) return a;
+     WarnF("GetProcAddress by ordinal %u: not supported\n", uint32_t(name));
++    SetLastError(kErrorProcNotFound);
+     return 0;
+   }
+   std::string n = GStr(name);

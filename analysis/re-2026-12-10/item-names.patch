@@ -1,0 +1,55 @@
+--- a/lanes/coverage/tools/ffxii-dev/src/cheat.luau
++++ b/lanes/coverage/tools/ffxii-dev/src/cheat.luau
+@@ -347,6 +347,29 @@
+   return table.concat(out, "\n")
+ end
+ 
++-- Item (0000-003F) names. battle_pack section 18 is an st2e table: +4 count
++-- (0x40), +8 stride 0x0C, +0C data offset 0x20. Record fields: +0 u32 unrelated
++-- order key (NOT the item id), +4 category, +8 u16 = PLAIN index into word
++-- sub-table 0 (not sub<<11 | idx: that was the earlier wrong fix), +A u16 price.
++-- The record index IS the item id. Index equals id + 0x52 except motes
++-- 002E-003C (0037 -> 0x87 "Warp Mote", 0035 -> 0x8C "Dispel Mote").
++function dev.itemword(id)
++  local pack = ffxii.read_u64(0x208E680)
++  if pack == 0 then error("battle_pack not loaded") end
++  local sec = ffxii.read_u32(pack + 4 + 4 * 18)
++  if id < 0 or id >= ffxii.read_u32(sec + 4) then return nil end
++  local rec = sec + ffxii.read_u32(sec + 0xC) + id * ffxii.read_u32(sec + 8)
++  return dev.word(0, ffxii.read_u16(rec + 8))
++end
++
+ -- Givable kinds by word-table range: id = base + index.
+@@ -360,12 +383,16 @@
+   for _, k in ipairs(dev.KINDS) do
+     local _, n = dev.wordsub(k.sub)
+-    for i = k.lo, math.min(k.hi, n - 1) do
+-      local w = dev.word(k.sub, i)
++    local lo, hi, base = k.lo, math.min(k.hi, n - 1), k.base
++    if k.kind == "item" then lo, hi, base = 0, 0x3F, 0 end
++    for i = lo, hi do
++      local w
++      if k.kind == "item" then w = dev.itemword(i) else w = dev.word(k.sub, i) end
+       if w and w ~= "" and w ~= "NOT USED" and not string.find(w, "Reserve", 1, true) then
+         local lw = string.lower(w)
+         if not f or (exact and lw == f) or (not exact and string.find(lw, f, 1, true)) then
+-          out[#out + 1] = string.format("%04X %-6s %s", k.base + i, k.kind, w)
++          out[#out + 1] = string.format("%04X %-6s %s", base + i, k.kind, w)
+         end
+       end
+     end
+@@ -385,8 +412,10 @@
+     if k.kind ~= "magick" then
+       local _, n = dev.wordsub(k.sub)
+-      for i = k.lo, math.min(k.hi, n - 1) do
+-        local id = k.base + i
++      local lo, hi, base = k.lo, math.min(k.hi, n - 1), k.base
++      if k.kind == "item" then lo, hi, base = 0, 0x3F, 0 end
++      for i = lo, hi do
++        local id = base + i
+         local h = ffxii.read_u64(dev.CATS + bit32.rshift(id, 12) * 0x58 + 0x48)
+         if h ~= 0 then
+           local c = u32(ffxii.call(cpu, h, id, 0, 0, 1, 0))
+           if c > 0 and c < 1000 then
+-            local w = dev.word(k.sub, i) or ""
++            local w = ((k.kind == "item") and dev.itemword(id) or dev.word(k.sub, i)) or ""

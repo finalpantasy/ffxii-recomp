@@ -1,0 +1,207 @@
+--- a/platforms/win32/src/win32/steam.cpp	2026-12-10 10:27:22.592217400 -0500
++++ b/platforms/win32/src/win32/steam.cpp	2026-12-10 10:27:22.664166500 -0500
+@@ -1,51 +1,153 @@
+-#include "runtime/log.h"
+-#include "win32/hle.h"
+-#include "win32/kernel32_state.h"
+-#include "x86/runtime.h"
+-
+-namespace recomp::hle {
+-namespace {
+-
+-HLE64("steam_api64.dll", OfflineMethod, 0) { return 0; }
+-HLE64("steam_api64.dll", OfflineAppsLanguage, 0) {
+-  static gaddr language = [] {
+-    gaddr p = HeapAllocProcess(16, true);
+-    PutStr(p, "english");
+-    return p;
+-  }();
+-  return language;
+-}
+-
+-gaddr OfflineObject() {
+-  static gaddr object = [] {
+-    gaddr table = HeapAllocProcess(128 * 8, false);
+-    gaddr method = ImportThunk("steam_api64.dll", "OfflineMethod");
+-    for (int i = 0; i < 128; i++) Wr64(table + 8 * i, method);
+-    Wr64(table + 0x20, ImportThunk("steam_api64.dll", "OfflineAppsLanguage"));
+-    gaddr p = HeapAllocProcess(16, true);
+-    Wr64(p, table);
+-    return p;
+-  }();
+-  return object;
+-}
+-
+-}  // namespace
+-
+-HLE64("steam_api64.dll", SteamAPI_RestartAppIfNecessary, 1) { return 0; }
+-HLE64("steam_api64.dll", SteamAPI_Init, 0) { return 0; }
+-HLE64("steam_api64.dll", SteamAPI_RunCallbacks, 0) { return 0; }
+-HLE64("steam_api64.dll", SteamAPI_RegisterCallback, 2) { return 0; }
+-HLE64("steam_api64.dll", SteamAPI_UnregisterCallback, 1) { return 0; }
+-HLE64("steam_api64.dll", SteamAPI_GetHSteamUser, 0) { return 1; }
+-HLE64("steam_api64.dll", SteamAPI_GetHSteamPipe, 0) { return 1; }
+-HLE64("steam_api64.dll", SteamInternal_ContextInit, 2) {
+-  gaddr context = Arg(c, 0);
+-  for (int i = 0; i < 32; i++) Wr64(context + 8 * i, OfflineObject());
+-  return context;
+-}
+-HLE64("steam_api64.dll", SteamInternal_CreateInterface, 1) {
+-  WarnF("Steam interface %s requested; using the offline implementation\n", GStr(Arg(c, 0)).c_str());
+-  return OfflineObject();
+-}
+-
+-}  // namespace recomp::hle
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++
++#include "runtime/log.h"
++#include "win32/hle.h"
++#include "win32/kernel32_state.h"
++#include "x86/runtime.h"
++
++namespace recomp::hle {
++namespace {
++
++// Offline Steam: every interface is its own object with its own method table
++// (all methods return 0 unless overridden below). Local settings:
++//   FFXII_STEAMID    decimal SteamID64 for ISteamUser::GetSteamID (default 0);
++//                    the game names its save folder after it.
++//   FFXII_LANGUAGE   one of the Steam language names the game accepts
++//                    (default "english").
++//   FFXII_ACH_FILE   set (1 = achievements.txt next to the saves, anything
++//                    else = host path) to log achievement unlocks.
++constexpr uint32_t kAppId = 595520;
++
++uint64_t FixedSteamId() {
++  static const uint64_t id = [] {
++    const char* v = std::getenv("FFXII_STEAMID");
++    return v && *v ? std::strtoull(v, nullptr, 10) : 0ull;
++  }();
++  return id;
++}
++
++std::string AchievementFile() {
++  static const std::string path = [] {
++    const char* v = std::getenv("FFXII_ACH_FILE");
++    if (!v || !*v) return std::string();
++    if (std::strcmp(v, "1") != 0) return std::string(v);
++    return HostPath("C:\\Documents and Settings\\Player\\My Documents\\My Games\\"
++                    "FINAL FANTASY XII THE ZODIAC AGE\\" + std::to_string(FixedSteamId()) +
++                        "\\achievements.txt",
++                    PathAccess::kWrite);
++  }();
++  return path;
++}
++
++void AchievementLog(const char* what, const std::string& name) {
++  std::string path = AchievementFile();
++  if (path.empty()) return;
++  if (FILE* f = std::fopen(path.c_str(), "ab")) {
++    std::fprintf(f, "%s %s\n", what, name.c_str());
++    std::fclose(f);
++  }
++}
++
++HLE64("steam_api64.dll", OfflineMethod, 0) { return 0; }
++HLE64("steam_api64.dll", OfflineAppsLanguage, 0) {
++  static gaddr language = [] {
++    static const char* const valid[] = {"japanese", "english", "german",  "french",  "italian",
++                                        "spanish",  "koreana", "schinese", "tchinese"};
++    std::string want = "english";
++    if (const char* v = std::getenv("FFXII_LANGUAGE")) {
++      bool ok = false;
++      for (const char* s : valid) ok = ok || want.assign(v) == s;
++      if (!ok) {
++        WarnF("FFXII_LANGUAGE=%s is not a Steam language the game knows; using english\n", v);
++        want = "english";
++      }
++    }
++    gaddr p = HeapAllocProcess(32, true);
++    PutStr(p, want);
++    return p;
++  }();
++  return language;
++}
++// ISteamUser::GetSteamID: CSteamID is returned through a hidden pointer (RDX).
++HLE64("steam_api64.dll", OfflineGetSteamID, 0) {
++  gaddr out = Arg(c, 1);
++  if (out) Wr64(out, FixedSteamId());
++  return out;
++}
++HLE64("steam_api64.dll", OfflineGetAppID, 0) { return kAppId; }
++// ISteamUserStats::SetAchievement(name) / StoreStats().
++HLE64("steam_api64.dll", OfflineSetAchievement, 0) {
++  AchievementLog("set", GStr(Arg(c, 1)));
++  return 1;
++}
++HLE64("steam_api64.dll", OfflineStoreStats, 0) {
++  AchievementLog("store", "");
++  return 1;
++}
++
++// One object (vtable pointer + padding) with its own table of 128 methods.
++gaddr MakeInterface(std::initializer_list<std::pair<int, const char*>> overrides) {
++  gaddr table = HeapAllocProcess(128 * 8, false);
++  gaddr method = ImportThunk("steam_api64.dll", "OfflineMethod");
++  for (int i = 0; i < 128; i++) Wr64(table + 8 * i, method);
++  for (auto& o : overrides) Wr64(table + 8 * o.first, ImportThunk("steam_api64.dll", o.second));
++  gaddr p = HeapAllocProcess(16, true);
++  Wr64(p, table);
++  return p;
++}
++
++// The legacy catch-all object, still handed out by CreateInterface.
++gaddr OfflineObject() {
++  static gaddr object = MakeInterface({{2, "OfflineGetSteamID"}, {4, "OfflineAppsLanguage"}});
++  return object;
++}
++
++// The slots of the game's CSteamAPIContext it reads (steam-usage.md), by
++// byte offset from the returned context pointer (base + 16).
++struct ContextSlots {
++  gaddr user, utils, stats, apps, controller;
++};
++const ContextSlots& Slots() {
++  static const ContextSlots s = [] {
++    ContextSlots r;
++    r.user = MakeInterface({{2, "OfflineGetSteamID"}});
++    r.utils = MakeInterface({{9, "OfflineGetAppID"}});
++    r.stats = AchievementFile().empty()
++                  ? MakeInterface({})
++                  : MakeInterface({{7, "OfflineSetAchievement"}, {10, "OfflineStoreStats"}});
++    r.apps = MakeInterface({{4, "OfflineAppsLanguage"}});
++    r.controller = MakeInterface({});
++    return r;
++  }();
++  return s;
++}
++
++}  // namespace
++
++HLE64("steam_api64.dll", SteamAPI_RestartAppIfNecessary, 1) { return 0; }
++HLE64("steam_api64.dll", SteamAPI_Init, 0) { return 0; }
++HLE64("steam_api64.dll", SteamAPI_RunCallbacks, 0) { return 0; }
++HLE64("steam_api64.dll", SteamAPI_RegisterCallback, 2) { return 0; }
++HLE64("steam_api64.dll", SteamAPI_UnregisterCallback, 1) { return 0; }
++HLE64("steam_api64.dll", SteamAPI_GetHSteamUser, 0) { return 1; }
++HLE64("steam_api64.dll", SteamAPI_GetHSteamPipe, 0) { return 1; }
++// Arg 0 is the inline {pInit, counter, CSteamAPIContext} block; the result is
++// the CSteamAPIContext (base + 16). Only the slots the game reads are filled.
++HLE64("steam_api64.dll", SteamInternal_ContextInit, 2) {
++  gaddr context = Arg(c, 0) + 16;
++  const ContextSlots& s = Slots();
++  Wr64(context + 0x08, s.user);
++  Wr64(context + 0x18, s.utils);
++  Wr64(context + 0x28, s.stats);
++  Wr64(context + 0x30, s.apps);
++  Wr64(context + 0x68, s.controller);
++  return context;
++}
++HLE64("steam_api64.dll", SteamInternal_CreateInterface, 1) {
++  WarnF("Steam interface %s requested; using the offline implementation\n", GStr(Arg(c, 0)).c_str());
++  return OfflineObject();
++}
++
++}  // namespace recomp::hle
