@@ -46,3 +46,8 @@ c4760 (reset on) 1.38 -> 2.81 GB working set, c4761 (`RECOMP_HEAP_NO_RESET=1`) 1
 So the growth is not large heap blocks being freed. Next lead: instrument before fixing: log guest `VirtualAlloc`/`VirtualFree`
 sizes, heap segment count, small-chunk count and host D3D11 resource bytes at each area load, and see which one tracks the
 +700 MB first-visit step. The patch is kept in the scratchpad only; it is easy to redo from this description.
+Measured 12-15 (c4762, `agent-heap/memsplit.exe <pid>`, guest arena 0x20000000000 + 128 GiB vs the rest): the growth is all inside
+the guest arena: commit 1047 -> 2223 MB and resident 760 -> 1940 MB over the warps, while host-side memory stays flat (1.6-1.9 GB
+commit, 0.55-0.65 GB resident). Resident tracks commit, and a repeat visit adds little (213 again: +32 MB). So the game itself
+keeps more live data per new area (a cache), not a recomp leak. Lower priority; a retail working-set reading of the same warps
+would settle it.
