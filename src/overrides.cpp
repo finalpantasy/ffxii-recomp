@@ -11,6 +11,7 @@
 //   off for the whole game (SwARc lifted_table.cpp).
 
 #include "overrides.h"
+#include "vp8_host.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -291,6 +292,7 @@ int Install() {
     }
   }
   std::fprintf(stderr, "[overrides] %d installed\n", n);
+  ffxii::vp8host::Install();
   return n;
 }
 
