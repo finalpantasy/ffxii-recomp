@@ -14,7 +14,7 @@
 // strides in guest memory; the movie step reads only planes[0..2] and
 // stride[0..2]). VP8 decoding is bit-exact across libvpx versions.
 //
-// FFXII_VP8_HOST=1 turns it on; FFXII_VP8_HOST=verify also runs the guest
+// On by default (FFXII_VP8_HOST=0 turns it off); FFXII_VP8_HOST=verify also runs the guest
 // decoder and compares every frame byte for byte (the guest frame is used).
 
 #include "vp8_host.h"
@@ -254,8 +254,9 @@ void Destroy(Ctx& c) {
 
 int Install() {
   const char* e = std::getenv("FFXII_VP8_HOST");
-  if (!e || !*e || *e == '0') return 0;
-  g_verify = std::strcmp(e, "verify") == 0;
+  // On by default; FFXII_VP8_HOST=0 (or off) keeps the bundled guest decoder for A/B checks.
+  if (e && (std::strcmp(e, "0") == 0 || std::strcmp(e, "off") == 0)) return 0;
+  g_verify = e && std::strcmp(e, "verify") == 0;
   int n = 0;
   n += recomp::SetEntryHook(kDecode, Decode, &g_orig_decode);
   n += recomp::SetEntryHook(kGetFrame, GetFrame, &g_orig_get_frame);
