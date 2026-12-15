@@ -14,4 +14,8 @@ Script mods run on Luau 0.745 (https://github.com/luau-lang/luau), built into th
 
 WebAssembly mods run on Wasmtime 51.0.0 (https://github.com/bytecodealliance/wasmtime), linked statically from its release C API when `FFXII_WASMTIME_DIR` is set. Wasmtime is licensed under Apache-2.0 with the LLVM exception; the license is in `licenses/Wasmtime-LICENSE`.
 
+## libvpx
+
+Pre-rendered movies are decoded with libvpx 1.17.0 (https://chromium.googlesource.com/webm/libvpx), linked statically on Windows builds. libvpx is BSD-3-Clause licensed; its notice is in `licenses/libvpx-LICENSE` and its additional patent grant in `licenses/libvpx-PATENTS`.
+
 Other recompilers, modding tools, and game-specific projects cited in documentation are references only unless explicitly included. Their source and assets are not redistributed by this repository.
