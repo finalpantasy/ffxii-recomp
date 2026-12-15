@@ -36,3 +36,13 @@ leader switch input, in-battle party swap: see coverage-audit.md rows marked ope
 ## Parked
 
 (none yet)
+
+### Parked: memory grows at each area load (working set never drops)
+
+Static report: `coverage-run/reports/static-1210/memory-audit.md` (issue 1 blamed the guest heap never returning pages).
+Tried 12-15: on every guest-heap free of 256 KiB or more, `MEM_RESET` the pages the free makes wholly free (`GuestHeap::Free`).
+A/B soak, same build, two games side by side (`coverage-run/agent-heap/soak.sh`, warps 213 -> 122 -> 213 -> 0FD -> 122):
+c4760 (reset on) 1.38 -> 2.81 GB working set, c4761 (`RECOMP_HEAP_NO_RESET=1`) 1.54 -> 2.81 GB, equal at every step; 0 FATAL. Reverted.
+So the growth is not large heap blocks being freed. Next lead: instrument before fixing: log guest `VirtualAlloc`/`VirtualFree`
+sizes, heap segment count, small-chunk count and host D3D11 resource bytes at each area load, and see which one tracks the
++700 MB first-visit step. The patch is kept in the scratchpad only; it is easy to redo from this description.
