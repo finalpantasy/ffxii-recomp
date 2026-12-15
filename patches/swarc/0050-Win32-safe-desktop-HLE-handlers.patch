@@ -1,3 +1,14 @@
+From ba34bec9280ea29478a3962e8932d1c03e7029aa Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 17:37:46 -0500
+Subject: [PATCH 50/58] Win32: safe desktop HLE handlers
+
+---
+ platforms/win32/CMakeLists.txt               |  1 +
+ platforms/win32/src/win32/user32_desktop.cpp | 16 ++++++++++++++++
+ 2 files changed, 17 insertions(+)
+ create mode 100644 platforms/win32/src/win32/user32_desktop.cpp
+
 diff --git a/platforms/win32/CMakeLists.txt b/platforms/win32/CMakeLists.txt
 index 1061471..06c9153 100644
 --- a/platforms/win32/CMakeLists.txt
@@ -32,3 +43,6 @@ index 0000000..fc0550d
 +HLE64("user32.dll", CloseDesktop, 1) { return 1; }
 +
 +}  // namespace recomp::hle
+-- 
+2.51.0.windows.1
+

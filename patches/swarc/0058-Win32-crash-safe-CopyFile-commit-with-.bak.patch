@@ -1,0 +1,181 @@
+From 8b6d431df6d76a5e4308f8ed966d9ee1e2c73c8d Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 17:40:37 -0500
+Subject: [PATCH 58/58] Win32: crash-safe CopyFile commit with .bak
+
+CopyFile writes <to>.tmp, fsyncs it and replaces <to> with one rename,
+so a crash or full disk mid-copy keeps the old file whole. The previous
+<to> is kept as <to>.bak, except when <to> was written in the last 10 s:
+FFXII commits one manual save twice within a second, and refreshing the
+backup then would store the intermediate copy instead of the prior save.
+MoveFile replaces through std::filesystem (UCRT rename() fails when the
+target exists). FlushFileBuffers reports bad handles and fsync failures.
+File-finished reporting from the previous patches is unchanged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ platforms/win32/src/win32/kernel32_file.cpp | 105 +++++++++++++++++---
+ 1 file changed, 90 insertions(+), 15 deletions(-)
+
+diff --git a/platforms/win32/src/win32/kernel32_file.cpp b/platforms/win32/src/win32/kernel32_file.cpp
+index 4aa6c3b..8bde8f6 100644
+--- a/platforms/win32/src/win32/kernel32_file.cpp
++++ b/platforms/win32/src/win32/kernel32_file.cpp
+@@ -12,7 +12,9 @@
+ #include <unistd.h>
+ 
+ #include <cstdlib>
++#include <ctime>
+ #include <cstring>
++#include <filesystem>
+ #include <map>
+ #include <set>
+ #include <mutex>
+@@ -522,9 +524,16 @@ HLE("kernel32.dll", GetFileTime, 4) {
+ 
+ HLE64("kernel32.dll", FlushFileBuffers, 1) {
+   int fd = FdOf(Arg(c, 0));
+-  if (fd >= 0) fsync(fd);
++  if (fd < 0) {
++    SetLastError(kErrorInvalidHandle);
++    return 0;
++  }
++  if (fsync(fd) != 0) {  // a failed flush is a failed save; tell the guest
++    SetLastError(ErrnoToWin(errno));
++    return 0;
++  }
+   auto object = GetHandle(Arg(c, 0));
+-  if (fd >= 0 && object && object->type == KObject::Type::File && Game().file_sync) {
++  if (object && object->type == KObject::Type::File && Game().file_sync) {
+     auto* file = static_cast<FileObject*>(object.get());
+     Game().file_sync(file->host_path, file->write_intent);
+   }
+@@ -612,35 +621,100 @@ uint32_t DeleteFile(const std::string& g) {
+ HLE64("kernel32.dll", DeleteFileA, 1) { return DeleteFile(GStr(Arg(c, 0))); }
+ HLE64("kernel32.dll", DeleteFileW, 1) { return DeleteFile(WidePath(Arg(c, 0))); }
+ 
+-// CopyFile(from, to, bFailIfExists) on guest paths.
++// Host rename that replaces an existing target. POSIX rename() does; the
++// UCRT rename() on a Windows host fails when the target exists, so use
++// std::filesystem (MoveFileExW with MOVEFILE_REPLACE_EXISTING there).
++bool HostRenameReplace(const std::string& from, const std::string& to) {
++  std::error_code ec;
++  std::filesystem::rename(std::filesystem::u8path(from), std::filesystem::u8path(to), ec);
++  if (ec) errno = ec.default_error_condition().value();
++  return !ec;
++}
++
++// Make a finished rename durable (POSIX: fsync the parent directory).
++void SyncParentDir(const std::string& path) {
++#if !defined(_WIN32)
++  int d = open(path.substr(0, path.find_last_of('/')).c_str(), O_RDONLY | O_CLOEXEC);
++  if (d >= 0) {
++    fsync(d);
++    close(d);
++  }
++#else
++  (void)path;
++#endif
++}
++
++// CopyFile(from, to, bFailIfExists) on guest paths. Crash-safe: the bytes go
++// to <to>.tmp, are fsynced, and only then replace <to> by one rename, so a
++// crash or a full disk mid-copy leaves the old <to> whole. The old <to> is
++// kept as <to>.bak first (FFXII commits every save with CopyFileW from
++// %TEMP%\sav_tmp and _wremoves the slot when the copy fails without its own
++// sav_org backup; the .bak survives that).
+ uint32_t CopyFile(const std::string& gfrom, const std::string& gto, bool fail_if_exists) {
+   std::string from = HostPath(gfrom);
+   std::string to = HostPath(gto, PathAccess::kWrite);
++  std::string tmp = to + ".tmp";
++  struct stat st;
++  const bool to_exists = stat(to.c_str(), &st) == 0;
++  if (fail_if_exists && to_exists) {
++    SetLastError(80);  // ERROR_FILE_EXISTS
++    return 0;
++  }
++  if (to_exists && S_ISDIR(st.st_mode)) {
++    SetLastError(kErrorAccessDenied);
++    return 0;
++  }
+   int in = open(from.c_str(), O_RDONLY | O_CLOEXEC);
+   if (in < 0) {
+     SetLastError(ErrnoToWin(errno));
+     return 0;
+   }
+-  int flags = O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | (fail_if_exists ? O_EXCL : 0);
+-  int out = open(to.c_str(), flags, 0644);
++  int out = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+   if (out < 0) {
+-    SetLastError(errno == EEXIST ? 80 /* ERROR_FILE_EXISTS */ : ErrnoToWin(errno));
++    SetLastError(ErrnoToWin(errno));
+     close(in);
+     return 0;
+   }
+   char buf[65536];
+   ssize_t n;
+-  bool ok = true;
+-  while ((n = read(in, buf, sizeof buf)) > 0)
+-    if (write(out, buf, size_t(n)) != n) ok = false;
+-  if (n < 0) ok = false;
++  int err = 0;
++  while (!err && (n = read(in, buf, sizeof buf)) > 0) {
++    for (ssize_t done = 0; done < n;) {  // a short write is not an error
++      ssize_t w = write(out, buf + done, size_t(n - done));
++      if (w <= 0) {
++        err = w < 0 ? errno : ENOSPC;
++        break;
++      }
++      done += w;
++    }
++  }
++  if (!err && n < 0) err = errno;
++  if (!err && fsync(out) != 0) err = errno;
+   close(in);
+-  close(out);
+-  if (!ok) SetLastError(ErrnoToWin(errno));
++  if (close(out) != 0 && !err) err = errno;
++  // FFXII commits one manual save twice within a second (the first copy has a
++  // stale header CRC), so a .bak refreshed on every commit would hold that
++  // intermediate copy instead of the previous save. Keep the .bak when the
++  // target was itself written moments ago (same save action).
++  const bool fresh_target = to_exists && time(nullptr) - st.st_mtime < 10;
++  if (!err && to_exists && !fresh_target) {
++    // Best effort: a failed backup must not fail the save itself.
++    std::error_code ec;
++    std::filesystem::copy_file(std::filesystem::u8path(to), std::filesystem::u8path(to + ".bak"),
++                               std::filesystem::copy_options::overwrite_existing, ec);
++    if (ec) WarnF("CopyFile: no backup of %s: %s\n", to.c_str(), ec.message().c_str());
++  }
++  if (!err && !HostRenameReplace(tmp, to)) err = errno;
++  if (err) {
++    unlink(tmp.c_str());
++    SetLastError(ErrnoToWin(err));
++    return 0;
++  }
++  SyncParentDir(to);
+   // A copy finishes a written file at `to` (saves can be written to a temp
+   // name first), so report it like a close after writes.
+-  if (ok && Game().file_closed) Game().file_closed(to, true);
+-  return ok ? 1 : 0;
++  if (Game().file_closed) Game().file_closed(to, true);
++  return 1;
+ }
+ HLE64("kernel32.dll", CopyFileA, 3) {
+   return CopyFile(GStr(Arg(c, 0)), GStr(Arg(c, 1)), uint32_t(Arg(c, 2)) != 0);
+@@ -661,10 +735,11 @@ uint32_t MoveFile(const std::string& gfrom, const std::string& gto, bool replace
+     SetLastError(replace ? kErrorAccessDenied : kErrorAlreadyExists);
+     return 0;
+   }
+-  if (rename(from.c_str(), to.c_str()) != 0) {
++  if (!HostRenameReplace(from, to)) {
+     SetLastError(ErrnoToWin(errno));
+     return 0;
+   }
++  SyncParentDir(to);
+   if (Game().file_closed) Game().file_closed(to, true);
+   return 1;
+ }
+-- 
+2.51.0.windows.1
+

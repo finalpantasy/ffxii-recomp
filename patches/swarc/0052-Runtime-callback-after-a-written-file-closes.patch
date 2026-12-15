@@ -1,3 +1,14 @@
+From fe37fe0158989ceccc38b0c9eb339d3b1296c52b Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 17:37:47 -0500
+Subject: [PATCH 52/58] Runtime: callback after a written file closes
+
+---
+ platforms/win32/src/win32/kernel32_file.cpp | 16 ++++++
+ platforms/win32/src/win32/ucrt_stdio.cpp    | 61 +++++++++++++++------
+ src/x86/runtime.h                           |  6 ++
+ 3 files changed, 66 insertions(+), 17 deletions(-)
+
 diff --git a/platforms/win32/src/win32/kernel32_file.cpp b/platforms/win32/src/win32/kernel32_file.cpp
 index 2aba2e4..6282c81 100644
 --- a/platforms/win32/src/win32/kernel32_file.cpp
@@ -210,3 +221,6 @@ index ecc93e6..cc552bc 100644
  };
  
  // Processors reported to the game (PEB, GetSystemInfo): never 1. Games
+-- 
+2.51.0.windows.1
+

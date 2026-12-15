@@ -1,3 +1,13 @@
+From b0990e91b55f3f9a624ab99ce4aa75c2c68aeb20 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 17:37:45 -0500
+Subject: [PATCH 49/58] Lifter: inline strncmp through its CRT import slot
+
+---
+ tools/lifter_x86/emit.cpp    | 4 ++++
+ tools/lifter_x86/program.cpp | 9 +++++----
+ 2 files changed, 9 insertions(+), 4 deletions(-)
+
 diff --git a/tools/lifter_x86/emit.cpp b/tools/lifter_x86/emit.cpp
 index f63c02d..e030ee3 100644
 --- a/tools/lifter_x86/emit.cpp
@@ -33,3 +43,6 @@ index 84348cd..aac1121 100644
        if (std::find(std::begin(kCrt), std::end(kCrt), name) == std::end(kCrt)) {
          *err = path + ":" + std::to_string(no) + ": crt does not know " + name;
          return false;
+-- 
+2.51.0.windows.1
+

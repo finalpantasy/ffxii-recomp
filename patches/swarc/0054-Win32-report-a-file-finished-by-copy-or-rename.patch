@@ -1,3 +1,13 @@
+From 47de6a7e83638aee6e45034ea2afe2b0dc5fc036 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 17:37:47 -0500
+Subject: [PATCH 54/58] Win32: report a file finished by copy or rename
+
+---
+ platforms/win32/src/win32/kernel32_file.cpp | 4 ++++
+ platforms/win32/src/win32/ucrt_stdio.cpp    | 8 +++++---
+ 2 files changed, 9 insertions(+), 3 deletions(-)
+
 diff --git a/platforms/win32/src/win32/kernel32_file.cpp b/platforms/win32/src/win32/kernel32_file.cpp
 index 6282c81..4aa6c3b 100644
 --- a/platforms/win32/src/win32/kernel32_file.cpp
@@ -39,3 +49,6 @@ index c493af2..d30e679 100644
  }
  
  uint32_t MakeDirectory(const std::string& g) {
+-- 
+2.51.0.windows.1
+
