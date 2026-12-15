@@ -65,4 +65,7 @@ check FMV; verify on a 21:9 desktop or a 21:9 window (`ScreenMode=SM_WINDOW`, `W
 Fix 12-15 (`src/overrides.cpp`, entry hook 0x1DD120; `FFXII_ASPECT=retail` turns it off): the display aspect is width/height of
 the current mode in every screen mode, not only windowed. Checked: 21:9 window uiScaleX 0.75 (same as retail's windowed path,
 c4765), 4K borderless 1.0 (c4766), 0 FATAL. The case it changes (borderless/fullscreen on a 21:9 or 16:10 screen) needs such a
-screen to verify; the fade quad 0x1D8B20 and FMV bars are still open.
+screen to verify.
+Fade fix 12-15 (entry hook 0x1D8B20, same switch): the screen-fade quad spans the full width (x = +-1) instead of
++-uiScaleX. Checked by calling 0x1D8B20 from a Luau hook in a 21:9 window: x = +-1.000 with the fix, +-0.750 with
+`FFXII_ASPECT=retail`, y = +-1 in both, 0 FATAL (c4769/c4770). Still open: FMV bars on ultrawide (movie quad not located).

@@ -283,12 +283,32 @@ void DisplayAspect(Ctx& c) {
   c.rsp += 8;
 }
 
+// Full-screen fade quad (0x1D8B20, out = rdx: 4 vertices of 0x10 bytes, x at +0).
+// Retail scales x by uiScaleX, so on a screen wider than 16:9 fades and
+// black-outs leave the side bars uncovered. Widen x to the full screen
+// (no change at 16:9, where uiScaleX is 1). Off with FFXII_ASPECT=retail.
+recomp::GuestFn g_orig_fade_quad = nullptr;
+void FadeQuad(Ctx& c) {
+  const uint64_t out = c.rdx;
+  g_orig_fade_quad(c);
+  for (int v = 0; v < 4; v++) {
+    float x;
+    std::memcpy(&x, G(out + v * 0x10), 4);
+    if (x != 0.0f) {
+      x = x < 0.0f ? -1.0f : 1.0f;
+      std::memcpy(G(out + v * 0x10), &x, 4);
+    }
+  }
+}
+
 }  // namespace
 
 int Install() {
   if (const char* e = std::getenv("FFXII_ASPECT"); !(e && std::strcmp(e, "retail") == 0)) {
     if (recomp::SetEntryHook(0x1DD120, DisplayAspect, &g_orig_aspect))
       std::fprintf(stderr, "[aspect] display aspect follows the screen mode\n");
+    if (recomp::SetEntryHook(0x1D8B20, FadeQuad, &g_orig_fade_quad))
+      std::fprintf(stderr, "[aspect] full-width screen fades\n");
   }
   if (const char* e = std::getenv("FFXII_NO_OVERRIDES"); e && *e && *e != '0') {
     std::fprintf(stderr, "[overrides] off (FFXII_NO_OVERRIDES)\n");
