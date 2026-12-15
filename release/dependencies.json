@@ -19,9 +19,9 @@
       "required_head": "ebaf874d9f84bf2743f25c6186fc5acde72babb5",
       "commits_after_base": 47,
       "patch_directory": "patches/swarc",
-      "patch_count": 54,
-      "last_patch": "0054-Win32-report-a-file-finished-by-copy-or-rename.patch",
-      "patched_tree": "ad465f4326cd6c0b14d95b02337b384d7acedbe2",
+      "patch_count": 59,
+      "last_patch": "0059-Runtime-reserve-do-not-commit-guest-host-thread-stac.patch",
+      "patched_tree": "3d2a36f82d7fc21a3a4d7c39ca3125a11cee98f0",
       "publication_required": false
     },
     "wasmtime": {
