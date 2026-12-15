@@ -1,0 +1,137 @@
+From 8780f407e68731fa726a42e8d90e068a6bce1095 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 17:53:38 -0500
+Subject: [PATCH] Runtime: reserve, do not commit, guest host-thread stacks on
+ Windows
+
+winpthreads passes pthread_attr_setstacksize to CreateThread as a commit
+size, so each guest thread charged its 256 MB host stack to the system
+commit limit at creation. platform::StartThread uses _beginthreadex with
+STACK_SIZE_PARAM_IS_A_RESERVATION on Windows (pthreads elsewhere).
+FFXII in the field: 2.2 GB commit instead of about 7 GB.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/runtime/platform.cpp     | 15 +++++++++++++++
+ src/runtime/platform.h       |  5 +++++
+ src/runtime/platform_win.cpp | 26 ++++++++++++++++++++++++++
+ src/x86/process.cpp          | 10 +++-------
+ 4 files changed, 49 insertions(+), 7 deletions(-)
+
+diff --git a/src/runtime/platform.cpp b/src/runtime/platform.cpp
+index 7392c79..8829fae 100644
+--- a/src/runtime/platform.cpp
++++ b/src/runtime/platform.cpp
+@@ -64,6 +64,21 @@ ucontext_t g_caller_ctx, g_stack_ctx;
+ 
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wdeprecated-declarations"
++bool StartThread(void* (*fn)(void*), void* arg, size_t stack_size) {
++  pthread_attr_t attr;
++  pthread_attr_init(&attr);
++  pthread_attr_setstacksize(&attr, stack_size);
++  pthread_t th;
++  int err = pthread_create(&th, &attr, fn, arg);
++  pthread_attr_destroy(&attr);
++  if (err != 0) {
++    errno = err;
++    return false;
++  }
++  pthread_detach(th);
++  return true;
++}
++
+ void RunOnStack(void* stack, size_t size, void (*fn)()) {
+   getcontext(&g_stack_ctx);
+   g_stack_ctx.uc_stack.ss_sp = stack;
+diff --git a/src/runtime/platform.h b/src/runtime/platform.h
+index 78bc8ac..a7b9bc1 100644
+--- a/src/runtime/platform.h
++++ b/src/runtime/platform.h
+@@ -105,6 +105,11 @@ void SleepUntilNs(uint64_t t);
+ // guest needs a bigger stack than the OS gives it).
+ void RunOnStack(void* stack, size_t size, void (*fn)());
+ 
++// Starts a detached host thread running fn(arg) with a stack of
++// stack_size bytes that is reserved, not committed: pages are backed only
++// when touched. Returns false (errno or GetLastError kept) on failure.
++bool StartThread(void* (*fn)(void*), void* arg, size_t stack_size);
++
+ // Coroutines (fibers): contexts of execution, each with a stack of its
+ // own. NewCoroutine makes one that runs fn(arg) on [stack, stack + size)
+ // when first switched to (fn must not return); ThreadCoroutine one for the
+diff --git a/src/runtime/platform_win.cpp b/src/runtime/platform_win.cpp
+index 3245932..4e7dd8c 100644
+--- a/src/runtime/platform_win.cpp
++++ b/src/runtime/platform_win.cpp
+@@ -6,6 +6,7 @@
+ 
+ #define WIN32_LEAN_AND_MEAN
+ #include <windows.h>
++#include <process.h>
+ #include <timeapi.h>
+ 
+ #include <fcntl.h>
+@@ -125,6 +126,31 @@ void WINAPI StackFiber(void*) {
+ }
+ }  // namespace
+ 
++// pthread_create (winpthreads) passes the stack size to CreateThread as a
++// commit size, which charged every guest thread's 256 MB host stack to the
++// system commit limit up front (about 7 GB per game). Reserve it instead.
++bool StartThread(void* (*fn)(void*), void* arg, size_t stack_size) {
++  struct Start {
++    void* (*fn)(void*);
++    void* arg;
++  };
++  auto* s = new Start{fn, arg};
++  auto entry = [](void* p) -> unsigned {
++    Start st = *static_cast<Start*>(p);
++    delete static_cast<Start*>(p);
++    st.fn(st.arg);
++    return 0;
++  };
++  uintptr_t h = _beginthreadex(nullptr, unsigned(stack_size), entry, s,
++                               STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
++  if (!h) {
++    delete s;
++    return false;
++  }
++  CloseHandle(reinterpret_cast<HANDLE>(h));
++  return true;
++}
++
+ void RunOnStack(void* stack, size_t size, void (*fn)()) {
+   (void)stack;
+   const bool was_fiber = IsThreadAFiber();
+diff --git a/src/x86/process.cpp b/src/x86/process.cpp
+index fbdf2f9..2bce1b0 100644
+--- a/src/x86/process.cpp
++++ b/src/x86/process.cpp
+@@ -11,6 +11,7 @@
+ 
+ #include <thread>
+ #include <algorithm>
++#include <cerrno>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+@@ -295,13 +296,8 @@ static uint32_t RunGuestThread(Thread* t, const std::function<uint64_t(Ctx&)>& b
+ 
+ // Starts fn(arg) on a new detached host thread with the big guest stack.
+ static void SpawnHostThread(void* (*fn)(void*), void* arg) {
+-  pthread_attr_t attr;
+-  pthread_attr_init(&attr);
+-  pthread_attr_setstacksize(&attr, kHostStack);
+-  pthread_t th;
+-  if (pthread_create(&th, &attr, fn, arg) != 0) FatalF("pthread_create failed");
+-  pthread_attr_destroy(&attr);
+-  pthread_detach(th);
++  if (!platform::StartThread(fn, arg, kHostStack))
++    FatalF("host thread start failed (errno %d)", errno);
+ }
+ 
+ struct ThreadStart {
+-- 
+2.51.0.windows.1
+
