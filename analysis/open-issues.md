@@ -51,3 +51,14 @@ the guest arena: commit 1047 -> 2223 MB and resident 760 -> 1940 MB over the war
 commit, 0.55-0.65 GB resident). Resident tracks commit, and a repeat visit adds little (213 again: +32 MB). So the game itself
 keeps more live data per new area (a cache), not a recomp leak. Lower priority; a retail working-set reading of the same warps
 would settle it.
+
+### Ultrawide (21:9 / 32:9): live facts, 12-15 (c4763, `coverage-run/agent-heap/uw.sh`, `--settings keep`)
+
+Static plan: `coverage-run/reports/static-1210/ultrawide.md`. With Resolution=2560*1080 and ScreenMode=SM_BORDERLESS:
+the display manager (`*0x1F82D18`) runs mode 2 at the desktop size 3840x2160 and writes that back to the Resolution
+setting (S+4 = 0x0F000870); the mode list has 21 entries (1280x720 .. 4096x2160, only 59/60 Hz modes, no 21:9 mode on this
+16:9 monitor), index 15. `[cfg+0] = 0`, so display aspect is always 16:9 and the UI uses uiScaleX = 1.
+Consequences on a 21:9 desktop (not testable here; this PC has a 16:9 4K monitor): borderless renders 3440x1440 with a
+16:9 UI stretched across it; fullscreen only offers 21:9 modes the monitor lists at 59/60 Hz.
+Next: hook 0x1DD120 (display aspect) to return w/h of the back buffer, then fix the fade quad 0x1D8B20 (static note) and
+check FMV; verify on a 21:9 desktop or a 21:9 window (`ScreenMode=SM_WINDOW`, `WindowSize=2560*1080`).
