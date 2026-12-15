@@ -267,9 +267,29 @@ const Override kOverrides[] = {
     {0x1E25F0, Wrap<Body1E25F0<Direct>, Body1E25F0<Record>, 2, false>, "8-sphere outcode AND (cull test)"},
 };
 
+// Display aspect (0x1DD120, display manager in rcx). Retail returns width/height
+// only in windowed mode ([cfg] == 1) and a constant 16:9 otherwise, so a
+// borderless or fullscreen 21:9/32:9 screen got a 16:9-stretched UI. Return
+// width/height of the current mode always (identical at 16:9).
+// FFXII_ASPECT=retail keeps the original.
+recomp::GuestFn g_orig_aspect = nullptr;
+void DisplayAspect(Ctx& c) {
+  uint32_t mw, mh;
+  std::memcpy(&mw, G(c.rcx + 0x10), 4);
+  std::memcpy(&mh, G(c.rcx + 0x14), 4);
+  const float a = (mw && mh) ? float(mw) / float(mh) : 16.0f / 9.0f;
+  std::memset(c.xmm[0].b, 0, 16);
+  std::memcpy(c.xmm[0].b, &a, 4);
+  c.rsp += 8;
+}
+
 }  // namespace
 
 int Install() {
+  if (const char* e = std::getenv("FFXII_ASPECT"); !(e && std::strcmp(e, "retail") == 0)) {
+    if (recomp::SetEntryHook(0x1DD120, DisplayAspect, &g_orig_aspect))
+      std::fprintf(stderr, "[aspect] display aspect follows the screen mode\n");
+  }
   if (const char* e = std::getenv("FFXII_NO_OVERRIDES"); e && *e && *e != '0') {
     std::fprintf(stderr, "[overrides] off (FFXII_NO_OVERRIDES)\n");
     return 0;

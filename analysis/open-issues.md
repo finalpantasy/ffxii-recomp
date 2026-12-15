@@ -62,3 +62,7 @@ Consequences on a 21:9 desktop (not testable here; this PC has a 16:9 4K monitor
 16:9 UI stretched across it; fullscreen only offers 21:9 modes the monitor lists at 59/60 Hz.
 Next: hook 0x1DD120 (display aspect) to return w/h of the back buffer, then fix the fade quad 0x1D8B20 (static note) and
 check FMV; verify on a 21:9 desktop or a 21:9 window (`ScreenMode=SM_WINDOW`, `WindowSize=2560*1080`).
+Fix 12-15 (`src/overrides.cpp`, entry hook 0x1DD120; `FFXII_ASPECT=retail` turns it off): the display aspect is width/height of
+the current mode in every screen mode, not only windowed. Checked: 21:9 window uiScaleX 0.75 (same as retail's windowed path,
+c4765), 4K borderless 1.0 (c4766), 0 FATAL. The case it changes (borderless/fullscreen on a 21:9 or 16:10 screen) needs such a
+screen to verify; the fade quad 0x1D8B20 and FMV bars are still open.
