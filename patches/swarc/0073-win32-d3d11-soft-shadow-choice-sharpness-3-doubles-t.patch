@@ -1,0 +1,44 @@
+From c728656d227724c5a84a275a1a124b550544ee7e Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 10:35:05 -0500
+Subject: [PATCH] win32 d3d11: soft shadow choice (sharpness 3 doubles the
+ Poisson spread)
+
+---
+ platforms/win32/src/win32/d3d11.cpp | 11 ++++++++---
+ 1 file changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/platforms/win32/src/win32/d3d11.cpp b/platforms/win32/src/win32/d3d11.cpp
+index 3f757de..a699db0 100644
+--- a/platforms/win32/src/win32/d3d11.cpp
++++ b/platforms/win32/src/win32/d3d11.cpp
+@@ -944,10 +944,10 @@ int Sharp() {
+   static const int env = [] {
+     const char* v = Env("D3D_SHADOW_SHARP");
+     const int s = v ? std::atoi(v) : 0;
+-    return s >= 0 && s <= 2 ? s : 0;
++    return s >= 0 && s <= 3 ? s : 0;
+   }();
+   const int live = g_shadow_sharp_live.load(std::memory_order_relaxed);
+-  return live >= 0 && live <= 2 ? live : env;
++  return live >= 0 && live <= 3 ? live : env;
+ }
+ // Whether constant buffers need PatchConstants.
+ bool Wanted() { return Active() || Sharp() != 0; }
+@@ -1087,7 +1087,12 @@ void PatchConstants(uint8_t* p, size_t n, uint32_t width) {
+   // 0-4 from the Shadows setting) picks 4, 7 or 13 taps per cascade, and level 0
+   // takes one tap, filtered 2x2 by the comparison sampler.
+   const int sharp = Sharp();
+-  if (sharp >= 1) {
++  // 3 (Soft) doubles the spread instead: with the Ultra atlas that is High's blur at
++  // twice the resolution.
++  if (sharp == 3) {
++    put(0x554, get(0x554) * 2.0f);
++    put(0x558, get(0x558) * 2.0f);
++  } else if (sharp >= 1) {
+     put(0x554, get(0x554) * 0.5f);
+     put(0x558, get(0x558) * 0.5f);
+   }
+-- 
+2.51.0.windows.1
+

@@ -163,3 +163,10 @@ shadows. Findings:
   decimal offset, `i` int or `f` float; it acts only while the atlas is scaled or Sharpness is on.
 - Shadow Distance, still open: the cascade matrices are at the start of the block and 0x548 is
   the cascade blend width; the split distances are not found yet.
+
+Soft (value 3, SwARc 0073): doubles the Poisson spread (0x554 and 0x558 x2). With Ultra shadows
+(atlas x2, whose texel constants 0071/0072 halve) that gives High's world-space blur at twice the
+resolution: soft edges without High's stair-stepping. Owner feedback 12-16: the soft edge looks
+better than the sharp ones, so Soft + Ultra is the suggested high-end setting. Shots: c6720
+(High, Original), c6731 (Ultra, Original), c6732 (Ultra, Soft); crop in
+`build/compare/shadow-soft.png`. `--shadow-sharpness 3` sets it from the command line.

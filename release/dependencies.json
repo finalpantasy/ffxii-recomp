@@ -19,9 +19,9 @@
       "required_head": "ebaf874d9f84bf2743f25c6186fc5acde72babb5",
       "commits_after_base": 47,
       "patch_directory": "patches/swarc",
-      "patch_count": 72,
-      "last_patch": "0072-win32-d3d11-shadow-sharpness-ground-pass-atlas-scali.patch",
-      "patched_tree": "02c92da72279f3fd886bf125e8d6d27b5e75dd01",
+      "patch_count": 73,
+      "last_patch": "0073-win32-d3d11-soft-shadow-choice-sharpness-3-doubles-t.patch",
+      "patched_tree": "f7a23fd2b09d4751f3cd0c24a9f53409ffe0cdf0",
       "publication_required": false
     },
     "wasmtime": {

@@ -156,3 +156,11 @@ grow in place only from 25 entries or fewer. The labels and help (`s 232`-`s 234
 renders under Field of View with its help line, stepping it to Sharp and Sharpest logs each
 change, and `ShadowSharpness = 2` is written to `ffxii_recomp.ini`. Effect and shots in
 `config-menu-rows.md`, "Where shadow softness comes from, and Shadow Sharpness".
+
+Soft choice (SwARc 0073, 2026-12-16): the row now has four choices in the order Soft, Original,
+Sharp, Hard (labels `s 231`-`s 234`; `s 231` is empty in retail `menu_command.bin`, checked with
+`tools/ff12text.py dump`). Four entries do not fit the old type-8 record, so the row gets its own
+record on the process heap and the table slot for id 0x26 is repointed. The saved value keeps 0
+Original, 1 Sharp, 2 Hard (was Sharpest) and adds 3 Soft; the wrappers map menu index to value
+(Soft is index 0). "Sharpest" was clipped in the fourth column, so it is now Hard. Verified in
+c6730: Soft selected from the menu, logged `shadow sharpness 3`, `ShadowSharpness = 3` saved.

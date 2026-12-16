@@ -60,7 +60,7 @@ void Usage() {
                "         [--shadow-scale K]\n"
                "  --shadow-scale K  shadow map at K (0.5 to 4) times the size the Shadows setting picks (overrides the Config choice)\n"
                "         [--shadow-sharpness N]\n"
-               "  --shadow-sharpness N  shadow edges: 0 the original, 1 sharp, 2 sharpest (overrides the Config choice)\n"
+               "  --shadow-sharpness N  shadow edges: 0 the original, 1 sharp, 2 hard, 3 soft (overrides the Config choice)\n"
                "         [--sharpen S]\n"
                "  --sharpen S       sharpen the finished frame, S from 0 (off) to 1 (overrides the Config choice)\n"
                "         [--fov K]\n"
@@ -140,10 +140,10 @@ int main(int argc, char** argv) {
       }
       SetSwitch("FFXII_D3D_SHADOW_SCALE", std::to_string(k));
     } else if (arg == "--shadow-sharpness" && i + 1 < argc) {
-      // SwARc d3d11.cpp: shadow edge filter (0 the game's, 1 half radius, 2 one sample).
+      // SwARc d3d11.cpp: shadow edge filter (0 the game's, 1 half radius, 2 one sample, 3 double radius).
       const std::string v = argv[++i];
-      if (v != "0" && v != "1" && v != "2") {
-        std::cerr << "--shadow-sharpness takes 0, 1 or 2\n";
+      if (v != "0" && v != "1" && v != "2" && v != "3") {
+        std::cerr << "--shadow-sharpness takes 0, 1, 2 or 3\n";
         return 2;
       }
       SetSwitch("FFXII_D3D_SHADOW_SHARP", v);

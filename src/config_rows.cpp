@@ -674,8 +674,12 @@ void FovFrame(Ctx& c) {
 // (analysis/config-menu-rows.md, "Shadow Sharpness").
 constexpr uint8_t kSharpRow = 0x26;
 constexpr uint16_t kSharpLabel = 1242, kSharpHelp = 3322;  // "s 242", help "s 322": empty in retail
-constexpr uint16_t kSharpChoiceLabel[] = {1232, 1233, 1234};  // "s 232".."s 234"
-constexpr int kSharpCount = 3;
+// Menu order Soft, Original, Sharp, Sharpest ("s 231".."s 234"); the saved value keeps
+// 0 Original, 1 Sharp, 2 Sharpest and adds 3 Soft, so older ini files still read the same.
+constexpr uint16_t kSharpChoiceLabel[] = {1231, 1232, 1233, 1234};
+constexpr int kSharpCount = 4;
+int SharpToMenu(int v) { return v == 3 ? 0 : v + 1; }
+int MenuToSharp(int m) { return m == 0 ? 3 : m - 1; }
 int g_shadow_sharp = -1;
 
 int ShadowSharp() {
@@ -701,7 +705,7 @@ void SetShadowSharp(int v) {
 void GetWrap(Ctx& c) {
   const uint32_t id = uint32_t(c.ecx);
   if (id != kFovRow && id != kSharpRow) return g_get_wrap(c);
-  const int32_t v = id == kFovRow ? FovIndex() : ShadowSharp();
+  const int32_t v = id == kFovRow ? FovIndex() : SharpToMenu(ShadowSharp());
   std::memcpy(recomp::g_guest_base + c.rdx, &v, 4);
   c.rsp += 8;
 }
@@ -711,7 +715,9 @@ void SetWrap(Ctx& c) {
   if (id != kFovRow && id != kSharpRow) return g_set_wrap(c);
   int32_t v;
   std::memcpy(&v, recomp::g_guest_base + c.rdx, 4);
-  if (id == kSharpRow) SetShadowSharp(v);
+  if (id == kSharpRow) {
+    if (v >= 0 && v < kSharpCount) SetShadowSharp(MenuToSharp(v));
+  }
   else if (v != FovIndex()) SetFov(v);
   c.rsp += 8;
 }
@@ -770,11 +776,17 @@ bool PatchMainRecords() {
   const uint16_t nf = kFovCount;
   std::memcpy(Guest(fov + 2), &nf, 2);
   for (int i = 0; i < kFovCount; i++) PutEntry(Guest(fov + 4 + 6 * i), 0x3F, kFovChoiceLabel[i], kFovHelp);
-  Guest(sharp)[0] = 2;
+  // Four choices need more room than the type-8 record had, so the row gets its own
+  // record on the process heap (header bytes copied: +1 is the cursor slot).
+  const uint64_t sharp4 = recomp::HeapAllocProcess(4 + 6 * kSharpCount, true);
+  if (!sharp4) return false;
+  std::memcpy(Guest(sharp4), Guest(sharp), 2);
+  Guest(sharp4)[0] = 2;
   const uint16_t ns = kSharpCount;
-  std::memcpy(Guest(sharp + 2), &ns, 2);
+  std::memcpy(Guest(sharp4 + 2), &ns, 2);
   for (int i = 0; i < kSharpCount; i++)
-    PutEntry(Guest(sharp + 4 + 6 * i), 0x3F, kSharpChoiceLabel[i], kSharpHelp);
+    PutEntry(Guest(sharp4 + 4 + 6 * i), 0x3F, kSharpChoiceLabel[i], kSharpHelp);
+  std::memcpy(Guest(kMainTable + 8ull * kSharpRow), &sharp4, 8);
   for (int i = 0; i < 3; i++) {
     const uint64_t r = dst[i];
     const uint16_t n = count(r);
@@ -813,23 +825,23 @@ text::Replacements MenuStrings(const std::string& lang) {
   text::Replacements r = {{"s 286", "Render Scale"}, {"s 287", "FPS Overlay"}, {"s 292", "Renderer"},
                           {"s 240", "Frame Interpolation"}, {"s 241", "Field of View"},
                           {"s 235", "100%"}, {"s 236", "115%"}, {"s 237", "130%"}, {"s 238", "150%"},
-                          {"s 242", "Shadow Sharpness"}, {"s 232", "Original"}, {"s 233", "Sharp"},
-                          {"s 234", "Sharpest"}};
+                          {"s 242", "Shadow Sharpness"}, {"s 231", "Soft"}, {"s 232", "Original"}, {"s 233", "Sharp"},
+                          {"s 234", "Hard"}};
   // Row labels stay within about 21 characters, the width of "Speed Mode Multiplier".
   // Only accented letters the game's font is known to have (analysis/formats/text.md).
   struct L {
     const char* lang;
-    const char *scale, *overlay, *renderer, *interp, *fov, *sharp, *orig, *sharp1, *sharp2;
+    const char *scale, *overlay, *renderer, *interp, *fov, *sharp, *orig, *sharp1, *sharp2, *soft;
   };
   static const L kL[] = {
       {"fr", "Échelle de rendu", "Affichage des FPS", "Moteur de rendu", "Interpolation images", "Champ de vision",
-       "Netteté des ombres", "Original", "Net", "Très net"},
+       "Netteté des ombres", "Original", "Net", "Dur", "Doux"},
       {"de", "Renderskalierung", "FPS-Anzeige", "Renderer", "Bildinterpolation", "Sichtfeld",
-       "Schattenschärfe", "Original", "Scharf", "Sehr scharf"},
+       "Schattenschärfe", "Original", "Scharf", "Hart", "Weich"},
       {"es", "Escala de renderizado", "Mostrar FPS", "Renderizador", "Interpolar fotogramas", "Campo de visión",
-       "Nitidez de sombras", "Original", "Nítido", "Muy nítido"},
+       "Nitidez de sombras", "Original", "Nítido", "Duro", "Suave"},
       {"it", "Scala di rendering", "Mostra FPS", "Renderer", "Interpolazione frame", "Campo visivo",
-       "Nitidezza ombre", "Originale", "Nitido", "Molto nitido"}};
+       "Nitidezza ombre", "Originale", "Nitido", "Duro", "Morbido"}};
   for (const L& l : kL)
     if (lang == l.lang) {
       r["s 286"] = l.scale;
@@ -841,6 +853,7 @@ text::Replacements MenuStrings(const std::string& lang) {
       r["s 232"] = l.orig;
       r["s 233"] = l.sharp1;
       r["s 234"] = l.sharp2;
+      r["s 231"] = l.soft;
     }
   return r;
 }
@@ -856,7 +869,7 @@ text::Replacements HelpStrings(const std::string& lang) {
        "Show a blended frame between each two frames, doubling the frame rate "
        "shown at a Frame Rate Limit of 60 or less. Takes effect at the next start.",
        "Widen the camera's view. 100% is the original game.",
-       "Make shadow edges crisper. Original is the game's soft edge."},
+       "Soften or sharpen shadow edges. Original is the game's own edge."},
       {"fr", "Choisissez l'API graphique, et le GPU sur les PC qui en ont plusieurs. "
              "Prend effet au prochain démarrage.",
        "Affiche le jeu à une résolution plus basse ou plus haute que la fenêtre. "
@@ -865,7 +878,7 @@ text::Replacements HelpStrings(const std::string& lang) {
        "Affiche une image mélangée entre deux images, ce qui double la fréquence d'images "
        "avec une limite de 60 ou moins. Prend effet au prochain démarrage.",
        "Élargit le champ de la caméra. 100 % correspond au jeu d'origine.",
-       "Rend les bords des ombres plus nets. Original correspond au bord doux du jeu."},
+       "Adoucit ou affine les bords des ombres. Original correspond au bord du jeu."},
       {"de", "Wählen Sie die Grafik-API und, bei mehreren, die GPU. Wirkt ab dem nächsten Start.",
        "Zeichnet das Spiel in niedrigerer oder höherer Auflösung als das Fenster. "
        "Werte über 100 % wirken ab dem nächsten Start.",
@@ -873,7 +886,7 @@ text::Replacements HelpStrings(const std::string& lang) {
        "Zeigt zwischen je zwei Bildern ein gemischtes Bild und verdoppelt so die Bildrate "
        "bei einer Bildratenbegrenzung von 60 oder weniger. Wirkt ab dem nächsten Start.",
        "Erweitert das Sichtfeld der Kamera. 100 % entspricht dem Originalspiel.",
-       "Macht Schattenkanten schärfer. Original ist die weiche Kante des Spiels."},
+       "Macht Schattenkanten weicher oder schärfer. Original ist die Kante des Spiels."},
       {"es", "Elige la API gráfica y, en PC con varias, la GPU. Se aplica al volver a iniciar.",
        "Dibuja el juego a una resolución menor o mayor que la ventana. "
        "Por encima del 100 %, se aplica al volver a iniciar.",
@@ -881,7 +894,7 @@ text::Replacements HelpStrings(const std::string& lang) {
        "Muestra un fotograma mezclado entre cada dos, lo que duplica la tasa de fotogramas "
        "con un límite de 60 o menos. Se aplica al volver a iniciar.",
        "Amplía la vista de la cámara. 100 % es el juego original.",
-       "Hace más nítidos los bordes de las sombras. Original es el borde suave del juego."},
+       "Suaviza o afina los bordes de las sombras. Original es el borde del juego."},
       {"it", "Scegli l'API grafica e, sui PC con più GPU, la GPU. Ha effetto al prossimo avvio.",
        "Disegna il gioco a una risoluzione più bassa o più alta della finestra. "
        "Sopra il 100% ha effetto al prossimo avvio.",
@@ -889,7 +902,7 @@ text::Replacements HelpStrings(const std::string& lang) {
        "Mostra un fotogramma fuso tra ogni coppia, raddoppiando la frequenza "
        "con un limite di 60 o meno. Ha effetto al prossimo avvio.",
        "Allarga la visuale della telecamera. 100% è il gioco originale.",
-       "Rende più netti i bordi delle ombre. Originale è il bordo morbido del gioco."}};
+       "Ammorbidisce o affina i bordi delle ombre. Originale è il bordo del gioco."}};
   const L* l = &kL[0];
   for (const L& x : kL)
     if (lang == x.lang) l = &x;
@@ -941,7 +954,7 @@ void ApplyIni() {
   }
   if (!Env("FFXII_D3D_SHADOW_SHARP")) {
     const std::string v = IniGet("ShadowSharpness");
-    if (v == "1" || v == "2") put("FFXII_D3D_SHADOW_SHARP", v);
+    if (v == "1" || v == "2" || v == "3") put("FFXII_D3D_SHADOW_SHARP", v);
   }
   if (!Env("FFXII_D3D_SHADOW_SCALE")) {
     const std::string k = IniGet("ShadowScale");
