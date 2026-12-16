@@ -114,3 +114,25 @@ dl = 0, 4, 5, 6, 8-0x15, 0x24, 0x25 (r8 = 0 each time). The getter 0x2403F0 was 
 frame for 4-6 and 8-0x15 only; the setter 0x2407F0 was not called (no value changed). Id 0x1B
 appeared in neither, which supports it as the borrowed id. Still open: rows below the scroll
 point, the title-screen variant, and checks 3-4 (adding a row).
+
+## Row added: Frame Interpolation (2026-12-16)
+Check 3 passed, first as a dev-port Luau prototype (c5488), then in `src/config_rows.cpp` (c5489).
+`PatchMainRecords()` runs once from `Install()`. It turns record 0x1B into a type-2 option row with two
+choices, `[0x3F, Off 1058]` and `[0x3F, On 1057]`, the same choice id and labels row 0x1C uses. It then
+inserts `[0x1B, label 1240, help 3306]` after Speed Mode Multiplier (0x0E) in records 0 and 2. Record 0
+then holds 28 of its 28 entries. If the records do not match the retail layout, nothing changes and the
+log says the row was not added. Entry hooks on get 0x2403F0 and set 0x2407F0 serve id 0x1B and pass every
+other id to the original. The wrappers 0x240330 and 0x240750 leave id 0x1B unchanged: their byte map
+gives case 5, which does nothing.
+
+The menu string s 240 and the help string s 306 are empty in retail and are replaced at runtime. The row
+shows in the SYSTEM section, the cursor reaches it, the Off and On labels render, and setting it writes
+`Interpolation = 1` to `ffxii_recomp.ini`. Leaving the page and opening it again works.
+
+At the next start `ApplyIni()` turns on `FFXII_D3D_RECORD` and `FFXII_D3D_INTERP`, the same switches as
+`--interp`, but only when the frame rate is 60 or less. c5490 at 60 fps paced blended frames at a half
+interval of 8.37 ms, with 1-2 late frames per 600, and the field drew correctly. c5491, with `FrameRate = 120`,
+logged that the setting was skipped and ran at a native 119.9 fps. Neither run logged a FATAL.
+
+Record 0 is now full. A further row needs check 4 (repoint `table[0]` to a larger copy) or a second
+borrowed id. The title-screen variant (record 1) is unchanged.

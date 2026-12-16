@@ -26,6 +26,7 @@
 
 #include "render_scale.h"
 #include "dxvk_embed.h"
+#include "fps_menu.h"
 #include "settings.h"
 #include "runtime/platform.h"
 #include "x86/lifted.h"
@@ -309,10 +310,107 @@ void Text(Ctx& c) {
   c.rsp += 8;
 }
 
+
+// ---- Main Config page (analysis/config-main-page.md) ----
+// The Graphics page has no free slot left, so further rows go on the main page. Its rows
+// come from records: a table of 45 record pointers at 0x1E0BF60, each record
+// [type u8, cursor slot u8, count u16, entries of 6 bytes {id, 0, label u16, help u16}],
+// at most 28 entries. Record 0 is the field page and record 2 the same without the last
+// three rows. Row id 0x1B has a record (type 0x0C, no entries) but sits in no list and has
+// no get/set case, so it becomes an option row: its record gets the choices (Off/On labels
+// 1058/1057, as row 0x1C uses), and it is inserted after Speed Mode Multiplier (0x0E) in
+// records 0 and 2. Get 0x2403F0 and set 0x2407F0 (ecx = id, rdx = int*) are keyed by id.
+constexpr uint64_t kMainTable = 0x1E0BF60, kMainGet = 0x2403F0, kMainSet = 0x2407F0;
+constexpr uint8_t kInterpRow = 0x1B, kInsertAfter = 0x0E;
+constexpr uint16_t kInterpLabel = 1240, kInterpHelp = 3306;  // "s 240", "s 306": empty in retail
+recomp::GuestFn g_main_get = nullptr, g_main_set = nullptr;
+int g_interp = -1;
+
+int Interp() {
+  if (g_interp < 0) {
+    const char* e = Env("FFXII_D3D_INTERP");
+    g_interp = e ? (*e != '0') : (IniGet("Interpolation") == "1");
+  }
+  return g_interp;
+}
+
+uint8_t* Guest(uint64_t va) { return recomp::g_guest_base + va; }
+
+void PutEntry(uint8_t* e, uint8_t id, uint16_t label, uint16_t help) {
+  e[0] = id;
+  e[1] = 0;
+  std::memcpy(e + 2, &label, 2);
+  std::memcpy(e + 4, &help, 2);
+}
+
+// Rewrites the records once, before the first Config page is built. Returns false and
+// changes nothing if they are not the retail layout.
+bool PatchMainRecords() {
+  auto rec = [](unsigned id) {
+    uint64_t p;
+    std::memcpy(&p, Guest(kMainTable + 8ull * id), 8);
+    return p;
+  };
+  auto count = [](uint64_t r) {
+    uint16_t n;
+    std::memcpy(&n, Guest(r + 2), 2);
+    return n;
+  };
+  const uint64_t row = rec(kInterpRow), lists[] = {rec(0), rec(2)};
+  if (!row || Guest(row)[0] != 0x0C || count(row) != 0) return false;
+  int at[2];
+  for (int i = 0; i < 2; i++) {
+    const uint64_t r = lists[i];
+    const uint16_t n = r ? count(r) : 28;
+    at[i] = -1;
+    if (n >= 28) return false;
+    for (int k = 0; k < n; k++) {
+      const uint8_t id = Guest(r + 4 + 6 * k)[0];
+      if (id == kInterpRow) return false;
+      if (id == kInsertAfter) at[i] = k + 1;
+    }
+    if (at[i] < 0) return false;
+  }
+  Guest(row)[0] = 2;  // option row; byte +1 (cursor slot) is already its own id
+  const uint16_t two = 2;
+  std::memcpy(Guest(row + 2), &two, 2);
+  PutEntry(Guest(row + 4), 0x3F, 1058, kInterpHelp);   // Off
+  PutEntry(Guest(row + 10), 0x3F, 1057, kInterpHelp);  // On
+  for (int i = 0; i < 2; i++) {
+    const uint64_t r = lists[i];
+    const uint16_t n = count(r);
+    uint8_t* base = Guest(r + 4);
+    std::memmove(base + 6 * (at[i] + 1), base + 6 * at[i], 6u * (n - at[i]));
+    PutEntry(base + 6 * at[i], kInterpRow, kInterpLabel, kInterpHelp);
+    const uint16_t n1 = uint16_t(n + 1);
+    std::memcpy(Guest(r + 2), &n1, 2);
+  }
+  return true;
+}
+
+void MainGet(Ctx& c) {
+  if (uint32_t(c.ecx) != kInterpRow) return g_main_get(c);
+  const int32_t v = Interp();
+  std::memcpy(Guest(c.rdx), &v, 4);
+  c.rsp += 8;
+}
+
+void MainSet(Ctx& c) {
+  if (uint32_t(c.ecx) != kInterpRow) return g_main_set(c);
+  int32_t v;
+  std::memcpy(&v, Guest(c.rdx), 4);
+  if ((v == 0 || v == 1) && v != Interp()) {
+    g_interp = v;
+    IniSet("Interpolation", v ? "1" : "0");
+    std::fprintf(stderr, "[config_rows] frame interpolation %s (applies at the next start)\n", v ? "on" : "off");
+  }
+  c.rsp += 8;
+}
 }  // namespace
 
 text::Replacements MenuStrings() {
-  return {{"s 286", "Render Scale"}, {"s 287", "FPS Overlay"}, {"s 292", "Renderer"}};
+  return {{"s 286", "Render Scale"}, {"s 287", "FPS Overlay"}, {"s 292", "Renderer"},
+          {"s 240", "Frame Interpolation"}};
 }
 
 text::Replacements HelpStrings() {
@@ -320,7 +418,9 @@ text::Replacements HelpStrings() {
                     "Takes effect at the next start."},
           {"s 304", "Draw the game at a lower or higher resolution than the window. "
                     "Above 100% takes effect at the next start."},
-          {"s 305", "Show the frame rate in the top-left corner."}};
+          {"s 305", "Show the frame rate in the top-left corner."},
+          {"s 306", "Show a blended frame between each two frames, doubling the frame rate "
+                    "shown at a Frame Rate Limit of 60 or less. Takes effect at the next start."}};
 }
 
 bool DxvkPresent() {
@@ -361,6 +461,17 @@ void ApplyIni() {
     }
   }
   if (!Env("FFXII_FPS_OVERLAY") && IniGet("FpsOverlay") == "1") put("FFXII_FPS_OVERLAY", "1");
+  // Frame interpolation blends 60 Hz game frames; it is not made for the native high rates.
+  if (!Env("FFXII_D3D_INTERP") && IniGet("Interpolation") == "1") {
+    const char* fps = Env("FFXII_FPS");
+    const int rate = fps ? std::atoi(fps) : Env("FFXII_SIM_MULT") ? 120 : fps_menu::SavedRate();
+    if (rate > 60) {
+      std::fprintf(stderr, "[config] Interpolation = 1 in ffxii_recomp.ini, but the frame rate is %d; interpolation needs 60 or less\n", rate);
+    } else {
+      put("FFXII_D3D_RECORD", "1");
+      put("FFXII_D3D_INTERP", "1");
+    }
+  }
 }
 
 void Install() {
@@ -369,7 +480,10 @@ void Install() {
                   recomp::SetEntryHook(kGet, Get, &g_get) &&
                   recomp::SetEntryHook(kSet, Set, &g_set) &&
                   recomp::SetEntryHook(kText, Text, &g_text);
+  const bool main = PatchMainRecords() && recomp::SetEntryHook(kMainGet, MainGet, &g_main_get) &&
+                    recomp::SetEntryHook(kMainSet, MainSet, &g_main_set);
   std::fprintf(stderr, "[config_rows] %s\n", ok ? "Renderer, Render Scale, FPS Overlay rows" : "not installed");
+  std::fprintf(stderr, "[config_rows] main page: %s\n", main ? "Frame Interpolation row" : "records not as expected, row not added");
 }
 
 }  // namespace ffxii::config_rows
