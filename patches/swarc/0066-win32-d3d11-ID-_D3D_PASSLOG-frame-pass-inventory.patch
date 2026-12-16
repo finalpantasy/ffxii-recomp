@@ -1,0 +1,251 @@
+From 6c452000be060e06d53211434c54f98fc082e829 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 03:43:52 -0500
+Subject: [PATCH] win32 d3d11: <ID>_D3D_PASSLOG frame pass inventory
+
+At each listed time (seconds since the first Present) the next whole frame is
+logged as one line per render-target binding: target and depth sizes and
+formats, draw/dispatch/clear counts and the vertex and pixel shader hashes
+(DXBC checksum) in use. Bindings with no work are merged into the next one.
+Off unless the switch is set (one relaxed atomic load per call).
+---
+ platforms/win32/src/win32/d3d11.cpp | 154 ++++++++++++++++++++++++++++
+ platforms/win32/src/win32/dxgi.cpp  |   3 +
+ 2 files changed, 157 insertions(+)
+
+diff --git a/platforms/win32/src/win32/d3d11.cpp b/platforms/win32/src/win32/d3d11.cpp
+index 2c644e1..2613a77 100644
+--- a/platforms/win32/src/win32/d3d11.cpp
++++ b/platforms/win32/src/win32/d3d11.cpp
+@@ -774,6 +774,134 @@ uint32_t CreateBuffer(Ctx& c) {
+   return uint32_t(hr);
+ }
+ 
++// <ID>_D3D_PASSLOG=t1,t2,...: at each time (seconds since the first Present), log the
++// next whole frame as a pass inventory: one line per render-target binding with the target
++// and depth sizes and formats, draw/dispatch/clear counts and the vertex and pixel shader
++// hashes (the first 8 bytes of the DXBC checksum) in use. Stable pass names, render-scale
++// and shader-replacement work start from this list (analysis/vulkan-plan.md, step 3).
++namespace passlog {
++struct Pass {
++  uint32_t rts = 0, w = 0, h = 0, fmt = 0, dw = 0, dh = 0, dfmt = 0;
++  uint32_t draws = 0, dispatches = 0, clears = 0;
++  uint64_t vs = 0, ps = 0;
++  std::set<uint64_t> pss;
++};
++std::atomic<int> g_state{0};  // 0 idle, 1 armed (start at next Present), 2 capturing
++std::mutex g_mu;
++std::unordered_map<const void*, uint64_t> g_hash;
++const void* g_vs = nullptr;
++const void* g_ps = nullptr;
++std::vector<Pass> g_passes;
++int g_frame = 0;
++
++const std::vector<double>& Times() {
++  static const std::vector<double> t = [] {
++    std::vector<double> v;
++    if (const char* e = Env("D3D_PASSLOG"))
++      for (const char* p = e; *p;) {
++        char* end = nullptr;
++        const double x = std::strtod(p, &end);
++        if (end == p) break;
++        v.push_back(x);
++        p = *end == ',' ? end + 1 : end;
++      }
++    return v;
++  }();
++  return t;
++}
++bool Enabled() { return !Times().empty(); }
++bool Capturing() { return g_state.load(std::memory_order_relaxed) == 2; }
++uint64_t HashOf(const void* s) {
++  auto it = g_hash.find(s);
++  return it == g_hash.end() ? 0 : it->second;
++}
++void OnShader(const void* host, const void* code, size_t size) {
++  if (!Enabled() || !host || size < 20) return;
++  uint64_t h;
++  std::memcpy(&h, static_cast<const uint8_t*>(code) + 4, 8);
++  std::lock_guard<std::mutex> lock(g_mu);
++  g_hash[host] = h;
++}
++void OnSetShader(char stage, const void* host) {
++  if (!Capturing()) return;
++  std::lock_guard<std::mutex> lock(g_mu);
++  if (stage == 'V') g_vs = host;
++  if (stage == 'P') g_ps = host;
++}
++Pass& Cur() {
++  if (g_passes.empty()) g_passes.emplace_back();
++  return g_passes.back();
++}
++void OnDraw(bool dispatch) {
++  if (!Capturing()) return;
++  std::lock_guard<std::mutex> lock(g_mu);
++  Pass& p = Cur();
++  if (dispatch) {
++    p.dispatches++;
++    return;
++  }
++  p.draws++;
++  const uint64_t vs = HashOf(g_vs), ps = HashOf(g_ps);
++  if (!p.vs) p.vs = vs;
++  if (!p.ps) p.ps = ps;
++  p.pss.insert(ps);
++}
++void OnClear() {
++  if (!Capturing()) return;
++  std::lock_guard<std::mutex> lock(g_mu);
++  Cur().clears++;
++}
++template <class View>
++bool ViewSize(View* v, uint32_t& w, uint32_t& h, uint32_t& fmt) {
++  if (!v) return false;
++  ID3D11Resource* res = nullptr;
++  v->GetResource(&res);
++  ID3D11Texture2D* tex = nullptr;
++  if (res) res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&tex));
++  if (tex) {
++    D3D11_TEXTURE2D_DESC d;
++    tex->GetDesc(&d);
++    w = d.Width;
++    h = d.Height;
++    fmt = uint32_t(d.Format);
++    tex->Release();
++  }
++  if (res) res->Release();
++  return tex != nullptr;
++}
++void OnTargets(uint32_t count, ID3D11RenderTargetView* const* views, ID3D11DepthStencilView* dsv) {
++  if (!Capturing()) return;
++  Pass p;
++  p.rts = count;
++  for (uint32_t i = 0; i < count; i++)
++    if (ViewSize(views[i], p.w, p.h, p.fmt)) break;
++  ViewSize(dsv, p.dw, p.dh, p.dfmt);
++  std::lock_guard<std::mutex> lock(g_mu);
++  if (!g_passes.empty() && !g_passes.back().draws && !g_passes.back().dispatches &&
++      !g_passes.back().clears)
++    g_passes.back() = std::move(p);  // a binding with no work in it is not a pass
++  else
++    g_passes.push_back(std::move(p));
++}
++void Dump() {
++  std::lock_guard<std::mutex> lock(g_mu);
++  uint32_t draws = 0;
++  for (const Pass& p : g_passes) draws += p.draws;
++  std::fprintf(stderr, "[passlog] frame %d: %zu passes, %u draws\n", g_frame, g_passes.size(), draws);
++  int i = 0;
++  for (const Pass& p : g_passes) {
++    char ds[48] = "-";
++    if (p.dw) std::snprintf(ds, sizeof ds, "%ux%u/%u", p.dw, p.dh, p.dfmt);
++    std::fprintf(stderr,
++                 "[passlog] f%d p%02d rt %u %ux%u/%u ds %s draws %u disp %u clears %u vs %016llX "
++                 "ps %016llX nps %zu\n",
++                 g_frame, i++, p.rts, p.w, p.h, p.fmt, ds, p.draws, p.dispatches, p.clears,
++                 (unsigned long long)p.vs, (unsigned long long)p.ps, p.pss.size());
++  }
++  g_passes.clear();
++}
++}  // namespace passlog
++
+ uint32_t CreateTexture2D(Ctx& c) {
+   if (!Arg(c, 1) || !Arg(c, 3)) return kEInvalidArg;
+   const auto* desc = reinterpret_cast<const D3D11_TEXTURE2D_DESC*>(Ptr(Arg(c, 1)));
+@@ -837,6 +965,7 @@ uint32_t CreateShader(Ctx& c, uint32_t stage) {
+     host = shader;
+     iid = __uuidof(ID3D11PixelShader);
+   }
++  if (SUCCEEDED(hr)) passlog::OnShader(host, code, size);
+   Wr64(out, SUCCEEDED(hr) ? WrapDxvkKnown(host, iid) : 0);
+   return uint32_t(hr);
+ }
+@@ -1843,6 +1972,7 @@ D3D11_SET_BINDINGS(CSSetSamplers, D3dCsSetSampler, ID3D11SamplerState)
+ #define D3D11_SET_SHADER(method, handler, type)                                            \
+   HLE_NAMED_X(kDll, "ID3D11DeviceContext::" #method, handler, kCdecl, true) {            \
+     if (Arg(c, 3)) FatalF("ID3D11DeviceContext::" #method " class instances");             \
++    passlog::OnSetShader(#method[0], DxvkHost<type>(Arg(c, 1)));                           \
+     Rec(Arg(c, 0), &ID3D11DeviceContext::method, DxvkHost<type>(Arg(c, 1)), nullptr, 0u);  \
+     return 0;                                                                              \
+   }
+@@ -1875,6 +2005,7 @@ void CheckWorkSize(const char* method, const Ctx& c, int nargs, uint64_t limit)
+ #define D3D11_CHECKED_CONTEXT(method, handler, nargs, limit, args)                                        \
+   HLE_NAMED_X(kDll, "ID3D11DeviceContext::" #method, handler, kCdecl, true) {            \
+     CheckWorkSize(#method, c, nargs, limit);                                             \
++    passlog::OnDraw(#method[1] == 'i');                                                   \
+     RecCall(Arg(c, 0), &ID3D11DeviceContext::method) args;                                \
+     return 0;                                                                              \
+   }
+@@ -2169,6 +2300,7 @@ void MaybeDumpTarget(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* next) {
+ HLE_NAMED_X(kDll, "ID3D11DeviceContext::OMSetRenderTargets", D3dOmSetTargets, kCdecl, true) {
+   uint32_t count = uint32_t(Arg(c, 1));
+   auto views = GuestInterfaces<ID3D11RenderTargetView>(Arg(c, 2), count);
++  passlog::OnTargets(count, views.data(), DxvkHost<ID3D11DepthStencilView>(Arg(c, 3)));
+   MaybeDumpTarget(HostContext(Arg(c, 0)), count ? views[0] : nullptr);
+   Rec(Arg(c, 0), &ID3D11DeviceContext::OMSetRenderTargets, count, Arr(views.data(), count),
+       DxvkHost<ID3D11DepthStencilView>(Arg(c, 3)));
+@@ -2185,6 +2317,8 @@ HLE_NAMED_X(kDll, "ID3D11DeviceContext::OMSetRenderTargetsAndUnorderedAccessView
+   if (rt_count != kKeep) views = GuestInterfaces<ID3D11RenderTargetView>(Arg(c, 2), rt_count);
+   if (uav_count != kKeep)
+     uavs = GuestInterfaces<ID3D11UnorderedAccessView>(Arg(c, 6), uav_count);
++  if (rt_count != kKeep)
++    passlog::OnTargets(rt_count, views.data(), DxvkHost<ID3D11DepthStencilView>(Arg(c, 3)));
+   if (rt_count != kKeep)
+     MaybeDumpTarget(HostContext(Arg(c, 0)), rt_count ? views[0] : nullptr);
+   using RtvP = ID3D11RenderTargetView*;
+@@ -2218,6 +2352,7 @@ HLE_NAMED_X(kDll, "ID3D11DeviceContext::SOSetTargets", D3dSoSetTargets, kCdecl,
+   return 0;
+ }
+ HLE_NAMED_X(kDll, "ID3D11DeviceContext::ClearRenderTargetView", D3dClearRtv, kCdecl, true) {
++  passlog::OnClear();
+   Rec(Arg(c, 0), &ID3D11DeviceContext::ClearRenderTargetView,
+       DxvkHost<ID3D11RenderTargetView>(Arg(c, 1)),
+       Arr(reinterpret_cast<const FLOAT*>(Ptr(Arg(c, 2))), 4));
+@@ -2506,4 +2641,23 @@ HLE_NAMED_X(kDll, "ID3D11DeviceContext::RSGetScissorRects", D3dRsGetScissors, kC
+   return 0;
+ }
+ 
++
++// Called by IDXGISwapChain::Present (dxgi.cpp) before it presents: ends a pass-log frame and
++// starts the next one when its time has come.
++void D3d11PassLogPresent() {
++  if (!passlog::Enabled()) return;
++  static const auto t0 = std::chrono::steady_clock::now();
++  static size_t next = 0;
++  if (passlog::g_state.load() == 2) {
++    passlog::Dump();
++    passlog::g_state.store(0);
++  }
++  const auto& times = passlog::Times();
++  if (next < times.size() &&
++      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() >= times[next]) {
++    passlog::g_frame = int(++next);
++    passlog::g_state.store(2);
++  }
++}
++
+ }  // namespace recomp::hle
+diff --git a/platforms/win32/src/win32/dxgi.cpp b/platforms/win32/src/win32/dxgi.cpp
+index 65caf2c..dbee651 100644
+--- a/platforms/win32/src/win32/dxgi.cpp
++++ b/platforms/win32/src/win32/dxgi.cpp
+@@ -26,6 +26,8 @@
+ #include "x86/runtime.h"
+ 
+ namespace recomp::hle {
++// d3d11.cpp: pass-log frame boundary (<ID>_D3D_PASSLOG).
++void D3d11PassLogPresent();
+ namespace {
+ 
+ constexpr const char* kDll = "dxgi.dll";
+@@ -765,6 +767,7 @@ bool PacingOn() {
+ }  // namespace
+ 
+ HLE_NAMED_X(kDll, "IDXGISwapChain::Present", DxgiSwapPresent, kCdecl, true) {
++  D3d11PassLogPresent();
+   IDXGISwapChain* swap = DxvkHost<IDXGISwapChain>(Arg(c, 0));
+   const uint32_t requested_interval = uint32_t(Arg(c, 1));
+   const uint32_t interval = g_dxgi_present_interval ? g_dxgi_present_interval(requested_interval)
+-- 
+2.51.0.windows.1
+

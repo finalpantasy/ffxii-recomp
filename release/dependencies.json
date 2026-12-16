@@ -19,9 +19,9 @@
       "required_head": "ebaf874d9f84bf2743f25c6186fc5acde72babb5",
       "commits_after_base": 47,
       "patch_directory": "patches/swarc",
-      "patch_count": 65,
-      "last_patch": "0065-win32-dxgi-g_fps_overlay_live-switches-the-frame-rat.patch",
-      "patched_tree": "b1133d1d93d92ea243a68760729d8c8438b92e6b",
+      "patch_count": 66,
+      "last_patch": "0066-win32-d3d11-ID-_D3D_PASSLOG-frame-pass-inventory.patch",
+      "patched_tree": "6d6a78672bb286a4279c45d28f1ed0258ab0ea80",
       "publication_required": false
     },
     "wasmtime": {

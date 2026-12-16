@@ -279,3 +279,30 @@ Scale range and its costs:
    `s` = 1 (must be identical) and visually at other scales.
 6. Pass hooks and shader replacement packs; motion vectors and a temporal upscaler.
 7. Stage C translation, one feature at a time, each checked against DXVK and D3D11 dumps.
+
+## 8. Pass inventory, first field frame (2026-12-16, c5496)
+
+`FFXII_D3D_PASSLOG=40,110` (SwARc 0066) logged the title screen and a field frame from save 029, at
+800x600 low settings with a 16:9 picture letterboxed into the 800x450 area. Each line is one
+render-target binding: `rt <count> <w>x<h>/<DXGI format> ds <depth> draws disp clears vs ps nps`.
+Shader hashes are the first 8 bytes of the DXBC checksum, so they stay the same from run to run.
+The title frame has 38 passes and 221 draws. The field frame has 98 passes and 913 draws:
+
+| passes | targets | work | likely role |
+|---|---|---|---|
+| p00-p01 | 1536x512 RGBA8 + depth | clear, 83 draws | shadow atlas (cascades side by side) |
+| p02-p03 | 800x450 | 1 draw each | depth or stencil prep |
+| p04, p06 | 2 MRT 800x450 + depth | 92 + 428 draws | main scene (opaque), the bulk of the frame |
+| p05 | 800x450 + depth | 29 draws | scene (another material class) |
+| p07, p14 | depth only | 1 draw | depth copy/resolve |
+| p08-p12 | 416x240 and 800x450 | 1 draw each | half-res AO (HDAO) and upsample |
+| p13 | 2 MRT + depth | 64 draws | transparent and effects |
+| p15-p19 | 800x450, 800x514 | 1 draw each | post copies (800x514 = 450 + 64-row strip) |
+| p20-p45 | 8 MRT 800x450 RGBA16, then 480x270 down to 60x34 R11G11B10 | 1 draw each | PPFX HDR post chain and bloom pyramid |
+| p46-p56 | 800x450 | 1-draw passes and two clears | tonemap, AA, composite |
+| p57-p93 | 800x450 + depth, 150x60/200x60/960x60 | 1-47 draws | HUD: world-space labels and bars, each drawn into a small target and composited |
+| p94-p97 | 800x450, then 800x600 back buffer | clear, 2 draws | final copy into the letterboxed back buffer |
+
+Render scale (step 5) targets are the 800x450 scene, AO and post targets and the shadow atlas. The
+HUD strips (150x60 and so on) and the back buffer stay at output size. Names are first guesses from
+sizes and draw counts. Confirm them with `FFXII_DUMP_TARGETS` at the same time stamp.
