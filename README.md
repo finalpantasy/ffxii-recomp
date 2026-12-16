@@ -13,90 +13,150 @@
 
 <p align="center">
   <a href="https://github.com/finalpantasy/ffxii-recomp/releases/latest"><strong>Download developer preview</strong></a> ·
-  <a href="#status">Status</a> ·
-  <a href="#modding">Modding</a> ·
-  <a href="#command-line-flags">Flags</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#modding-change-anything">Modding</a> ·
+  <a href="#roadmap">Roadmap</a> ·
+  <a href="#help-wanted">Help wanted</a> ·
   <a href="#building">Building</a> ·
-  <a href="https://finalpantasy.github.io/ffxii-recomp/">Website</a> ·
-  <a href="CONTRIBUTING.md">Contributing</a>
+  <a href="https://finalpantasy.github.io/ffxii-recomp/">Website</a>
 </p>
 
 # FFXII Recomp: native PC port of Final Fantasy XII: The Zodiac Age
 
-A static recompilation of **Final Fantasy XII: The Zodiac Age** (Steam, Windows, version 1.0.4.0) into native C++, with an open modding platform built into the runtime. The game's x86-64 code is translated ahead of time by the [SwARc](https://github.com/JTM-rootstorm/SwARc) lifter. It is not an emulator and has no CPU JIT.
+A static recompilation of **Final Fantasy XII: The Zodiac Age** (Steam, Windows, version 1.0.4.0) into native C++, with an open modding platform built into the runtime. **The whole game is translated:** every function in the retail executable is lifted ahead of time to C++ by the [SwARc](https://github.com/JTM-rootstorm/SwARc) lifter and compiled with clang. It is not an emulator and has no CPU JIT.
+
+The goal is an open engine for FFXII: the original campaign is the default content, and every part of it (maps, enemies, abilities, loot, combat rules, menus, text, rendering, audio) should be replaceable by mods.
 
 | | |
 |---|---|
-| **Native code** | Every function in the retail executable is lifted to C++ and compiled with clang. Each integer and SSE instruction form is checked against the real CPU. |
-| **High frame rates** | 120, 144, 165, 240 fps or any rate from 60 up. The game updates every displayed frame at normal speed, with no interpolation. |
+| **Whole game translated** | 35,183 functions mapped and lifted; no unimplemented instruction in any known function. Every integer and SSE instruction form the game uses is checked against the real CPU. |
+| **Plays start to end** | All 138 story stages ran with no crash or freeze in an automated sweep; combat, menus, saves, travel and Trial Mode tested on a real Steam copy. |
+| **High frame rates** | 60, 90, 120, 144, 165, 240 fps or any rate from 60 up, with the game updating every displayed frame at normal speed. No interpolation needed. |
 | **Open modding** | File overrides, text and data merging between mods, Luau scripts, WebAssembly modules and native DLLs, all with hooks on any game function. |
-| **Self-contained** | One executable that links its runtime statically and imports only Windows system DLLs. |
+| **Self-contained** | One portable executable that links its runtime statically and imports only Windows system DLLs. |
 
 ![The recompiled game in the field: the party at a save crystal on a cliff](https://github.com/finalpantasy/ffxii-recomp/releases/download/screenshots/ffxii-recomp-field.png)
 
 ![Four more areas loaded from Steam saves: desert, a temple, rain on the plains, and a sewer](https://github.com/finalpantasy/ffxii-recomp/releases/download/screenshots/ffxii-recomp-areas.png)
 
-*Captured from the recompiled Windows build at 800x600 test settings, loading the owner's Steam saves.*
+![The game's own Config > Graphics Settings page with the new FPS Overlay, Render Scale, Renderer and Frame Rate Limit rows](https://github.com/finalpantasy/ffxii-recomp/releases/download/screenshots/ffxii-recomp-graphics-settings.png)
+
+*Captured from the recompiled Windows build at test settings, loading the owner's Steam saves.*
 
 You need your own copy of the game. This repository contains no game executable, assets, keys or generated game code.
 
-## Status
+## Quick start
 
-Developer preview for Windows x64. Use the portable executable from [Releases](https://github.com/finalpantasy/ffxii-recomp/releases/latest), or build from source below. You must supply your own Steam installation; the download contains no game content.
+1. Download the ZIP from [Releases](https://github.com/finalpantasy/ffxii-recomp/releases/latest) and unpack it anywhere.
+2. Run `ffxii_recomp.exe --game-dir "<Steam>/steamapps/common/FINAL FANTASY XII THE ZODIAC AGE"`.
+3. To skip the logos, title and Load screen, add `--quick`: it loads your newest save straight into the field. `--quick --map 1BF:2` drops that save into another map (hex map id, entrance number).
 
-What has been exercised on the owner's Steam copy:
+Saves are the normal Steam saves and stay compatible with the original game.
 
-- New Game, Steam-save loading, manual saves and autosaves; field play, dialogue, cutscenes and menus.
-- Combat across every named battle action, including magicks, technicks, items, Quickenings, Espers and all weapon categories.
-- Equipment, both Zodiac job boards, licenses, gambits, party management, shops, bazaar unlocks, hunts and Trial Mode.
-- Save-crystal and gate-crystal travel, airship routes, chocobo rental, treasure and foe loot.
-- **60 fps** through heavy multi-enemy fights, with native **120/144/165/240 fps** support at unchanged game speed. The game updates every displayed frame while retaining 60 simulation ticks per second; this is not frame interpolation. Use `--fps N` or Config > Graphics Settings > Frame Rate Limit.
-- Audio, keyboard, mouse and XInput controls. Windows uses the system D3D11 driver; the Linux/WSL development path runs headless through DXVK.
+## Features
 
-The [coverage audit](analysis/coverage-audit.md) records the scenarios and evidence. This is not yet a claim of full-playthrough completeness: some maps and story scenes remain under triage. Vulkan and the first-run in-game builder are still future work.
+**Engine**
+- Native any-rate frame pacing: `--fps N` or Config > Graphics Settings > Frame Rate Limit (30 to 240). The simulation keeps 60 ticks a second, so game speed, timers and animation match the original.
+- Optional frame interpolation for 60 fps and below (Config > Frame Interpolation).
+- D3D11 (system driver, the reference) or Vulkan through a built-in DXVK, switchable in Config > Graphics Settings > Renderer. Multi-GPU PCs list each GPU.
+- Lifter and runtime optimizations: host SSE instead of soft-float, XMM registers in locals, inlined CRT calls, dead-flag elimination, a size-class guest heap and hand-written overrides for the hottest routines.
 
-## Performance work
+**Graphics options, all in the game's own Config menu** (each also has a command-line flag)
+- Render Scale 0.5x to 2.0x (supersampling above 1.0).
+- Field of View 100% to 150%, also changeable while playing (F9/F10, or Back + D-pad).
+- Shadows: two new levels, Lowest and Ultra (double the High resolution), and Shadow Sharpness (Soft, Original, Sharp, Hard).
+- Post-Process AA with a contrast-adaptive sharpening pass (FXAA or SMAA + Sharpen).
+- FPS Overlay.
 
-Most of the CPU time saved so far came from these lifter and runtime changes:
+**Fixes and quality of life**
+- Flip-model swap chain with tearing support in windowed mode.
+- 5.1 movie audio channel routing corrected.
+- Quick start (`--quick`, `--map`).
+- Every game setting can be overridden from the command line (`--set Name=Value`).
 
-- SSE math runs as host instructions instead of a soft-float emulator. Exact MXCSR behavior is kept wherever the game can observe it (`--exact-sse-flags` restores full sticky-flag tracking).
-- XMM registers live in function locals instead of a context struct.
-- `memcpy`, `memset`, `sqrtf` and other CRT calls are inlined at the call site.
-- A per-thread cache for COM interface lookups, and a size-class guest heap.
+**Developer tools**
+- `tools/ffxii-dev`: a CLI and MCP server that drives a running game: Luau with persistent globals, memory read and write, party HP, teleport to enemies and map regions, warps, pad and key input, screenshots, pause and frame step.
+- `tools/hotprof`: a sampling profiler that ranks lifted functions by thread.
+- `tools/storyrun`: warps through every story stage and reports crashes and freezes.
+- Format tools for the VBF archive, game text, saves and gambits.
 
-Each step is checked against an instruction-level oracle: every integer and SSE instruction form in the game executable (35,949 and 6,589 forms) runs natively and lifted, and the results must match. The measurements and their logs are in `analysis/`.
+## Modding: change anything
 
-## Modding
+The aim is that nothing in the game is fixed. Mods live in `mods/` beside the executable, one folder per mod with a `mod.ini`. Start with the [modding quickstart](analysis/formats/modding-quickstart.md).
 
-Mods live in `mods/` beside the executable, one folder per mod with a `mod.ini`. Start with [analysis/formats/modding-quickstart.md](analysis/formats/modding-quickstart.md).
+| What you want to change | How |
+|---|---|
+| Any file in the game (models, textures, maps, music, movies, scripts) | Put a loose file at its archive path in your mod's `files/` folder. Priorities, `requires`, `conflicts`, hot reload with `--mods-watch`. |
+| Text: dialogue, menus, help, item and enemy names | Patch single strings with `patch/<file>.txt` (`key = text`). Several mods editing the same file merge string by string. |
+| Game data: weapons, armor, stats, abilities, loot tables | Patch single record fields (`=`, `+=`, `*=`, set-if-original). Overlaps merge field by field; `--mods-list` reports each one. |
+| Game logic: damage formulas, AI, battle rules, events, menus | Hook, wrap or replace any lifted function from a Luau script, a WebAssembly module or a native DLL. Read and write all game memory through named globals and typed structs, and call game functions. |
+| Graphics settings and engine options | `ffxii.settings.get/set` from scripts, or `--set` from the command line. |
+| Per-mod save data | `ffxii.save.get/set` stores namespaced values in a sidecar bound to each save by SHA-256; the save itself stays retail-compatible. |
 
-- **File replacement:** loose files override entries in the game's VBF archive, with priorities, `requires`, `conflicts` and hot reload (`--mods-watch`).
-- **Text and data merging:** patch single strings or single record fields (`=`, `+=`, `*=`, set-if-original). Several mods that change the same file are merged field by field instead of one winning. `--mods-list` prints every overlap and how it was resolved.
-- **Luau scripts** (native code generation) and **WebAssembly modules** (Wasmtime) can hook, wrap or replace any lifted function, read and write game memory, and call game functions. The sandbox blocks access to the host (files outside the mod, the network, processes), never to the game.
-- **Persistent mod state:** `ffxii.save.get(key)` and `ffxii.save.set(key, value)` store typed, namespaced values in a sidecar bound to the vanilla save by SHA-256. The original save remains retail-compatible; stale sidecars are quarantined, previous versions are backed up, and absent mods' data is preserved. This has passed an in-game save/process-restart/load round trip. See [per-mod save namespaces](analysis/formats/mod-save-namespaces.md).
-- **Native modules:** trusted DLLs through a versioned C ABI ([include/ffxii_mod.h](include/ffxii_mod.h)) with C++ helpers ([include/ffxii_mod.hpp](include/ffxii_mod.hpp)).
-- Examples are in [examples/](examples/): stat recomputation, gambit changes, and C, C++, Luau and WASM samples. `--mod-lab` opens a local page that times the same hook in each language.
+- **Luau scripts** run with native code generation and a sandbox that fences off only the host (files outside the mod, the network, processes), never the game.
+- **WebAssembly modules** run in Wasmtime with a time limit per hook call, so a broken mod is stopped and logged instead of freezing the game.
+- **Native modules** are trusted DLLs on a versioned C ABI ([include/ffxii_mod.h](include/ffxii_mod.h)) with C++ helpers ([include/ffxii_mod.hpp](include/ffxii_mod.hpp)).
+- Examples in [examples/](examples/): stat recomputation, gambit changes, field of view, warps, and C, C++, Luau and WASM samples. `--mod-lab` opens a local page that times the same hook in each language.
 
 Format notes: [VBF archive](analysis/formats/vbf.md), [game text](analysis/formats/text.md), [saves](analysis/formats/save.md), [gambits](analysis/formats/gambits.md), [hook points](analysis/hook-points.md), [frame timing](analysis/frame-timing.md).
+
+## Roadmap
+
+**Done**
+- Target inspection, x64-to-C++ lifter, native Windows runtime.
+- Playable, save-safe game with the original graphics; automated story sweep and coverage audit.
+- Any frame rate at unchanged game speed.
+- Modding foundation: file overrides, text and data merging, Luau, WebAssembly, native modules, per-mod saves, hot reload, mod reports.
+- Graphics options in the game's menu: render scale, field of view, shadow levels and softness, sharpening, interpolation, renderer choice.
+
+**In progress**
+- Performance: register promotion in the lifter and more hand-tuned overrides, so low-end PCs hold 60 fps and high-end ones hold 240.
+- Vulkan: today it runs through DXVK; next is a native Vulkan renderer with D3D11 kept as the reference.
+- One-exe first-run builder: the same exe builds the game from your installation on first start, then plays.
+
+**Planned**
+- Native Vulkan renderer with replaceable render passes; DLSS/DLAA, ray tracing, depth of field and better ambient occlusion.
+- Replaceable audio engine with real 5.1/7.1, Windows Spatial Sound and headphone modes.
+- Open content formats and a total-conversion layer: new maps, enemies, abilities and game modes without the campaign's rules.
+- Linux and Steam Deck builds.
+- Ports of popular existing mods, rewritten on the new mod API.
+- Much later: online co-op.
+
+## Help wanted
+
+- **Testing on your own copy:** different GPUs, monitors and refresh rates, controllers, languages. Report crashes with the log and how you got there.
+- **Reverse engineering:** name more functions and structures (battle, AI, event scripts, effects) in `src/guest_globals.h` and `src/guest_types.h`, and document formats in `analysis/formats/`.
+- **Modding API:** typed wrappers for game systems, more examples, and mod ports.
+- **Rendering:** the native Vulkan backend, upscalers, new post effects.
+- **Audio:** the replacement mixer and surround output.
+- **Performance:** profile with `tools/hotprof` and propose lifter or override changes; every change must pass the instruction oracles.
+- **Linux port:** the runtime builds and runs headless in WSL today; a real desktop build needs window, input and audio work.
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) first: it covers the build, the checks each change needs, and what must never be committed.
 
 ## Command-line flags
 
 | Flag | Effect |
 |---|---|
 | `--game-dir PATH`, `--exe PATH` | Game installation and executable |
-| `--fps N` | Frame rate, 60 or higher (needs `FrameLimit=60` in the game settings) |
-| `--set Name=Value` | Override a game setting; repeatable, last wins. Enum labels or zero-based indices, `Resolution=WIDTHxHEIGHT`, and signed integers are supported |
-| `--settings-list` | Print all setting names and accepted values, then exit without launching the game |
-| `--fps-overlay` | Show presented fps and the slowest frame |
-| `--interp`, `--interp-no-pace`, `--interp-t T` | Interpolated in-between frames (experimental) |
+| `--quick`, `--map HEX[:ENT]` | Skip boot, title and Load screen into the newest save; optionally into another map |
+| `--fps N` | Frame rate, 60 or higher (overrides the Config choice) |
+| `--renderer d3d11\|vulkan`, `--dxvk-dir PATH` | Renderer and an external DXVK folder |
+| `--render-scale S` | 3D scene at 0.5 to 2.0 of the screen size |
+| `--fov K` | Field of view, 1 is the original |
+| `--shadow-scale K`, `--shadow-sharpness 0-3` | Shadow map size and edge softness |
+| `--sharpen S` | Sharpening strength, 0 to 1 |
+| `--fps-overlay` | Show fps, the slowest frame and game ticks per second |
+| `--interp`, `--interp-no-pace`, `--interp-t T` | Interpolated in-between frames |
+| `--set Name=Value`, `--settings-list` | Override any game setting; list them all |
 | `--mods-dir PATH`, `--mods-disable a,b`, `--mods-log`, `--mods-watch` | Mod folder, disabled mods, file-open log, hot reload |
-| `--stable-ids` | Keep permanent indices for named record additions in `resource-ids.ini` |
 | `--mods-list` | Print the resolved mod report and exit (exit code 1 on errors) |
+| `--stable-ids` | Keep permanent indices for named record additions |
 | `--no-native-mods`, `--luau-interp`, `--wasm-time-limit MS` | Mod runtime controls |
 | `--mod-lab`, `--mod-lab-run` | Hook-cost benchmark page, or its JSON output |
 | `--exact-sse-flags` | Keep exact MXCSR exception flags (slower) |
 
-For example: `--set Anisotropic=16 --set Shadow=High --set DepthofField=Off --set Resolution=3840x2160`. These are session overrides, not changes to your saved settings. Advanced integer fields include brightness, mouse sensitivity, monitor and window position. Hardware-device fields are also exposed for testing; changing `DeviceID` or the LUID fields can select an invalid adapter.
+Example: `--set Anisotropic=16 --set Shadow=High --set Resolution=3840x2160`. These are session overrides, not changes to your saved settings.
 
 ## Building
 
@@ -104,26 +164,22 @@ You need the Steam `FFXII_TZA.exe` 1.0.4.0 with SHA-256 `73461d0896204b1c259c52f
 
 1. **SwARc with this project's patches.** Clone SwARc next to this repository as `../ref/SwARc`, check out upstream commit `9170ecc`, and apply the series: `git am ../../final-fantasy-xii/patches/swarc/*.patch`. You can point `SWARC_DIR` at another location.
 2. **Lift (Linux or WSL2).** Build SwARc's `recomp_lift`, then run `FFXII_EXE=/path/to/FFXII_TZA.exe tools/lift_ffxii.sh`. It reads the function maps in `analysis/maps/` and writes about 580 MB of C++ to `generated/full/`, which stays out of git.
-3. **Build the runtime (Windows).** In MSYS2 UCRT64 with clang, run `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRECOMP_LLVM_ROOT=<msys64>/ucrt64`, then `ninja -C build ffxii_recomp`. A full build of the generated code takes 45 to 60 minutes. The exe links its runtime statically and imports only system DLLs. For WebAssembly mods, add `-DFFXII_WASMTIME_DIR=<unpacked Wasmtime 51 mingw C API>`.
+3. **Build the runtime (Windows).** In MSYS2 UCRT64 with clang, run `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRECOMP_LLVM_ROOT=<msys64>/ucrt64`, then `ninja -C build ffxii_recomp`. A full build of the generated code takes 45 to 60 minutes. For WebAssembly mods add `-DFFXII_WASMTIME_DIR=<Wasmtime 51 mingw C API>`; to carry DXVK inside the exe add `-DFFXII_DXVK_WIN_DIR=<DXVK Windows DLLs>`.
 4. Run `ffxii_recomp.exe --game-dir "<Steam>/steamapps/common/FINAL FANTASY XII THE ZODIAC AGE"`.
 
 ## Repository layout
 
-- `src/`: runtime, frame-rate hooks, mod loader, Luau and WASM runtimes, text and data merging.
+- `src/`: runtime, frame-rate hooks, config rows, mod loader, Luau and WASM runtimes, text and data merging.
 - `include/`: mod ABI headers.
-- `analysis/`: verified target facts, function and jump-table maps, format and timing notes.
-- `tools/`: PE inspector, lift driver, VBF and text tools, memory scanner, hook generators.
+- `analysis/`: verified target facts, function and jump-table maps, format, timing and coverage notes.
+- `tools/`: PE inspector, lift driver, dev CLI and MCP server, profiler, VBF and text tools.
 - `patches/swarc/`: the SwARc changes this project needs, as a `git am` series.
 - [FEASIBILITY.md](FEASIBILITY.md): target inspection and recompilation feasibility.
 - [AGENTS.md](AGENTS.md): design decisions, constraints and a detailed progress log.
 
-## Contributing
-
-Bug reports, test results from your own copy, and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first: it covers the build, the checks each change needs, and what must never be committed. Report security problems as described in [SECURITY.md](SECURITY.md).
-
 ## Legal
 
-Bring your own legally obtained copy of the game. Do not commit or distribute the game executable, assets, generated code or saves. This is an independent fan project, not affiliated with or endorsed by Square Enix. Final Fantasy is a trademark of Square Enix Holdings Co., Ltd. The logo is original artwork made for this project.
+Bring your own legally obtained copy of the game. Do not commit or distribute the game executable, assets, generated code or saves. This is an independent fan project, not affiliated with or endorsed by Square Enix. Final Fantasy is a trademark of Square Enix Holdings Co., Ltd. The logo is original artwork made for this project. Report security problems as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
