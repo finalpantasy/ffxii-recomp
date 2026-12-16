@@ -314,3 +314,9 @@ Two more frames from the same build:
 - **Opening movie** (c5498, 1024x768 window, 1024x576 picture): 25 passes and 36 draws. Each pass
   has 1-4 draws on 1024x576 targets, and the PPFX chain and bloom pyramid do not run. The
   3072x1024 shadow atlas is cleared but nothing is drawn into it.
+- **Engaged battle, not reached yet (12-16):** `coverage-run/btpass.sh` (save 029, every member's
+  first gambit Flare, foes pinned at 50,000 HP, pass log at chosen seconds) did not get a foe in
+  range: Giza Plains 0x0FD entrance 0 (c6514, c6515; walking east ended at a cliff, flags 0) and the
+  boss start grm_a04 0x13A at story 225 entrance 8 (c6516, c6517; battle menu shows "No Available
+  Targets", as in the boss sweep). That dungeon frame in battle stance logged 109 passes and 974
+  draws (c6517). Next try: a save that stands next to wildlife, or `dev.spawn` if one is added.
