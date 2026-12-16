@@ -69,4 +69,14 @@ Mechanism (simpler than a virtual backbuffer): the guest sees windows and screen
 
 Verified (hidden, muted, 800x600 base, field after loading a save): 1.0, 1.5 and 2.0 reach the field with no FATAL; shots are 800x600, 1200x900 and 1600x1200 (the guest back buffer) and edges/foliage get visibly smoother and sharper stepwise; HUD and menu are correct and full size. Frame time not measured (machine not quiet). Cost is GPU fill: 2.0 renders 4x the pixels.
 
-Not done: in-game Config row (the options page is one large handler 0x1D1660 with per-row message ids and a row table; a new row needs the page row list and label/help strings, not just a hook like Frame Rate Limit's relabeled 2-state row).
+
+## Config row (Graphics Settings > Render Scale)
+
+Choices 50, 75, 100, 125, 150, 200%, saved as `RenderScale = S` in `<exe dir>/ffxii_recomp.ini` (`--render-scale` overrides). At or below 100% the scale applies at once (the per-frame 0x70D090 call reads `g_scale` and runs only when it changed); above 100% only the label and ini change and it applies at the next start (supersampling is fixed when the swap chain is created). The help line says so.
+
+Approach: repurposed the retired Display Buffer row (settings index 0x11, message 0x11c) instead of adding a row, because a new row needs the page row table of handler 0x1D1660, which is not located, and a relift. Parts:
+- `src/render_scale.cpp`: entry hook on the settings setter 0x1DF340. For index 0x11 it forces the stored value to 0 (double buffer, as before) and, when the return address at `[rsp]` is 0x1D4923 (the row's own call), steps the choice (`bl` is the direction). The hook is installed even at 1.0.
+- `src/fps_menu.cpp` and `mods.cpp`: `menu_command.bin` string 303 "Display Buffer" becomes "Render Scale", string 304 "Double Buffer" is widened and rewritten in guest memory to the current choice (as the Frame Rate Limit row does for 308); `help_menu.bin` string 344 is replaced.
+- Cost: the Triple Buffer choice is gone (a settings file or preset value of 1 is coerced to 0), and other languages show the English label.
+
+Verified (hidden, muted, 800x600 base, loaded save): row shows "Render Scale 100%" with its help line; two steps left read 75% then 50% and wrote `RenderScale = 0.5`; a start with 0.5 in the ini renders the scene visibly soft with crisp HUD; a start with 1.5 logs `supersampling x1.50` and produces a larger frame; no FATAL. Not exercised: stepping the row above 100% in game.

@@ -43,5 +43,10 @@ bool IsMenuCommand(const std::string& path);
 std::shared_ptr<const text::Bytes> Patch(const text::Bytes& original);
 // The game read [pos, pos+n) of the patched file to guest address dst.
 void OnRead(uint64_t dst, uint64_t pos, uint64_t n);
+// Rewrites the Render Scale value label (the retired "Double Buffer" string).
+void RelabelRenderScale();
+// help_menu.bin: the Display Buffer help line becomes the Render Scale one.
+bool IsHelpMenu(const std::string& path);
+std::shared_ptr<const text::Bytes> PatchHelp(const text::Bytes& original);
 
 }  // namespace ffxii::fps_menu
