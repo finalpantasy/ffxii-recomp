@@ -686,6 +686,46 @@ function dev.talkables(px, pz, maxd)
   return table.concat(out, "\n")
 end
 
+-- Field actors ------------------------------------------------------------------
+-- 0x236820(i) returns actor i: base [0x208E688] + i * 0xF50, count dword 0x208E6A0
+-- (party first, then foes and others). Byte +5 is 1 on foes and NPC actors; word +0
+-- has bit 0x04000000 on the foes seen in Golmore (c8100). The live field position
+-- is x y z at +0xF0 (+0x84 and +0x98 hold older samples).
+dev.ACTORS, dev.NACTORS, dev.ACTORSZ = 0x208E688, 0x208E6A0, 0xF50
+function dev.foelist(px, pz, all)
+  local b, n = ffxii.read_u64(dev.ACTORS), ffxii.read_u32(dev.NACTORS)
+  local rows = {}
+  if b == 0 then return rows end
+  for i = 0, math.min(n, 64) - 1 do
+    local a = b + i * dev.ACTORSZ
+    local w = ffxii.read_u32(a)
+    local foe = ffxii.read_u8(a + 5) == 1 and bit32.band(w, 0x04000000) ~= 0
+    if w ~= 0 and (foe or all) then
+      local x, y, z = ffxii.read_f32(a + 0xF0), ffxii.read_f32(a + 0xF4), ffxii.read_f32(a + 0xF8)
+      if x == x and z == z and not (x == 0 and z == 0) then
+        rows[#rows + 1] = {i = i, a = a, w = w, foe = foe, x = x, y = y, z = z, d = math.sqrt((x - px) ^ 2 + (z - pz) ^ 2)}
+      end
+    end
+  end
+  table.sort(rows, function(p, q) return p.d < q.d end)
+  return rows
+end
+function dev.foes(px, pz, all)
+  local o = {}
+  for _, r in ipairs(dev.foelist(px, pz, all)) do
+    o[#o + 1] = string.format("%2d %s @%X w0 %08X  %.2f %.2f %.2f  d=%.1f", r.i, r.foe and "foe  " or "actor", r.a, r.w, r.x, r.y, r.z, r.d)
+  end
+  return #o > 0 and table.concat(o, "\n") or "no foes placed"
+end
+-- "x z d" of the k-th nearest foe (1 = nearest), or of actor slot s when s is given.
+function dev.foeat(px, pz, k, s)
+  for j, r in ipairs(dev.foelist(px, pz, s ~= nil)) do
+    if (s and r.i == s) or (not s and j == k) then return string.format("%.3f %.3f %.3f", r.x, r.z, r.d) end
+  end
+  error(s and ("no placed actor in slot " .. s) or "no foe placed (fewer than " .. k .. ")")
+end
+
+
 function dev.actcounts()
   local ids = {}
   for id in pairs(dev.acts or {}) do ids[#ids + 1] = id end

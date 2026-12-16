@@ -21,6 +21,10 @@ Dev powers (slot: 0-5 Vaan Ashe Fran Balthier Basch Penelo, a list 0,3, or all):
                                talk id as `npcs` shows it, position, distance, flags;
                                counters also print their talk point (customer side),
                                objects the map has not placed say `unplaced`
+  foes [all]                   field foes (all: every placed actor), nearest first: actor slot,
+                               record, word +0, x y z, distance
+  tpfoe [k] [gap]              teleport to gap units (default 3) short of the k-th nearest foe;
+                               tpfoe slot <s> [gap] picks actor slot s from `foes all`
   status [slot] [name|bit] [off] [raw]  show the status masks, or inflict (off: cure) one
                                through the game (0x30E360); raw writes rec8 +0x64 directly
                                (ko petrify stone stop blind poison silence oil slow disease
@@ -131,7 +135,7 @@ fn item_id(c: &mut Client, name: &str) -> Result<u32, String> {
 pub fn run(c: &mut Client, cmd: &str, args: &[String]) -> Option<Result<String, String>> {
     let a = |i: usize| args.get(i).map(String::as_str);
     let need = |i: usize, what: &str| a(i).ok_or_else(|| format!("{cmd}: missing {what}"));
-    let known = ["chars", "heal", "gil", "lp", "level", "exp", "licenses", "maxout", "give", "items", "inventory", "gear", "names", "gambit", "status", "lead", "lineup", "act", "talkables"];
+    let known = ["chars", "heal", "gil", "lp", "level", "exp", "licenses", "maxout", "give", "items", "inventory", "gear", "names", "gambit", "status", "lead", "lineup", "act", "talkables", "foes", "tpfoe"];
     if !known.contains(&cmd) {
         return None;
     }
@@ -156,6 +160,27 @@ pub fn run(c: &mut Client, cmd: &str, args: &[String]) -> Option<Result<String, 
                 let (x, z) = if v.len() == 3 { (v[0], v[2]) } else { (0.0, 0.0) };
                 let maxd = a(0).and_then(|s| s.parse::<f64>().ok()).map_or("nil".to_string(), |d| d.to_string());
                 c.lua(&format!("return dev.talkables({x}, {z}, {maxd})"))
+            }
+            "foes" => {
+                let p = crate::walk::pos(c).unwrap_or([0.0; 3]);
+                c.lua(&format!("return dev.foes({}, {}, {})", p[0], p[2], args.iter().any(|s| s == "all")))
+            }
+            "tpfoe" => {
+                // tpfoe [k] [gap] or tpfoe slot <s> [gap]: teleport to `gap` units (default 3)
+                // short of the k-th nearest foe (or field actor slot s), on the line from the player.
+                let p = crate::walk::pos(c)?;
+                let (sel, rest) = if a(0) == Some("slot") { (format!("1, {}", int(need(1, "slot")?)?), 2) } else {
+                    (format!("{}, nil", a(0).map_or(Ok(1), int)?.max(1)), 1)
+                };
+                let gap: f64 = a(rest).map_or(Ok(3.0), |s| s.parse().map_err(|_| format!("tpfoe: gap {s:?}")))?;
+                let r = c.lua(&format!("return dev.foeat({}, {}, {sel})", p[0], p[2]))?;
+                let v: Vec<f64> = r.split_whitespace().filter_map(|s| s.parse().ok()).collect();
+                if v.len() < 3 { return Err(format!("tpfoe: {}", r.trim())); }
+                let (fx, fz, d) = (v[0], v[1], v[2]);
+                let t = if d > gap { (d - gap) / d } else { 0.0 };
+                let (x, z) = (p[0] + (fx - p[0]) * t, p[2] + (fz - p[2]) * t);
+                let out = crate::walk::tp(c, x, z, None)?;
+                Ok(format!("foe at {fx:.2} {fz:.2} (was {d:.1} away); {out}"))
             }
             "lineup" => match a(0) {
                 None => c.lua("return dev.lineup(nil)"),
