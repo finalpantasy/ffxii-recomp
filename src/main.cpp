@@ -10,6 +10,7 @@
 #include "resource_registry.h"
 #include "entry_trace.h"
 #include "overrides.h"
+#include "quickstart.h"
 #include "config_rows.h"
 #include "render_scale.h"
 #include "save_runtime.h"
@@ -63,6 +64,9 @@ void Usage() {
                "  --shadow-sharpness N  shadow edges: 0 the original, 1 sharp, 2 hard, 3 soft (overrides the Config choice)\n"
                "         [--sharpen S]\n"
                "  --sharpen S       sharpen the finished frame, S from 0 (off) to 1 (overrides the Config choice)\n"
+               "         [--quick] [--map HEX[:ENT]]\n"
+               "  --quick           skip the boot movies and go straight from the title into the newest save\n"
+               "  --map HEX[:ENT]   with --quick, load that save into map HEX at entrance ENT (e.g. 1BF:2)\n"
                "         [--fov K]\n"
                "  --fov K           widen the camera view K (0.5 to 2) times; 1 is the original (overrides the Config choice)\n"
                "         [--set Name=Value]...\n"
@@ -155,6 +159,12 @@ int main(int argc, char** argv) {
         return 2;
       }
       SetSwitch("FFXII_SHARPEN", std::to_string(s));
+    } else if (arg == "--quick") {
+      // src/quickstart.cpp: skip the boot movies and press through the title into the newest save.
+      SetSwitch("FFXII_QUICK", "1");
+    } else if (arg == "--map" && i + 1 < argc) {
+      // src/quickstart.cpp: load the save into map HEX (entrance ENT); implies --quick.
+      SetSwitch("FFXII_QUICK_MAP", argv[++i]);
     } else if (arg == "--fov" && i + 1 < argc) {
       // src/config_rows.cpp: field of view, as a multiple of the view's width.
       const double k = std::atof(argv[++i]);
@@ -286,6 +296,7 @@ int main(int argc, char** argv) {
     ffxii::save::Install();
     ffxii::entry_trace::Install();
     ffxii::overrides::Install();
+    ffxii::quickstart::Install();
     ffxii::render_scale::Install();
     ffxii::config_rows::Install();
     ffxii::LoadNativeModules();

@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "direct_hooks.h"
+#include "quickstart.h"
 #include "guest_globals.h"
 #include "../audio/movie_channel_map.h"
 #include "runtime/env.h"
@@ -1443,6 +1444,7 @@ void MaybeSnap() {
 
 void f_006234A0(::recomp::Ctx& c) {
   if (g_dev_frame) g_dev_frame();
+  ::ffxii::quickstart::Frame();
   MaybeSnap();
   ++g_frames;
   recomp::ffxii::MaybeStartWatch(g_frames);
