@@ -18,8 +18,13 @@ recomp fault, in order of value:
    exe before 0062) and c4821 (12 loads, with 0062) show the same shape; 0062
    starts the host side lower. Logs `coverage-run/agent-heap/4820-4822.txt`,
    script `soak4.sh`.)
-5. 326 mrm_g01 0x26A: stuck in 139203; its main is gated on save byte +0xA22
-   (not the story value), so the B3-style story check does not apply.
+5. 326 mrm_g01 0x26A, likely harness (static, 2026-12-15): entry 0 only
+   toggles airship models (`nac_air_ship_off/def`, `nac_syuto_*`,
+   `nac_all_model_*`); entry 3's main skips setup at story 0 or 11000, sets up
+   when save byte +0xA22 is 1, then waits on requests and never stores the
+   story value or jumps to a map. It reads as an airship transit scene driven
+   by the travel system, so a bare warp leaves it waiting in 139203.
+   Unconfirmed live: needs a flight started from an airship terminal.
 
 Everything else is harness reach (story triggers that are talks or touch
 regions rather than map loads, bosses not walked to, hunts and loot not
