@@ -10,7 +10,9 @@
 // entries serve the new ids and pass every other id to the original.
 #include "config_rows.h"
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -47,7 +49,14 @@ extern int g_fps_overlay_live;
 extern std::atomic<float> g_shadow_scale_live;
 // SwARc dxgi.cpp: sharpening strength 0-1 from now on; -1 follows FFXII_SHARPEN.
 extern std::atomic<float> g_sharpen_live;
+// SwARc xinput.cpp: filters each fresh pad button word before the game sees it.
+extern uint16_t (*g_pad_buttons_filter)(uint16_t buttons);
 }  // namespace recomp::hle
+
+namespace recomp {
+// SwARc input_state.h: host key state by virtual key.
+extern std::atomic<uint8_t> g_key_down[256];
+}  // namespace recomp
 
 namespace ffxii::config_rows {
 namespace {
@@ -589,7 +598,68 @@ void ApplyFov() {
   }
 }
 
+// Live hotkeys: F9 narrower, F10 wider (held keys repeat); on a pad, hold Back and press
+// D-pad Up (wider), Down (narrower) or Left (back to 100%). Steps of 5%, 50% to 200%,
+// saved like the menu choice.
+void FovStepTo(float k) {
+  k = std::round(k * 20.0f) / 20.0f;
+  k = std::clamp(k, 0.5f, 2.0f);
+  if (k == FovScale()) return;
+  g_fov = k;
+  char buf[16];
+  std::snprintf(buf, sizeof buf, "%g", k);
+  IniSet("FieldOfView", buf);
+  std::fprintf(stderr, "[config_rows] field of view %s (hotkey)\n", buf);
+}
+void FovStep(int dir) { FovStepTo(FovScale() + 0.05f * float(dir)); }
+
+int64_t NowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+void FovKeys() {
+  static int64_t next[2] = {0, 0};
+  static bool was[2] = {false, false};
+  const uint8_t vk[2] = {0x78, 0x79};  // VK_F9, VK_F10
+  const int64_t now = NowMs();
+  for (int i = 0; i < 2; i++) {
+    const bool down = recomp::g_key_down[vk[i]].load() != 0;
+    if (down && (!was[i] || now >= next[i])) {
+      FovStep(i ? 1 : -1);
+      next[i] = now + (was[i] ? 90 : 400);
+    }
+    was[i] = down;
+  }
+}
+
+// XInput filter (SwARc xinput.cpp): while Back is held the game sees neither Back nor the
+// D-pad; a Back press with no D-pad reaches the game for 120 ms after its release.
+uint16_t FovPadFilter(uint16_t b) {
+  constexpr uint16_t kBack = 0x20, kUp = 0x1, kDown = 0x2, kLeft = 0x4, kPad = 0xF;
+  static bool held = false, chord = false;
+  static uint16_t prev = 0;
+  static int64_t pass_until = 0;
+  if (b & kBack) {
+    if (!held) held = true, chord = false, prev = b & kPad;
+    const uint16_t press = (b & kPad) & ~prev;
+    prev = b & kPad;
+    if (press & kUp) FovStep(1), chord = true;
+    if (press & kDown) FovStep(-1), chord = true;
+    if (press & kLeft) FovStepTo(1.0f), chord = true;
+    return b & ~(kBack | kPad);
+  }
+  if (held) {
+    held = false;
+    if (!chord) pass_until = NowMs() + 120;
+  }
+  if (pass_until && NowMs() < pass_until) return b | kBack;
+  pass_until = 0;
+  return b;
+}
+
 void FovFrame(Ctx& c) {
+  FovKeys();
   ApplyFov();
   g_fov_frame(c);
   ApplyFov();
@@ -837,6 +907,7 @@ void Install() {
                     recomp::SetEntryHook(kMainGetWrap, GetWrap, &g_get_wrap) &&
                     recomp::SetEntryHook(kMainSetWrap, SetWrap, &g_set_wrap);
   const bool fov = recomp::SetEntryHook(kFovFrame, FovFrame, &g_fov_frame);
+  if (fov) recomp::hle::g_pad_buttons_filter = &FovPadFilter;
   if (FovScale() != 1.0f) std::fprintf(stderr, "[config_rows] field of view %g\n", FovScale());
   std::fprintf(stderr, "[config_rows] %s\n", ok ? "Renderer, Render Scale, FPS Overlay rows" : "not installed");
   std::fprintf(stderr, "[config_rows] main page: %s\n", main ? "Frame Interpolation and Field of View rows" : "records not as expected, rows not added");

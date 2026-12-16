@@ -583,3 +583,14 @@ Still open:
 3. **Whole-P sites at 144/165** (read 2026-11-28): 0x26C330 (one-time delay B4 + edx x R/30), 0x26C1B2 (a threshold compare), 0x2F18DC (a progress ratio), 0x472B00/37/6E (a table look-back by one 30 Hz step) and 0x422457 (a counter that starts at B4 and fires at 11 x B4, which the 0x422481 hook rescales, so the interval is 10 x R/30 within a frame) are one-time or within one frame. None repeats a P-long period, so none is a rate error.
 4. 0x425BC8's signed byte cap (B4 x 90): fixed 2026-11-28 (`par_bytectr_4256e0`, table above).
 5. Flag-1 frames outside the two drivers (census 2026-11-28, `analysis/parity-open-sites.md`, "Flag-1 census"): fixed for 0x374950 and 0x32E040 in the loading handler; the boot handler 0x22B6E0 is fixed too (its driver 0x250730 runs only on tick updates, 2026-11-29); the blink 0x2F4020 has a fix that no run has reached. Nothing in this item is left open.
+
+## Flip-model swap chain (2026-12-16)
+The game creates a windowed blit-model swap chain with one buffer. SwARc 0069 turns it into
+FLIP_DISCARD with two buffers and, when `IDXGIFactory5` reports tearing support, ALLOW_TEARING, so
+a VSync-off window presents at once instead of waiting on the compositor. Only formats 28, 87, 10 and
+24 with one sample are converted; if creation fails the game's own description is used.
+ResizeBuffers keeps the count and flags. Present adds DXGI_PRESENT_ALLOW_TEARING only for interval
+0 on a windowed tearing chain. `FFXII_FLIP=0` keeps the game's swap chain. Verified: D3D11 c6661
+(log `flip model: FLIP_DISCARD, 2 buffers, tearing on`), VSync off with interpolation, sharpening
+and the FPS overlay c6662 (120.1 fps shown, frame correct), Vulkan c6663, `FFXII_FLIP=0` c6664;
+0 FATAL.

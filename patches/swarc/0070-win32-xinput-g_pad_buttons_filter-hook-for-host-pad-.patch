@@ -1,0 +1,42 @@
+From 03bd6123cafd3e3b8b4d3dec3e89287c7a0c915a Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 07:27:03 -0500
+Subject: [PATCH 70/70] win32 xinput: g_pad_buttons_filter hook for host pad
+ chords
+
+---
+ platforms/win32/src/win32/xinput.cpp | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/platforms/win32/src/win32/xinput.cpp b/platforms/win32/src/win32/xinput.cpp
+index 4b942f4..b6d71e9 100644
+--- a/platforms/win32/src/win32/xinput.cpp
++++ b/platforms/win32/src/win32/xinput.cpp
+@@ -29,6 +29,11 @@ namespace recomp::hle {
+ // it so a new press first shows up on a frame whose logic runs.
+ bool (*g_input_hold)(int kind) = nullptr;
+ 
++// Optional: sees every fresh XInput button word (real and scripted pads)
++// and returns the one the game gets, so a game can claim chords for host
++// features (FFXII: Back + D-pad steps the field of view).
++uint16_t (*g_pad_buttons_filter)(uint16_t buttons) = nullptr;
++
+ namespace {
+ 
+ constexpr uint32_t ERROR_SUCCESS = 0, ERROR_BAD_ARGUMENTS = 160,
+@@ -149,6 +154,12 @@ HLE_NAMED_X("xinput1_3.dll", "#2", XInputGetState, 2, true) {
+   }
+   uint8_t g[12];
+   ReadGamepad(p->gp, g);
++  if (g_pad_buttons_filter) {
++    uint16_t b;
++    std::memcpy(&b, g, 2);
++    b = g_pad_buttons_filter(b);
++    std::memcpy(g, &b, 2);
++  }
+   if (std::memcmp(g, p->last, sizeof g) != 0) {
+     std::memcpy(p->last, g, sizeof g);
+     p->packet++;
+-- 
+2.51.0.windows.1
+

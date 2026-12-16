@@ -53,6 +53,18 @@ the ends, writes `ShadowScale` (c6505); restarts made 768x256 at Lowest (c6506) 
 Ultra (c6507); character shadows sit in the same place at 0.5x, 1x and 2x (c6501-c6504), no
 FATAL. The visible gain is small, because the game blurs its shadows; GPU cost not measured.
 
+**Missing shadow at x2, fixed (SwARc 0071, 12-16).** At x2 (Medium x2 or High x2) on the Ogir-Yensa
+Sandsea (map 0xE3, `tools/storyrun`-style warp, `coverage-run/shadowshot.sh`) the center party
+member's ground shadow was gone while the others drew; x1 and x0.5 were fine. The atlas itself held
+the silhouette (render-target dump c6674). `FFXII_CBSCAN=1` found the cause: the 1520-byte
+shadow-receiving constant buffer holds the atlas size in pixels, (3072, 1024) at 0x168, and texel
+sizes at 0x540 (1/h), 0x544 (1 - 1/h), 0x554 (1/h) and 0x558 (1/w) (c6676, c6677 dump of the whole
+buffer). The layer now rewrites those five values for the scaled atlas on every constant-buffer
+upload of that size (`shadowscale::PatchConstants`, also on the interpolation blend worker's copy),
+only when 0x168 holds a retail atlas size. Verified: Medium x2 (c6678), High x2 (c6679) and Medium
+x0.5 (c6680) all draw every party shadow, 0 FATAL; the comparison images are
+`build/compare/shadows-zoom-fixed.png` (local).
+
 
 ## Post-Process AA row: sharpening (2026-12-16)
 Retail row 0x13 (Post-Process Anti-Aliasing) has FXAA and SMAA 1x. `BuildPage` raises its count

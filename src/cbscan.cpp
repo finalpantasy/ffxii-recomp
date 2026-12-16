@@ -95,6 +95,25 @@ void OnUpload(const void* data, size_t size, uint32_t bind, uint32_t width) {
       ++g_hits[{bind, width, i * 4, kind}];
       break;
     }
+    // Shadow-atlas sizes in pixels (3072x1024 is the game's atlas at every Shadows
+    // setting seen): the pair, its reciprocal, and one tile's 1024 with 1/1024.
+    if (i + 2 <= n) {
+      const float a = f[i], b = f[i + 1];
+      int kind = -1;
+      if (a == 3072.0f && b == 1024.0f) kind = 3;
+      else if (std::fabs(a - 1.0f / 3072.0f) < 1e-8f && std::fabs(b - 1.0f / 1024.0f) < 1e-8f) kind = 4;
+      else if (a == 1024.0f && std::fabs(b - 1.0f / 1024.0f) < 1e-9f) kind = 5;
+      else if (std::fabs(a - 1.0f / 1024.0f) < 1e-9f && std::fabs(b - 1.0f / 1024.0f) < 1e-9f) kind = 6;
+      if (kind >= 0) ++g_hits[{bind, width, i * 4, kind}];
+      static int printed = 0;
+      if (kind == 3 && printed < 3) {  // the whole buffer, a few times
+        ++printed;
+        std::fprintf(stderr, "[cbscan] atlas-size buffer %u bytes, pair at 0x%zx:", width, i * 4);
+        for (size_t j = 0; j < n; ++j)
+          std::fprintf(stderr, "%s%g", j % 4 ? " " : (j % 16 ? " | " : "\n[cbscan]   "), f[j]);
+        std::fprintf(stderr, "\n");
+      }
+    }
   }
 }
 
@@ -118,7 +137,7 @@ void CbScanFrame() {
   std::memcpy(c.row, view, 12);
   c.col[0] = view[0], c.col[1] = view[4], c.col[2] = view[8];
   if (++g_frames % 300 != 0) return;
-  static const char* kKind[] = {"pos", "view-row0", "view-col0"};
+  static const char* kKind[] = {"pos", "view-row0", "view-col0", "3072,1024", "1/3072,1/1024", "1024,1/1024", "1/1024,1/1024"};
   std::lock_guard<std::mutex> lock(g_mu);
   std::fprintf(stderr, "[cbscan] %llu frames; uploads by size:", (unsigned long long)g_frames);
   for (auto& [w, k] : g_uploads) std::fprintf(stderr, " %u:%llu", w, (unsigned long long)k);

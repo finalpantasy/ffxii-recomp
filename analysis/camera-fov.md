@@ -67,3 +67,17 @@ left alone; the scene and the HUD follow the fov values.
   frames checked, event flags ran 12DF9603 to 139603 to 400 (back in the field), 0 FATAL.
 - The wider view draws more of each set; event cameras framed for the original angle may show
   set edges at 150%. 100% stays exactly the original.
+
+## Hotkeys and pad chord (2026-12-16)
+The field of view can be changed while playing, in 5% steps from 50% to 200%:
+
+- Keyboard: **F9** narrower, **F10** wider (held: repeats after 400 ms, then every 90 ms).
+- Pad: hold **Back/Select** and press **D-pad Up** (wider), **Down** (narrower) or **Left** (back
+  to 100%). While Back is held, Back and the D-pad are hidden from the game; a Back press with no
+  D-pad press reaches the game for 120 ms after release, so a plain Back tap still opens the map.
+
+Each step is written to `FieldOfView` in `ffxii_recomp.ini`, so the Config row shows the nearest
+choice and the value survives a restart. The pad chord uses SwARc 0070
+(`recomp::hle::g_pad_buttons_filter`, applied to fresh XInput reads). Verified c6675 (Sunlit Path,
+1024x768): F10 twice gave 1.05 and 1.1, Back+Up twice 1.15 and 1.2 with a visibly wider view and no
+menu opened, a lone Back opened the map as in retail, Back+Left reset to 1.0, 0 FATAL.

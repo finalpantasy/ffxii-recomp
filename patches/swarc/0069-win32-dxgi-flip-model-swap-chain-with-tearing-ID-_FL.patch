@@ -1,0 +1,223 @@
+From 5733e63179ca32c5692ad8a26833e54cbb71a027 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 07:27:03 -0500
+Subject: [PATCH 69/70] win32 dxgi: flip-model swap chain with tearing
+ (<ID>_FLIP=0 keeps the game's)
+
+---
+ platforms/win32/src/win32/d3d11.cpp |  21 ++++-
+ platforms/win32/src/win32/d3d11.h   |  11 +++
+ platforms/win32/src/win32/dxgi.cpp  | 115 ++++++++++++++++++++++++++--
+ 3 files changed, 137 insertions(+), 10 deletions(-)
+
+diff --git a/platforms/win32/src/win32/d3d11.cpp b/platforms/win32/src/win32/d3d11.cpp
+index d7df170..9940d13 100644
+--- a/platforms/win32/src/win32/d3d11.cpp
++++ b/platforms/win32/src/win32/d3d11.cpp
+@@ -1668,10 +1668,23 @@ HLE64(kDll, D3D11CreateDeviceAndSwapChain, kCdecl) {
+   if (Arg(c, 8)) Wr64(Arg(c, 8), 0);
+   if (Arg(c, 9)) Wr64(Arg(c, 9), 0);
+   if (Arg(c, 11)) Wr64(Arg(c, 11), 0);
+-  HRESULT hr = HostD3d().create_device_and_swap_chain(DxvkHost<IDXGIAdapter>(Arg(c, 0)),
+-      D3D_DRIVER_TYPE(uint32_t(Arg(c, 1))), nullptr, DeviceFlags(uint32_t(Arg(c, 3))),
+-      reinterpret_cast<const D3D_FEATURE_LEVEL*>(Ptr(Arg(c, 4))), uint32_t(Arg(c, 5)),
+-      uint32_t(Arg(c, 6)), desc_ptr, &swap, &device, &level, &context);
++  const DXGI_SWAP_CHAIN_DESC game_desc = desc;
++  bool flip = desc_ptr && DxgiFlipDesc(&desc);
++  auto create = [&] {
++    return HostD3d().create_device_and_swap_chain(DxvkHost<IDXGIAdapter>(Arg(c, 0)),
++        D3D_DRIVER_TYPE(uint32_t(Arg(c, 1))), nullptr, DeviceFlags(uint32_t(Arg(c, 3))),
++        reinterpret_cast<const D3D_FEATURE_LEVEL*>(Ptr(Arg(c, 4))), uint32_t(Arg(c, 5)),
++        uint32_t(Arg(c, 6)), desc_ptr, &swap, &device, &level, &context);
++  };
++  HRESULT hr = create();
++  if (FAILED(hr) && flip) {
++    DxgiLogSwapDesc("flip swap chain failed, retrying with the game's desc", desc, hr);
++    desc = game_desc;
++    flip = false;
++    hr = create();
++  }
++  if (desc_ptr) DxgiLogSwapDesc("D3D11CreateDeviceAndSwapChain", desc, hr);
++  if (SUCCEEDED(hr) && flip) DxgiFlipCreated(swap, desc);
+   if (SUCCEEDED(hr)) {
+     if (Arg(c, 8)) Wr64(Arg(c, 8), WrapOut(swap)); else if (swap) swap->Release();
+     if (Arg(c, 9)) Wr64(Arg(c, 9), WrapOut(device)); else if (device) device->Release();
+diff --git a/platforms/win32/src/win32/d3d11.h b/platforms/win32/src/win32/d3d11.h
+index 1676401..70308a0 100644
+--- a/platforms/win32/src/win32/d3d11.h
++++ b/platforms/win32/src/win32/d3d11.h
+@@ -11,6 +11,17 @@ namespace recomp::hle {
+ 
+ bool GuestDxgiSwapChainDesc(gaddr guest, DXGI_SWAP_CHAIN_DESC* out);
+ 
++// Flip model (on by default; <ID>_FLIP=0 keeps the game's own swap effect):
++// a windowed blit swap chain becomes FLIP_DISCARD with at least two buffers,
++// plus ALLOW_TEARING when the system supports it, so interval-0 presents can
++// tear and use VRR. Returns true when it changed desc; MSAA back buffers and
++// other formats are left alone and logged. The caller retries with the
++// original desc if creation fails, and reports a success to DxgiFlipCreated.
++bool DxgiFlipDesc(DXGI_SWAP_CHAIN_DESC* desc);
++void DxgiFlipCreated(IDXGISwapChain* swap, const DXGI_SWAP_CHAIN_DESC& desc);
++// Logs a swap-chain desc as created (both creation paths).
++void DxgiLogSwapDesc(const char* where, const DXGI_SWAP_CHAIN_DESC& desc, long hr);
++
+ // Debug hook, null by default: called with the bytes of every buffer upload
+ // (Unmap of a written buffer map, UpdateSubresource of a buffer), on the
+ // thread that makes it, with the buffer's bind flags and byte width.
+diff --git a/platforms/win32/src/win32/dxgi.cpp b/platforms/win32/src/win32/dxgi.cpp
+index e8ffe96..9be2185 100644
+--- a/platforms/win32/src/win32/dxgi.cpp
++++ b/platforms/win32/src/win32/dxgi.cpp
+@@ -15,6 +15,8 @@
+ #include <d3d11.h>
+ #include <d3d11_1.h>
+ #include <dxgi.h>
++#include <dxgi1_5.h>
++#include <unordered_map>
+ 
+ #include "runtime/env.h"
+ #include "runtime/log.h"
+@@ -540,6 +542,85 @@ double (*g_fps_overlay_extra)() = nullptr;
+ // -1 (default) follows <ID>_FPS_OVERLAY.
+ int g_fps_overlay_live = -1;
+ uint32_t (*g_dxgi_present_interval)(uint32_t interval) = nullptr;
++
++namespace {
++struct FlipSwap {
++  uint32_t flags = 0;       // creation flags ResizeBuffers must repeat
++  bool tearing = false;     // created with ALLOW_TEARING
++  bool fullscreen = false;  // exclusive fullscreen: no tearing flag on Present
++};
++std::mutex g_flip_mu;
++std::unordered_map<IDXGISwapChain*, FlipSwap> g_flip;
++bool FlipFind(IDXGISwapChain* s, FlipSwap* out) {
++  std::lock_guard<std::mutex> lock(g_flip_mu);
++  auto it = g_flip.find(s);
++  if (it == g_flip.end()) return false;
++  *out = it->second;
++  return true;
++}
++}  // namespace
++
++void DxgiLogSwapDesc(const char* where, const DXGI_SWAP_CHAIN_DESC& d, long hr) {
++  WarnF("[dxgi] %s %ux%u fmt %u msaa %u buffers %u windowed %d effect %u flags 0x%X -> 0x%lX\n",
++        where, d.BufferDesc.Width, d.BufferDesc.Height, unsigned(d.BufferDesc.Format),
++        d.SampleDesc.Count, d.BufferCount, int(d.Windowed), unsigned(d.SwapEffect), d.Flags,
++        (unsigned long)hr);
++}
++
++bool DxgiFlipDesc(DXGI_SWAP_CHAIN_DESC* d) {
++  static const bool on = [] {
++    const char* v = Env("FLIP");
++    return !(v && v[0] == '0');
++  }();
++  if (!on || !d->Windowed) return false;
++  if (d->SwapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD ||
++      d->SwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL)
++    return false;
++  switch (d->BufferDesc.Format) {
++    case DXGI_FORMAT_R8G8B8A8_UNORM:
++    case DXGI_FORMAT_B8G8R8A8_UNORM:
++    case DXGI_FORMAT_R16G16B16A16_FLOAT:
++    case DXGI_FORMAT_R10G10B10A2_UNORM:
++      break;
++    default:
++      WarnF("[dxgi] flip: back-buffer format %u not allowed, keeping effect %u\n",
++            unsigned(d->BufferDesc.Format), unsigned(d->SwapEffect));
++      return false;
++  }
++  if (d->SampleDesc.Count != 1) {
++    WarnF("[dxgi] flip: MSAA back buffer (%u), keeping effect %u\n", d->SampleDesc.Count,
++          unsigned(d->SwapEffect));
++    return false;
++  }
++  BOOL tearing = FALSE;
++  IDXGIFactory1* f1 = nullptr;
++  if (HostD3d().create_factory1 &&
++      SUCCEEDED(HostD3d().create_factory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&f1)))) {
++    IDXGIFactory5* f5 = nullptr;
++    if (SUCCEEDED(f1->QueryInterface(__uuidof(IDXGIFactory5), reinterpret_cast<void**>(&f5)))) {
++      if (FAILED(f5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing,
++                                         sizeof(tearing))))
++        tearing = FALSE;
++      f5->Release();
++    }
++    f1->Release();
++  }
++  d->SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
++  d->BufferCount = std::max(2u, d->BufferCount);
++  if (tearing) d->Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
++  return true;
++}
++
++void DxgiFlipCreated(IDXGISwapChain* swap, const DXGI_SWAP_CHAIN_DESC& d) {
++  if (!swap) return;
++  FlipSwap f;
++  f.flags = d.Flags;
++  f.tearing = (d.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0;
++  std::lock_guard<std::mutex> lock(g_flip_mu);
++  g_flip[swap] = f;
++  WarnF("[dxgi] flip model: FLIP_DISCARD, %u buffers, tearing %s\n", d.BufferCount,
++        f.tearing ? "on" : "unsupported");
++}
+ // Set by the game at run time (FFXII: Config row Post-Process AA): sharpening
+ // strength 0-1, -1 (default) follows <ID>_SHARPEN.
+ std::atomic<float> g_sharpen_live{-1.0f};
+@@ -1041,7 +1122,14 @@ HLE_NAMED_X(kDll, "IDXGISwapChain::Present", DxgiSwapPresent, kCdecl, true) {
+             requested_interval, uint32_t(Arg(c, 2)), (unsigned long long)Rd64(c.rsp));
+     }
+   }
+-  const HRESULT hr = swap->Present(interval, uint32_t(Arg(c, 2)));
++  uint32_t present_flags = uint32_t(Arg(c, 2));
++  FlipSwap flip;
++  // Tearing (and VRR) needs the flag on every interval-0 present of a
++  // windowed flip swap chain; DXGI_PRESENT_TEST presents show nothing.
++  if (interval == 0 && !(present_flags & DXGI_PRESENT_TEST) && FlipFind(swap, &flip) &&
++      flip.tearing && !flip.fullscreen)
++    present_flags |= DXGI_PRESENT_ALLOW_TEARING;
++  const HRESULT hr = swap->Present(interval, present_flags);
+   PaceStatsRecord();
+   return uint32_t(hr);
+ }
+@@ -1061,8 +1149,14 @@ HLE_NAMED_X(kDll, "IDXGISwapChain::GetBuffer", DxgiSwapGetBuffer, kCdecl, true)
+ }
+ HLE_NAMED_X(kDll, "IDXGISwapChain::SetFullscreenState", DxgiSwapSetFullscreenState,
+             kCdecl, true) {
+-  return uint32_t(DxvkHost<IDXGISwapChain>(Arg(c, 0))->SetFullscreenState(
+-      uint32_t(Arg(c, 1)), DxvkHost<IDXGIOutput>(Arg(c, 2))));
++  IDXGISwapChain* swap = DxvkHost<IDXGISwapChain>(Arg(c, 0));
++  const HRESULT hr = swap->SetFullscreenState(uint32_t(Arg(c, 1)), DxvkHost<IDXGIOutput>(Arg(c, 2)));
++  if (SUCCEEDED(hr)) {
++    std::lock_guard<std::mutex> lock(g_flip_mu);
++    auto it = g_flip.find(swap);
++    if (it != g_flip.end()) it->second.fullscreen = uint32_t(Arg(c, 1)) != 0;
++  }
++  return uint32_t(hr);
+ }
+ HLE_NAMED_X(kDll, "IDXGISwapChain::GetFullscreenState", DxgiSwapGetFullscreenState,
+             kCdecl, true) {
+@@ -1083,9 +1177,18 @@ HLE_NAMED_X(kDll, "IDXGISwapChain::ResizeBuffers", DxgiSwapResizeBuffers, kCdecl
+   if (PacingOn()) PresenterWaitIdle();
+   std::lock_guard<std::recursive_mutex> imm(D3d11ImmediateLock());
+   D3d11FlushRecorded();
+-  return uint32_t(DxvkHost<IDXGISwapChain>(Arg(c, 0))->ResizeBuffers(
+-      uint32_t(Arg(c, 1)), uint32_t(Arg(c, 2)), uint32_t(Arg(c, 3)),
+-      DXGI_FORMAT(uint32_t(Arg(c, 4))), uint32_t(Arg(c, 5))));
++  IDXGISwapChain* swap = DxvkHost<IDXGISwapChain>(Arg(c, 0));
++  uint32_t count = uint32_t(Arg(c, 1));
++  uint32_t flags = uint32_t(Arg(c, 5));
++  FlipSwap flip;
++  if (FlipFind(swap, &flip)) {
++    // A flip chain keeps two or more buffers (0 keeps the current count) and
++    // its creation flags; a mismatched ALLOW_TEARING fails the resize.
++    if (count == 1) count = 2;
++    flags |= flip.flags;
++  }
++  return uint32_t(swap->ResizeBuffers(count, uint32_t(Arg(c, 2)), uint32_t(Arg(c, 3)),
++                                      DXGI_FORMAT(uint32_t(Arg(c, 4))), flags));
+ }
+ HLE_NAMED_X(kDll, "IDXGISwapChain::ResizeTarget", DxgiSwapResizeTarget, kCdecl, true) {
+   if (!Arg(c, 1)) return kEInvalidArg;
+-- 
+2.51.0.windows.1
+
