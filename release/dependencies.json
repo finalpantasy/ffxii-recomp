@@ -19,9 +19,9 @@
       "required_head": "ebaf874d9f84bf2743f25c6186fc5acde72babb5",
       "commits_after_base": 47,
       "patch_directory": "patches/swarc",
-      "patch_count": 59,
-      "last_patch": "0059-Runtime-reserve-do-not-commit-guest-host-thread-stac.patch",
-      "patched_tree": "3d2a36f82d7fc21a3a4d7c39ca3125a11cee98f0",
+      "patch_count": 60,
+      "last_patch": "0060-Win32-steer-the-WASAPI-pump-s-SDL-queue-to-20-40-ms.patch",
+      "patched_tree": "367365445a1133b7f025df8460c3b783a2f45171",
       "publication_required": false
     },
     "wasmtime": {

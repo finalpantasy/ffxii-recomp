@@ -1,0 +1,101 @@
+From a4683444f8e552172b42a2a9648ddcffb6d29c5a Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 19:40:03 -0500
+Subject: [PATCH] Win32: steer the WASAPI pump's SDL queue to 20-40 ms
+
+The pump fed one 10 ms period per wall-clock tick, open-loop against the
+device clock, so the SDL queue drifted between empty (crackle) and its
+250 ms cap (late audio). Feed two periods below 20 ms, none above 40 ms,
+never pad with silence, run the pump at high priority, halve the ring to
+4 periods and report 30 ms latency. RECOMP_TRACE_AUDIO=1 logs the queue
+band every 30 s.
+---
+ platforms/win32/src/win32/mmdevapi.cpp | 42 +++++++++++++++++++++-----
+ 1 file changed, 35 insertions(+), 7 deletions(-)
+
+diff --git a/platforms/win32/src/win32/mmdevapi.cpp b/platforms/win32/src/win32/mmdevapi.cpp
+index cd007b4..484ad8e 100644
+--- a/platforms/win32/src/win32/mmdevapi.cpp
++++ b/platforms/win32/src/win32/mmdevapi.cpp
+@@ -68,10 +68,11 @@ constexpr uint32_t kBufferFlagsSilent = 2;
+ constexpr uint32_t kShareModeShared = 0;
+ constexpr int kMixRate = 48000;
+ constexpr int kPeriodDivisor = 100;  // 10 ms
+-constexpr int kBufferPeriods = 8;
++constexpr int kBufferPeriods = 4;
+ constexpr int64_t kPeriodHns = 100000;
+ constexpr int64_t kMinPeriodHns = 30000;
+-constexpr int kMaxQueuedMs = 250;
++constexpr int kQueueLoMs = 20;  // SDL queue target band (see Client::Pump)
++constexpr int kQueueHiMs = 40;
+ 
+ // ---- SDL ----------------------------------------------------------------------
+ 
+@@ -145,6 +146,13 @@ struct Client : com::Object {
+     using Clock = std::chrono::steady_clock;
+     const auto period = std::chrono::nanoseconds(int64_t(period_frames) * 1000000000LL / rate);
+     std::vector<float> chunk(size_t(period_frames) * channels);
++    // The pump feeds the device; let it run ahead of the game threads.
++    SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH);
++    const char* tr = std::getenv("RECOMP_TRACE_AUDIO");
++    const bool trace = tr && tr[0] == '1';
++    int64_t q_min = INT64_MAX, q_max = 0;
++    uint32_t dry = 0;
++    auto next_trace = Clock::now() + std::chrono::seconds(30);
+     auto next = Clock::now();
+     std::unique_lock<std::mutex> l(mu);
+     for (;;) {
+@@ -157,17 +165,37 @@ struct Client : com::Object {
+       l.lock();
+       if (quit) return;
+       if (!running) continue;
++      // Steer the SDL queue to kQueueLoMs..kQueueHiMs instead of feeding one
++      // period per wall-clock tick: the device clock and QPC drift apart, so
++      // open-loop feeding let the queue run dry (crackle) or grow to 250 ms
++      // (late audio). Only game audio is queued: SDL plays silence by itself
++      // when the queue runs dry, and padding with silence here would shift
++      // all later audio by the gap.
+       const int64_t queued_frames = SDL_GetAudioStreamQueued(stream) / int64_t(channels * 4);
+-      if (queued_frames > int64_t(rate) * kMaxQueuedMs / 1000) continue;  // device is behind
+-      const uint32_t take = std::min(count, period_frames);
+-      std::fill(chunk.begin(), chunk.end(), 0.0f);
++      if (trace) {
++        q_min = std::min(q_min, queued_frames);
++        q_max = std::max(q_max, queued_frames);
++        if (queued_frames == 0) dry++;
++        if (Clock::now() >= next_trace) {
++          WarnF("mmdevapi: queue %lld-%lld ms, %u dry ticks, ring %u ms\n",
++                (long long)(q_min * 1000 / rate), (long long)(q_max * 1000 / rate), dry,
++                unsigned(uint64_t(count) * 1000 / rate));
++          q_min = INT64_MAX, q_max = 0, dry = 0;
++          next_trace = Clock::now() + std::chrono::seconds(30);
++        }
++      }
++      if (queued_frames > int64_t(rate) * kQueueHiMs / 1000) continue;  // device is behind
++      const uint32_t want = queued_frames < int64_t(rate) * kQueueLoMs / 1000 ? 2 * period_frames
++                                                                                : period_frames;
++      const uint32_t take = std::min(count, want);
++      if (chunk.size() < size_t(take) * channels) chunk.resize(size_t(take) * channels);
+       for (uint32_t i = 0; i < take; i++)
+         std::memcpy(&chunk[size_t(i) * channels], &ring[size_t((head + i) % buffer_frames) * channels],
+                     size_t(channels) * 4);
+       head = (head + take) % buffer_frames;
+       count -= take;
+       const uint32_t h = event;
+-      SDL_PutAudioStreamData(stream, chunk.data(), int(chunk.size() * 4));
++      if (take) SDL_PutAudioStreamData(stream, chunk.data(), int(size_t(take) * channels * 4));
+       l.unlock();
+       if (h) SignalEventHandle(h, false);
+       l.lock();
+@@ -370,7 +398,7 @@ HLE_NAMED_X(kDll, "IAudioClient::GetStreamLatency", Cl_GetStreamLatency, 2, true
+   Client* cl = Self<Client>(c, "IAudioClient");
+   if (!Arg(c, 1)) return E_POINTER;
+   if (!cl->initialized) return AUDCLNT_E_NOT_INITIALIZED;
+-  Wr64(Arg(c, 1), kPeriodHns);
++  Wr64(Arg(c, 1), kPeriodHns * (kQueueLoMs + kQueueHiMs) / 20);  // SDL queue, mid-band
+   return S_OK;
+ }
+ 
+-- 
+2.51.0.windows.1
+
