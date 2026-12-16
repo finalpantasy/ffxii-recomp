@@ -1,5 +1,26 @@
 # Coverage audit: unimplemented instructions and imports (2026-12-03)
 
+**Open-row triage (2026-12-15, 56 rows marked open).** None records a FATAL,
+an unimplemented instruction or a missing import. Rows that may still hide a
+recomp fault, in order of value:
+
+1. 366 alc_c01 0x2F4: a dialog event (flags 129FFF03) restarts every poll
+   instead of completing. Check the script's talk entry before calling it a
+   harness artifact.
+2. 424 foe-kill loot: foe removed but no loot or gil delta; drop vs delivery
+   not separated.
+3. 429 `[sead] Action exhausted` floods near talk actions: compare with a
+   retail log line or the sead source before treating it as normal.
+4. 418 map-load memory: first visit +220-240 MB, repeats +20-50 MB; handles
+   flat over 12 loads (c4794). Needs a longer warp cycle to rule out a slow leak.
+5. 326 mrm_g01 0x26A: stuck in 139203; its main is gated on save byte +0xA22
+   (not the story value), so the B3-style story check does not apply.
+
+Everything else is harness reach (story triggers that are talks or touch
+regions rather than map loads, bosses not walked to, hunts and loot not
+completed, static-only decodes). Story-gated maps that look hung after a late
+warp are expected: B3, 0x363 and 0x38E only run below a story value.
+
 Two questions for the early game: does any instruction the lifter could not
 translate run, and does the game call any import that has no x64 handler? The
 target for both is 0. Perf lane, no build: the generated code is the main
