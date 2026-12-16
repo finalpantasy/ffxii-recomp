@@ -218,11 +218,28 @@ text::Replacements HelpStrings() {
           {"s 305", "Show the frame rate in the top-left corner."}};
 }
 
+bool DxvkPresent() {
+  std::vector<std::string> dirs;
+  if (const char* d = Env("FFXII_DXVK_DIR"); d && *d) dirs.push_back(d);
+  dirs.push_back(recomp::platform::ExeDir() + "/dxvk");
+  dirs.push_back(recomp::platform::ExeDir());
+  for (const std::string& d : dirs)
+    if (std::ifstream(d + "/dxvk_d3d11.dll").good() && std::ifstream(d + "/dxvk_dxgi.dll").good()) return true;
+  return false;
+}
+
 void ApplyIni() {
   auto put = [](const char* name, const std::string& v) { _putenv_s(name, v.c_str()); };
   if (!Env("FFXII_RENDERER")) {
     const std::string r = IniGet("Renderer");
-    if (r == "vulkan" || r == "d3d11") put("FFXII_RENDERER", r);
+    // A menu choice of Vulkan must never stop the game from starting: without the
+    // DXVK DLLs (same search as SwARc dxvk.cpp) stay on D3D11. --renderer vulkan
+    // on the command line is explicit and still fails loudly.
+    if (r == "vulkan" && !DxvkPresent()) {
+      std::fprintf(stderr, "[config] Renderer = vulkan in ffxii_recomp.ini, but dxvk_d3d11.dll/dxvk_dxgi.dll are missing; using d3d11\n");
+    } else if (r == "vulkan" || r == "d3d11") {
+      put("FFXII_RENDERER", r);
+    }
   }
   if (!Env("FFXII_FPS_OVERLAY") && IniGet("FpsOverlay") == "1") put("FFXII_FPS_OVERLAY", "1");
 }
