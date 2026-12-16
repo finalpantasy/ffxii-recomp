@@ -19,9 +19,9 @@
       "required_head": "ebaf874d9f84bf2743f25c6186fc5acde72babb5",
       "commits_after_base": 47,
       "patch_directory": "patches/swarc",
-      "patch_count": 60,
-      "last_patch": "0060-Win32-steer-the-WASAPI-pump-s-SDL-queue-to-20-40-ms.patch",
-      "patched_tree": "367365445a1133b7f025df8460c3b783a2f45171",
+      "patch_count": 61,
+      "last_patch": "0061-Win32-SRW-based-waits-spinning-critical-sections-per.patch",
+      "patched_tree": "10a4849757c625e75ac6bf4e9586ff4165fc1384",
       "publication_required": false
     },
     "wasmtime": {

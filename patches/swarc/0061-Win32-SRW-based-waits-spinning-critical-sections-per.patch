@@ -1,0 +1,784 @@
+From 70cfe4fd09b1e3cf3dd8789c155f4e0bba461d96 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 19:47:21 -0500
+Subject: [PATCH] Win32: SRW-based waits, spinning critical sections,
+ per-sleeper condvar tickets, thread priorities
+
+From the coverage lane's sync audit (tested there since 2026-12-09):
+- g_wait_mu/g_wait_cv and the critical-section locks use SRWLOCK and
+  CONDITION_VARIABLE on Windows (winpthreads added a syscall per unlock);
+  srw.h falls back to std::mutex/condition_variable_any elsewhere.
+- Critical sections: futex-style LockCount, bounded spin (SpinCount, 4000
+  when 0, capped) before sleeping, barging, hand-off after 4 lost races.
+- WakeAllConditionVariable: each sleeper queues its own ticket, so a late
+  sleeper can no longer take an earlier sleeper's wake (lost wakeup).
+- SetThreadPriority/GetThreadPriority are honored on Windows within +/-2
+  of the process class; a priority set before the thread starts is applied
+  by the thread itself (process.cpp g_guest_thread_start). Other hosts only
+  record it.
+---
+ platforms/win32/src/win32/kernel32.cpp      | 153 +++++++++-----
+ platforms/win32/src/win32/kernel32_sync.cpp | 209 +++++++++++++++-----
+ platforms/win32/src/win32/srw.h             |  91 +++++++++
+ src/x86/process.cpp                         |   5 +
+ 4 files changed, 367 insertions(+), 91 deletions(-)
+ create mode 100644 platforms/win32/src/win32/srw.h
+
+diff --git a/platforms/win32/src/win32/kernel32.cpp b/platforms/win32/src/win32/kernel32.cpp
+index 846e89a..f8f4079 100644
+--- a/platforms/win32/src/win32/kernel32.cpp
++++ b/platforms/win32/src/win32/kernel32.cpp
+@@ -18,6 +18,7 @@
+ #include "runtime/platform.h"
+ #include "runtime/log.h"
+ #include "win32/hle.h"
++#include "win32/srw.h"
+ #include "win32/kernel32_state.h"
+ #include "win32/win32.h"
+ 
+@@ -1036,17 +1037,23 @@ HLE64("kernel32.dll", TlsSetValue, 2) {
+ }
+ 
+ // ---- critical sections ---------------------------------------------------
+-// Windows XP's algorithm on the guest CRITICAL_SECTION itself, so the
+-// fields games may read hold what they hold there: LockCount is -1 when
+-// free and counts the Enters past the first (recursions and waiters),
+-// RecursionCount, OwningThread the owner's thread id. An uncontended Enter
+-// or Leave is one atomic on LockCount with no global lock. A thread that
+-// finds the section owned by another waits on a host semaphore keyed by
+-// the section's address (Windows' LockSemaphore, also created on first
+-// contention), signalled by the Leave that sees a waiter in LockCount.
++// A futex-style lock (Drepper, "Futexes Are Tricky", mutex 3) on the guest
++// CRITICAL_SECTION itself, with the spin and barging of Windows 7+:
++// LockCount is -1 when free, 0 when owned, 1 when owned and a thread may
++// be asleep on it. RecursionCount and OwningThread (the owner's thread id)
++// hold what they hold on Windows. An uncontended Enter or Leave is one
++// atomic on LockCount with no global lock. A contended Enter first spins
++// up to SpinCount (4000 when the game passes 0, as for the Windows heap
++// lock) for the section to come free, then sleeps on a host semaphore
++// keyed by the section's address (Windows' LockSemaphore). Leave frees the
++// section and wakes one sleeper, which then competes with any thread that
++// arrives meanwhile (barging) instead of being handed the section, so a
++// hot, short-held section does not convoy. Fairness stays bounded: a
++// sleeper that loses the race kStarveLimit times marks itself, and the
++// next Leave hands the section straight to it.
+ // Enter and Leave are full barriers (ARCHITECTURE.md, memory ordering)
+ // through their seq_cst read-modify-write of LockCount: a lock-prefixed
+-// instruction on x86-64, LDADDAL on arm64 (LSE); no separate fence.
++// instruction on x86-64, LDADDAL/CASAL on arm64 (LSE); no separate fence.
+ //
+ // Layouts: 32-bit {DebugInfo, LockCount +4, RecursionCount +8,
+ // OwningThread +12, LockSemaphore, SpinCount +20}, 24 bytes; x64 with
+@@ -1054,17 +1061,22 @@ HLE64("kernel32.dll", TlsSetValue, 2) {
+ // RecursionCount +0xC, OwningThread +0x10, SpinCount +0x20, 40 bytes (the
+ // thread id in OwningThread's low half).
+ 
++constexpr uint32_t kCsFree = 0xFFFFFFFF, kCsLocked = 0, kCsContended = 1;
++constexpr uint32_t kDefaultSpin = 4000, kMaxSpin = 4000, kStarveLimit = 4;
++
+ struct CsSemaphore {
+-  std::mutex m;
+-  std::condition_variable cv;
+-  uint32_t count = 0;
++  SrwMutex m;
++  SrwCond cv;
++  uint64_t seq = 0;         // bumped by every contended Leave
++  uint32_t handoff_to = 0;  // tid of a starving sleeper, 0 = none
++  bool handed_off = false;  // a Leave passed the section to handoff_to
+ };
+ 
+-std::mutex g_cs_mu;
++SrwMutex g_cs_mu;
+ std::map<gaddr, std::shared_ptr<CsSemaphore>> g_cs;  // under g_cs_mu
+ 
+ std::shared_ptr<CsSemaphore> CsSemaphoreFor(gaddr cs) {
+-  std::lock_guard<std::mutex> l(g_cs_mu);
++  std::lock_guard<SrwMutex> l(g_cs_mu);
+   auto& s = g_cs[cs];
+   if (!s) s = std::make_shared<CsSemaphore>();
+   return s;
+@@ -1084,8 +1096,26 @@ uint32_t* CsField(gaddr cs, uint32_t off) {
+ 
+ void InitCs(gaddr cs, uint32_t spin) {
+   std::memset(GPtr(cs), 0, Cs().size);
+-  Wr32(cs + Cs().lock_count, 0xFFFFFFFF);  // -1 = free
+-  Wr32(cs + Cs().spin, spin);              // no effect here
++  Wr32(cs + Cs().lock_count, kCsFree);
++  Wr32(cs + Cs().spin, spin);
++}
++
++inline void CpuRelax() {
++#if defined(__x86_64__) || defined(__i386__)
++  __builtin_ia32_pause();
++#elif defined(__aarch64__)
++  asm volatile("yield");
++#endif
++}
++
++bool CsTake(uint32_t* lock_count, uint32_t from, uint32_t to) {
++  return __atomic_compare_exchange_n(lock_count, &from, to, false,
++                                     __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
++}
++
++void CsOwn(gaddr cs, uint32_t tid) {
++  __atomic_store_n(CsField(cs, Cs().owner), tid, __ATOMIC_RELAXED);
++  __atomic_store_n(CsField(cs, Cs().recursion), 1, __ATOMIC_RELAXED);
+ }
+ 
+ // TryEnterCriticalSection: takes a free section or one this thread owns.
+@@ -1093,20 +1123,55 @@ bool TryEnterCs(gaddr cs) {
+   uint32_t tid = CurrentThread()->tid;
+   uint32_t* lock_count = CsField(cs, Cs().lock_count);
+   uint32_t* recursion = CsField(cs, Cs().recursion);
+-  uint32_t* owner = CsField(cs, Cs().owner);
+-  uint32_t free = 0xFFFFFFFF;
+-  if (__atomic_compare_exchange_n(lock_count, &free, 0, false, __ATOMIC_SEQ_CST,
+-                                  __ATOMIC_SEQ_CST)) {
+-    __atomic_store_n(owner, tid, __ATOMIC_RELAXED);
+-    __atomic_store_n(recursion, 1, __ATOMIC_RELAXED);
++  if (CsTake(lock_count, kCsFree, kCsLocked)) {
++    CsOwn(cs, tid);
+     return true;
+   }
+-  if (__atomic_load_n(owner, __ATOMIC_RELAXED) != tid) return false;
+-  __atomic_add_fetch(lock_count, 1, __ATOMIC_SEQ_CST);
++  if (__atomic_load_n(CsField(cs, Cs().owner), __ATOMIC_RELAXED) != tid) return false;
+   __atomic_store_n(recursion, *recursion + 1, __ATOMIC_RELAXED);
+   return true;
+ }
+ 
++void EnterCsSlow(gaddr cs, uint32_t tid, uint32_t* lock_count) {
++  uint32_t spin = Rd32(cs + Cs().spin) & 0x00FFFFFF;  // high bits are flags
++  if (!spin) spin = kDefaultSpin;
++  if (spin > kMaxSpin) spin = kMaxSpin;
++  for (uint32_t i = 0; i < spin; i++) {
++    if (__atomic_load_n(lock_count, __ATOMIC_RELAXED) == kCsFree &&
++        CsTake(lock_count, kCsFree, kCsLocked))
++      return;
++    CpuRelax();
++  }
++  // Mark the section contended; if it came free meanwhile it is ours (still
++  // marked contended, so our Leave wakes a sleeper that may not exist).
++  if (__atomic_exchange_n(lock_count, kCsContended, __ATOMIC_SEQ_CST) == kCsFree) return;
++  auto s = CsSemaphoreFor(cs);
++  for (uint32_t losses = 0;; losses++) {
++    {
++      std::lock_guard<SrwMutex> l(s->m);
++      // Sleep only while the section is still contended; a Leave changes
++      // LockCount or hands off before it bumps seq under s->m, so its
++      // wake cannot fall between this check and the sleep.
++      if (__atomic_load_n(lock_count, __ATOMIC_SEQ_CST) == kCsContended) {
++        if (losses >= kStarveLimit && !s->handoff_to) s->handoff_to = tid;
++        uint64_t seq = s->seq;
++        while (s->seq == seq) s->cv.wait(s->m);
++        if (s->handed_off && s->handoff_to == tid) {
++          // The Leave kept LockCount contended and passed the section on.
++          s->handed_off = false;
++          s->handoff_to = 0;
++          return;
++        }
++      }
++    }
++    if (__atomic_exchange_n(lock_count, kCsContended, __ATOMIC_SEQ_CST) == kCsFree) {
++      std::lock_guard<SrwMutex> l(s->m);
++      if (s->handoff_to == tid) s->handoff_to = 0;  // won it without help
++      return;
++    }
++  }
++}
++
+ }  // namespace
+ 
+ void InitCriticalSection(gaddr cs, uint32_t spin) { InitCs(cs, spin); }
+@@ -1114,23 +1179,17 @@ void InitCriticalSection(gaddr cs, uint32_t spin) { InitCs(cs, spin); }
+ void EnterCs(gaddr cs) {
+   uint32_t tid = CurrentThread()->tid;
+   uint32_t* lock_count = CsField(cs, Cs().lock_count);
+-  uint32_t* recursion = CsField(cs, Cs().recursion);
+-  uint32_t* owner = CsField(cs, Cs().owner);
+-  if (__atomic_add_fetch(lock_count, 1, __ATOMIC_SEQ_CST) != 0) {
++  if (!CsTake(lock_count, kCsFree, kCsLocked)) {
+     // Only the owner writes OwningThread, so it reads its own tid here
+     // exactly when it already holds the section.
+-    if (__atomic_load_n(owner, __ATOMIC_RELAXED) == tid) {
++    if (__atomic_load_n(CsField(cs, Cs().owner), __ATOMIC_RELAXED) == tid) {
++      uint32_t* recursion = CsField(cs, Cs().recursion);
+       __atomic_store_n(recursion, *recursion + 1, __ATOMIC_RELAXED);
+       return;
+     }
+-    // Owned by another thread: wait for a Leave to hand it over.
+-    auto s = CsSemaphoreFor(cs);
+-    std::unique_lock<std::mutex> l(s->m);
+-    s->cv.wait(l, [&] { return s->count > 0; });
+-    s->count--;
++    EnterCsSlow(cs, tid, lock_count);
+   }
+-  __atomic_store_n(owner, tid, __ATOMIC_RELAXED);
+-  __atomic_store_n(recursion, 1, __ATOMIC_RELAXED);
++  CsOwn(cs, tid);
+ }
+ 
+ void LeaveCs(gaddr cs) {
+@@ -1148,18 +1207,18 @@ void LeaveCs(gaddr cs) {
+   }
+   uint32_t rc = *recursion - 1;
+   __atomic_store_n(recursion, rc, __ATOMIC_RELAXED);
+-  if (rc) {
+-    __atomic_sub_fetch(lock_count, 1, __ATOMIC_SEQ_CST);
+-    return;
+-  }
++  if (rc) return;
+   __atomic_store_n(owner, 0, __ATOMIC_RELAXED);
+-  if (int32_t(__atomic_sub_fetch(lock_count, 1, __ATOMIC_SEQ_CST)) >= 0) {
+-    // A waiter counted itself in LockCount: hand the section over.
+-    auto s = CsSemaphoreFor(cs);
+-    {
+-      std::lock_guard<std::mutex> l(s->m);
+-      s->count++;
+-    }
++  if (CsTake(lock_count, kCsLocked, kCsFree)) return;
++  // Contended: a thread may be asleep on the section.
++  auto s = CsSemaphoreFor(cs);
++  std::lock_guard<SrwMutex> l(s->m);
++  s->seq++;
++  if (s->handoff_to) {
++    s->handed_off = true;  // LockCount stays contended: the section is its
++    s->cv.notify_all();    // the starving sleeper's now
++  } else {
++    __atomic_store_n(lock_count, kCsFree, __ATOMIC_SEQ_CST);
+     s->cv.notify_one();
+   }
+ }
+@@ -1182,7 +1241,7 @@ HLE64("kernel32.dll", InitializeCriticalSectionEx, 3) {
+ }
+ 
+ HLE64("kernel32.dll", DeleteCriticalSection, 1) {
+-  std::lock_guard<std::mutex> l(g_cs_mu);
++  std::lock_guard<SrwMutex> l(g_cs_mu);
+   g_cs.erase(Arg(c, 0));
+   return 0;
+ }
+diff --git a/platforms/win32/src/win32/kernel32_sync.cpp b/platforms/win32/src/win32/kernel32_sync.cpp
+index 2d2e640..fbb3b31 100644
+--- a/platforms/win32/src/win32/kernel32_sync.cpp
++++ b/platforms/win32/src/win32/kernel32_sync.cpp
+@@ -22,6 +22,7 @@
+ #include <atomic>
+ #include <chrono>
+ #include <condition_variable>
++#include <deque>
+ #include <cstdio>
+ #include <map>
+ #include <mutex>
+@@ -33,14 +34,40 @@
+ #include "runtime/log.h"
+ #include "win32/hle.h"
+ #include "win32/kernel32_state.h"
++#include "win32/srw.h"
+ #include "win32/win32.h"
+ 
++#if defined(_WIN32)
++extern "C" {
++__declspec(dllimport) int __stdcall SetThreadPriority(void*, int);
++__declspec(dllimport) void* __stdcall GetCurrentThread();
++__declspec(dllimport) void* __stdcall GetCurrentProcess();
++__declspec(dllimport) int __stdcall DuplicateHandle(void*, void*, void*, void**, unsigned long,
++                                                   int, unsigned long);
++__declspec(dllimport) int __stdcall CloseHandle(void*);
++}
++#else
++// Other hosts keep the default scheduling: priorities are only recorded.
++static inline int SetThreadPriority(void*, int) { return 1; }
++static inline void* GetCurrentThread() { return nullptr; }
++static inline void* GetCurrentProcess() { return nullptr; }
++static inline int DuplicateHandle(void*, void*, void*, void** out, unsigned long, int,
++                                  unsigned long) {
++  *out = nullptr;
++  return 0;
++}
++static inline int CloseHandle(void*) { return 1; }
++#endif
++namespace recomp {
++extern void (*g_guest_thread_start)(Thread* t);  // x86/process.cpp
++}
++
+ namespace recomp {
+ 
+ namespace {
+ 
+-std::mutex g_wait_mu;
+-std::condition_variable g_wait_cv;
++SrwMutex g_wait_mu;
++SrwCond g_wait_cv;
+ 
+ struct Waitable : KObject {
+   using KObject::KObject;
+@@ -123,6 +150,7 @@ struct ThreadObject : Waitable {
+   // holds the others): the platform is done with the Thread.
+   ~ThreadObject() override {
+     if (thread) ReleaseThread(thread);
++    if (host) ::CloseHandle(host);
+   }
+   bool Signalled(uint32_t) const override { return finished; }
+   Thread* thread = nullptr;
+@@ -131,6 +159,8 @@ struct ThreadObject : Waitable {
+   std::atomic<bool> started{false};  // CreateThread vs ResumeThread races
+   bool finished = false;  // under g_wait_mu
+   uint32_t exit_code = 0;  // once finished
++  int prio = 0;            // guest priority asked for, under g_wait_mu
++  void* host = nullptr;    // host thread handle once started, under g_wait_mu
+ };
+ 
+ // The process, as its handles see it: signalled once it has exited, which
+@@ -218,7 +248,7 @@ uint32_t WaitObjectsImpl(const std::vector<std::shared_ptr<Waitable>>& objs,
+   uint32_t tid = CurrentThread()->tid;
+   auto deadline = std::chrono::steady_clock::now() +
+                   std::chrono::milliseconds(timeout_ms);
+-  std::unique_lock<std::mutex> l(g_wait_mu);
++  std::unique_lock<SrwMutex> l(g_wait_mu);
+   // Registered as a waiter for the whole wait (PulseEvent), under the lock.
+   struct Registration {
+     const std::vector<std::shared_ptr<Waitable>>& objs;
+@@ -245,9 +275,15 @@ uint32_t WaitObjectsImpl(const std::vector<std::shared_ptr<Waitable>>& objs,
+     if (timeout_ms == 0) return kWaitTimeout;
+     if (blocked_at && !*blocked_at) *blocked_at = NowNs();
+     if (timeout_ms == kInfinite) {
+-      g_wait_cv.wait(l);
+-    } else if (g_wait_cv.wait_until(l, deadline) == std::cv_status::timeout) {
+-      return kWaitTimeout;  // deadline passed: no re-check
++      g_wait_cv.wait(g_wait_mu);
++    } else {
++      auto left = std::chrono::duration_cast<std::chrono::microseconds>(
++                      deadline - std::chrono::steady_clock::now()).count();
++      if (left <= 0) return kWaitTimeout;
++      unsigned long ms = left >= 0xFFFFFFFELL * 1000 ? 0xFFFFFFFEul
++                                                      : (unsigned long)((left + 999) / 1000);
++      if (!g_wait_cv.wait_ms(g_wait_mu, ms))
++        return kWaitTimeout;  // deadline passed: no re-check
+     }
+     if (woke_at) *woke_at = NowNs();
+   }
+@@ -281,7 +317,7 @@ std::shared_ptr<KObject> PseudoHandle(uint32_t h) {
+     return process;
+   }
+   if (h == 0xFFFFFFFE && CurrentThread()) {
+-    std::lock_guard<std::mutex> l(g_wait_mu);
++    std::lock_guard<SrwMutex> l(g_wait_mu);
+     auto it = g_thread_objs.find(CurrentThread()->tid);
+     if (it != g_thread_objs.end()) return it->second;
+   }
+@@ -292,7 +328,7 @@ bool SignalEventHandle(uint32_t h, bool pulse) {
+   auto e = std::dynamic_pointer_cast<EventObject>(GetHandle(h));
+   if (!e) return false;
+   {
+-    std::lock_guard<std::mutex> l(g_wait_mu);
++    std::lock_guard<SrwMutex> l(g_wait_mu);
+     if (pulse)
+       e->Pulse();
+     else
+@@ -318,7 +354,7 @@ uint32_t CreateNamed(const std::string& name, Make make) {
+   std::shared_ptr<KObject> obj;
+   bool existed = false;
+   {
+-    std::lock_guard<std::mutex> l(g_wait_mu);
++    std::lock_guard<SrwMutex> l(g_wait_mu);
+     if (!name.empty()) {
+       auto it = g_named.find(name);
+       if (it != g_named.end()) {
+@@ -380,7 +416,7 @@ HLE64("kernel32.dll", ResetEvent, 1) {
+   GuestSyncPoint sync;
+   auto e = std::dynamic_pointer_cast<EventObject>(GetHandle(Arg(c, 0)));
+   if (!e) return 0;
+-  std::lock_guard<std::mutex> l(g_wait_mu);
++  std::lock_guard<SrwMutex> l(g_wait_mu);
+   e->signalled = false;
+   return 1;
+ }
+@@ -408,7 +444,7 @@ HLE64("kernel32.dll", CreateMutexW, kCdecl) { return CreateMutex(c, true); }
+ // existing named object of that type.
+ uint32_t OpenNamed(gaddr name_va, KObject::Type type) {
+   std::string name = NameOf(name_va);
+-  std::lock_guard<std::mutex> l(g_wait_mu);
++  std::lock_guard<SrwMutex> l(g_wait_mu);
+   auto it = g_named.find(name);
+   if (it == g_named.end() || it->second->type != type) {
+     SetLastError(kErrorFileNotFound);
+@@ -424,7 +460,7 @@ HLE("kernel32.dll", ReleaseMutex, 1) {
+   auto m = std::dynamic_pointer_cast<MutexObject>(GetHandle(Arg(c, 0)));
+   if (!m) return 0;
+   {
+-    std::lock_guard<std::mutex> l(g_wait_mu);
++    std::lock_guard<SrwMutex> l(g_wait_mu);
+     if (m->owner != CurrentThread()->tid) return 0;
+     if (--m->count == 0) m->owner = 0;
+   }
+@@ -456,7 +492,7 @@ HLE64("kernel32.dll", ReleaseSemaphore, 3) {
+     return 0;
+   }
+   {
+-    std::lock_guard<std::mutex> l(g_wait_mu);
++    std::lock_guard<SrwMutex> l(g_wait_mu);
+     if (n <= 0 || n > s->max - s->count) {
+       SetLastError(kErrorTooManyPosts);
+       return 0;
+@@ -517,10 +553,13 @@ struct SrwLock {
+   int readers = 0;
+   bool writer = false;
+ };
++struct CvTicket {
++  SrwCond cv;
++  bool woken = false;  // under CondVar::m
++};
+ struct CondVar {
+-  std::mutex m;
+-  std::condition_variable cv;
+-  uint32_t waiting = 0, released = 0;  // sleepers; wakes not yet taken
++  SrwMutex m;
++  std::deque<CvTicket*> q;  // sleepers not yet woken, oldest first
+ };
+ 
+ template <typename T>
+@@ -589,27 +628,38 @@ HLE64("kernel32.dll", InitializeConditionVariable, 1) {
+ }
+ 
+ // Releases the critical section, sleeps until a Wake (or the timeout) and
+-// takes it again. The CondVar's mutex is held across the Leave, so a Wake
+-// right after it still finds this thread counted as waiting.
++// takes it again. Each sleeper queues its own ticket before the Leave, so
++// a Wake right after the Leave still finds it. WakeConditionVariable
++// releases the oldest ticket; WakeAllConditionVariable releases exactly
++// the tickets queued when it was called, so a thread that sleeps
++// afterwards cannot take a wake meant for an earlier sleeper.
+ HLE64("kernel32.dll", SleepConditionVariableCS, 3) {
+   GuestSyncPoint sync;
+   CondVar& v = ObjectAt<CondVar>(Arg(c, 0));
+   gaddr cs = Arg(c, 1);
+   uint32_t ms = uint32_t(Arg(c, 2));
++  CvTicket t;
++  {
++    std::lock_guard<SrwMutex> l(v.m);
++    v.q.push_back(&t);
++  }
++  LeaveCs(cs);
+   bool woken;
+   {
+-    std::unique_lock<std::mutex> l(v.m);
+-    v.waiting++;
+-    LeaveCs(cs);
+-    auto pred = [&] { return v.released > 0; };
++    std::lock_guard<SrwMutex> l(v.m);
+     if (ms == kInfinite) {
+-      v.cv.wait(l, pred);
+-      woken = true;
++      while (!t.woken) t.cv.wait(v.m);
+     } else {
+-      woken = v.cv.wait_for(l, std::chrono::milliseconds(ms), pred);
++      auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
++      while (!t.woken) {
++        auto left = std::chrono::ceil<std::chrono::milliseconds>(
++            deadline - std::chrono::steady_clock::now()).count();
++        if (left <= 0) break;
++        t.cv.wait_ms(v.m, (unsigned long)left);
++      }
+     }
+-    v.waiting--;
+-    if (woken) v.released--;
++    woken = t.woken;
++    if (!woken) v.q.erase(std::find(v.q.begin(), v.q.end(), &t));
+   }
+   EnterCs(cs);
+   if (!woken) {
+@@ -619,25 +669,30 @@ HLE64("kernel32.dll", SleepConditionVariableCS, 3) {
+   return 1;
+ }
+ 
++// The ticket lives on its sleeper's stack; the sleeper cannot return
++// before it retakes v.m, so waking it under v.m is safe.
+ HLE64("kernel32.dll", WakeConditionVariable, 1) {
+   GuestSyncPoint sync;
+   CondVar& v = ObjectAt<CondVar>(Arg(c, 0));
+-  {
+-    std::lock_guard<std::mutex> l(v.m);
+-    if (v.released < v.waiting) v.released++;
++  std::lock_guard<SrwMutex> l(v.m);
++  if (!v.q.empty()) {
++    CvTicket* t = v.q.front();
++    v.q.pop_front();
++    t->woken = true;
++    t->cv.notify_one();
+   }
+-  v.cv.notify_one();
+   return 0;
+ }
+ 
+ HLE64("kernel32.dll", WakeAllConditionVariable, 1) {
+   GuestSyncPoint sync;
+   CondVar& v = ObjectAt<CondVar>(Arg(c, 0));
+-  {
+-    std::lock_guard<std::mutex> l(v.m);
+-    v.released = v.waiting;
++  std::lock_guard<SrwMutex> l(v.m);
++  for (CvTicket* t : v.q) {
++    t->woken = true;
++    t->cv.notify_one();
+   }
+-  v.cv.notify_all();
++  v.q.clear();
+   return 0;
+ }
+ 
+@@ -653,14 +708,19 @@ bool RunThreadObject(const std::shared_ptr<ThreadObject>& to) {
+ 
+ }  // namespace
+ 
++namespace {
++void OnGuestThreadStart(Thread* t);
++}
++
+ uint32_t NewThread(uint64_t stack, gaddr entry, uint64_t param, bool suspended, uint32_t* tid) {
+   GuestSyncPoint sync;
++  g_guest_thread_start = OnGuestThreadStart;
+   auto to = std::make_shared<ThreadObject>();
+   to->thread = CreateGuestThread(stack ? stack : g_win32->img.stack_reserve);
+   to->entry = entry;
+   to->param = param;
+   {
+-    std::lock_guard<std::mutex> l(g_wait_mu);
++    std::lock_guard<SrwMutex> l(g_wait_mu);
+     g_thread_objs[to->thread->tid] = to;
+   }
+   *tid = to->thread->tid;
+@@ -675,7 +735,7 @@ uint32_t NewThread(uint64_t stack, gaddr entry, uint64_t param, bool suspended,
+ HLE64("kernel32.dll", GetExitCodeThread, kCdecl) {
+   auto to = std::dynamic_pointer_cast<ThreadObject>(GetHandle(Arg(c, 0)));
+   if (!to || !Arg(c, 1)) return 0;
+-  std::lock_guard<std::mutex> l(g_wait_mu);
++  std::lock_guard<SrwMutex> l(g_wait_mu);
+   Wr32(Arg(c, 1), to->finished ? to->exit_code : 259);
+   return 1;
+ }
+@@ -684,7 +744,7 @@ bool JoinThread(uint32_t h, uint32_t* exit_code) {
+   auto to = std::dynamic_pointer_cast<ThreadObject>(GetHandle(h));
+   if (!to) return false;
+   WaitObjects({to}, false, kInfinite);
+-  std::lock_guard<std::mutex> l(g_wait_mu);
++  std::lock_guard<SrwMutex> l(g_wait_mu);
+   *exit_code = to->exit_code;
+   return true;
+ }
+@@ -727,10 +787,71 @@ HLE64("kernel32.dll", ExitThread, 1) {
+   throw GuestThreadExit{uint32_t(Arg(c, 0))};
+ }
+ 
+-// Thread priorities are not applied: host threads keep the default
+-// scheduling, and every guest thread reports THREAD_PRIORITY_NORMAL.
+-HLE64("kernel32.dll", GetThreadPriority, 1) { return 0; }
+-HLE64("kernel32.dll", SetThreadPriority, 2) { return 1; }
++// Thread priorities map onto the host thread, relative to the process's
++// priority class (test runs start the process BelowNormal, which stays the
++// base): THREAD_PRIORITY_TIME_CRITICAL and HIGHEST become +2,
++// IDLE and LOWEST -2, so a guest thread never leaves its class. This keeps
++// the sound driver thread (entry 7a5400, raised by the game) ahead of the
++// game's workers on a loaded host, as on Windows.
++int HostPriority(int p) { return p >= 2 ? 2 : p <= -2 ? -2 : p; }
++
++void ApplyPriority(void* host, int p, uint32_t tid) {
++  static std::atomic<int> logged{0};
++  bool ok = ::SetThreadPriority(host, HostPriority(p)) != 0;
++  if (logged++ < 32)
++    TraceF("[prio] guest tid %04X priority %d -> host %+d%s\n", tid, p, HostPriority(p),
++           ok ? "" : " (failed)");
++}
++
++// Runs on the new thread: keeps a real handle to it and applies a priority
++// set before it started (CreateThread suspended, or the creator racing it).
++void OnGuestThreadStart(Thread* t) {
++  void* self = nullptr;
++  ::DuplicateHandle(::GetCurrentProcess(), ::GetCurrentThread(), ::GetCurrentProcess(),
++                    &self, 0, 0, 2 /* DUPLICATE_SAME_ACCESS */);
++  std::lock_guard<SrwMutex> l(g_wait_mu);
++  auto it = g_thread_objs.find(t->tid);
++  if (it == g_thread_objs.end() || it->second->host) {
++    if (self) ::CloseHandle(self);
++    return;
++  }
++  it->second->host = self;
++  if (it->second->prio && self) ApplyPriority(self, it->second->prio, t->tid);
++}
++
++std::shared_ptr<ThreadObject> ThreadFor(uint64_t h) {
++  if (uint32_t(h) == 0xFFFFFFFE && CurrentThread()) {
++    std::lock_guard<SrwMutex> l(g_wait_mu);
++    auto it = g_thread_objs.find(CurrentThread()->tid);
++    return it != g_thread_objs.end() ? it->second : nullptr;
++  }
++  return std::dynamic_pointer_cast<ThreadObject>(GetHandle(uint32_t(h)));
++}
++
++HLE64("kernel32.dll", GetThreadPriority, 1) {
++  auto to = ThreadFor(Arg(c, 0));
++  if (!to) return 0;
++  std::lock_guard<SrwMutex> l(g_wait_mu);
++  return uint32_t(to->prio);
++}
++
++HLE64("kernel32.dll", SetThreadPriority, 2) {
++  int p = int32_t(uint32_t(Arg(c, 1)));
++  if (uint32_t(Arg(c, 0)) == 0xFFFFFFFE && CurrentThread()) {
++    ApplyPriority(::GetCurrentThread(), p, CurrentThread()->tid);
++    if (auto to = ThreadFor(Arg(c, 0))) {
++      std::lock_guard<SrwMutex> l(g_wait_mu);
++      to->prio = p;
++    }
++    return 1;
++  }
++  auto to = ThreadFor(Arg(c, 0));
++  if (!to) return 0;
++  std::lock_guard<SrwMutex> l(g_wait_mu);
++  to->prio = p;
++  if (to->host) ApplyPriority(to->host, p, to->thread ? to->thread->tid : 0);
++  return 1;
++}
+ HLE64("kernel32.dll", GetPriorityClass, 1) { return 0x20; }  // NORMAL
+ HLE64("kernel32.dll", SetPriorityClass, 2) { return 1; }
+ 
+@@ -941,14 +1062,14 @@ void RegisterMainThread(Thread* t) {
+   auto to = std::make_shared<ThreadObject>();
+   to->thread = t;
+   to->started = true;
+-  std::lock_guard<std::mutex> l(g_wait_mu);
++  std::lock_guard<SrwMutex> l(g_wait_mu);
+   g_thread_objs[t->tid] = to;
+ }
+ 
+ void OnGuestThreadFinished(uint32_t tid, uint32_t exit_code) {
+   GuestSyncPoint sync;
+   {
+-    std::lock_guard<std::mutex> l(g_wait_mu);
++    std::lock_guard<SrwMutex> l(g_wait_mu);
+     auto it = g_thread_objs.find(tid);
+     if (it != g_thread_objs.end()) {
+       it->second->exit_code = exit_code;
+diff --git a/platforms/win32/src/win32/srw.h b/platforms/win32/src/win32/srw.h
+new file mode 100644
+index 0000000..c370498
+--- /dev/null
++++ b/platforms/win32/src/win32/srw.h
+@@ -0,0 +1,91 @@
++// Slim reader/writer lock and condition variable straight from kernel32.
++// winpthreads mutex/condvar calls cost an extra ZwSetInformationThread
++// syscall on unlock; SRW primitives stay in user mode when uncontended.
++#pragma once
++#include <cstdint>
++
++#if !defined(_WIN32)
++// Other hosts: the same interface over the standard library.
++#include <chrono>
++#include <condition_variable>
++#include <mutex>
++
++namespace recomp {
++
++class SrwMutex {
++ public:
++  void lock() { m_.lock(); }
++  void unlock() { m_.unlock(); }
++
++ private:
++  std::mutex m_;
++};
++
++class SrwCond {
++ public:
++  void notify_one() { c_.notify_one(); }
++  void notify_all() { c_.notify_all(); }
++  bool wait_ms(SrwMutex& m, unsigned long ms) {
++    if (ms == 0xFFFFFFFFul) {
++      c_.wait(m);
++      return true;
++    }
++    return c_.wait_for(m, std::chrono::milliseconds(ms)) == std::cv_status::no_timeout;
++  }
++  void wait(SrwMutex& m) { c_.wait(m); }
++  template <class Pred>
++  void wait(SrwMutex& m, Pred pred) {
++    while (!pred()) wait(m);
++  }
++
++ private:
++  std::condition_variable_any c_;
++};
++
++}  // namespace recomp
++
++#else
++
++extern "C" {
++__declspec(dllimport) void __stdcall AcquireSRWLockExclusive(void*);
++__declspec(dllimport) void __stdcall ReleaseSRWLockExclusive(void*);
++__declspec(dllimport) int __stdcall SleepConditionVariableSRW(void*, void*,
++                                                              unsigned long,
++                                                              unsigned long);
++__declspec(dllimport) void __stdcall WakeConditionVariable(void*);
++__declspec(dllimport) void __stdcall WakeAllConditionVariable(void*);
++}
++
++namespace recomp {
++
++class SrwMutex {
++ public:
++  void lock() { AcquireSRWLockExclusive(&p_); }
++  void unlock() { ReleaseSRWLockExclusive(&p_); }
++  void* native() { return &p_; }
++
++ private:
++  void* p_ = nullptr;  // SRWLOCK_INIT
++};
++
++class SrwCond {
++ public:
++  void notify_one() { WakeConditionVariable(&p_); }
++  void notify_all() { WakeAllConditionVariable(&p_); }
++  // Caller holds `m`. Returns false on timeout; true on wake (maybe spurious).
++  bool wait_ms(SrwMutex& m, unsigned long ms) {
++    return SleepConditionVariableSRW(&p_, m.native(), ms, 0) != 0;
++  }
++  void wait(SrwMutex& m) { wait_ms(m, 0xFFFFFFFFul); }
++  template <class Pred>
++  void wait(SrwMutex& m, Pred pred) {
++    while (!pred()) wait(m);
++  }
++
++ private:
++  void* p_ = nullptr;  // CONDITION_VARIABLE_INIT
++};
++
++}  // namespace recomp
++
++#endif  // _WIN32
+diff --git a/src/x86/process.cpp b/src/x86/process.cpp
+index 2bce1b0..bb8dd84 100644
+--- a/src/x86/process.cpp
++++ b/src/x86/process.cpp
+@@ -71,6 +71,10 @@ constexpr size_t kHostStack = 256u << 20;
+ 
+ Thread* CurrentThread() { return t_current; }
+ 
++// Set by the platform (win32 SetThreadPriority): runs on each new guest
++// thread's host thread before its start routine.
++void (*g_guest_thread_start)(Thread* t) = nullptr;
++
+ uint32_t GuestProcessorCount() {
+   unsigned n = std::thread::hardware_concurrency();
+   return std::clamp<unsigned>(n, 2, 8);  // capped: 2002 code may assume few
+@@ -273,6 +277,7 @@ static uint32_t RunGuestThread(Thread* t, const std::function<uint64_t(Ctx&)>& b
+   CheckHostFp();
+   InstallSignalStack();
+   RegisterGuestHostThread("guest", t->tid);
++  if (g_guest_thread_start) g_guest_thread_start(t);
+   uint32_t r;
+   try {
+     r = uint32_t(body(t->ctx));
+-- 
+2.51.0.windows.1
+
