@@ -57,3 +57,16 @@ Confidence: H = read in disassembly, M = inferred from strings + partial disasse
 - Switches: `--render-scale S` (0.5 to 1.0, otherwise exit 2), `RenderScale = S` in `ffxii_recomp.ini`, env `FFXII_RENDER_SCALE`. At 1.0 or unset no hook is installed.
 - Verified headless, muted, 800x600 low settings, from a save into the field: at 0.5 the log shows `first call 0.50 -> 00000000` and no FATAL; the scene is visibly softer while the HUD and minimap stay sharp. The 1.0 run installs no hook and has no FATAL. The PNG at 0.5 is smaller (760 KB against 914 KB), consistent with less scene detail.
 - Not measured: frame time at 0.5 against 1.0 (machine shared with other runs); no GPU counters.
+
+## B1 built: supersampling 1.0-2.0 (2026-12-16)
+
+Answer to the open risk: yes, 0x1DD420 follows the window. With `Resolution=1600*1200` in the ini and ScreenMode windowed, the game rewrote Resolution to the 800x600 window size, so `--set Resolution` alone cannot supersample.
+
+Mechanism (simpler than a virtual backbuffer): the guest sees windows and screens k times larger than the host SDL windows.
+- SwARc patch 0064 (`user32_window.cpp`): `RECOMP_SUPERSAMPLE=k` (1..4) multiplies guest pixels in `ToPoints`, so the host window keeps the base size while the guest window, client rect and swap chain are k times larger. The system DXGI presents the swap chain scaled down to the host window; the existing `MapToClient`/`FitRect` mouse and present fitting handle the size mismatch. The patch also drops duplicate `OpenDesktopA/CloseDesktop/SwitchDesktop` registrations from `user32_input.cpp` (they live in `user32_desktop.cpp`, which the series did not carry, and made boot fatal).
+- `src/settings_runtime.cpp`: after the settings load, Resolution and WindowSize (packed w<<16|h) are multiplied by k once per distinct value (the game reloads the same struct, so the last written value is remembered, otherwise it compounds).
+- `src/render_scale.cpp`: `--render-scale S` or ini `RenderScale = S` with 1 < S <= 2 sets `RECOMP_SUPERSAMPLE` before the entry point; 0.5-1.0 is still design A (viewport scale, live). Supersampling applies at the next start because the swap chain is created at boot.
+
+Verified (hidden, muted, 800x600 base, field after loading a save): 1.0, 1.5 and 2.0 reach the field with no FATAL; shots are 800x600, 1200x900 and 1600x1200 (the guest back buffer) and edges/foliage get visibly smoother and sharper stepwise; HUD and menu are correct and full size. Frame time not measured (machine not quiet). Cost is GPU fill: 2.0 renders 4x the pixels.
+
+Not done: in-game Config row (the options page is one large handler 0x1D1660 with per-row message ids and a row table; a new row needs the page row list and label/help strings, not just a hook like Frame Rate Limit's relabeled 2-state row).
