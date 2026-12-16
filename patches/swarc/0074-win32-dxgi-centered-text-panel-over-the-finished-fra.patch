@@ -1,0 +1,182 @@
+From 377e8118164110de3628c58d001fcfd43b0dc3c2 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 17:45:00 -0500
+Subject: [PATCH] win32 dxgi: centered text panel over the finished frame
+ (g_text_panel)
+
+---
+ platforms/win32/src/win32/dxgi.cpp | 124 +++++++++++++++++++++++++++++
+ 1 file changed, 124 insertions(+)
+
+diff --git a/platforms/win32/src/win32/dxgi.cpp b/platforms/win32/src/win32/dxgi.cpp
+index 9be2185..2f0602a 100644
+--- a/platforms/win32/src/win32/dxgi.cpp
++++ b/platforms/win32/src/win32/dxgi.cpp
+@@ -541,6 +541,8 @@ double (*g_fps_overlay_extra)() = nullptr;
+ // Set by the game at run time (FFXII: Config row FPS Overlay): 1 on, 0 off,
+ // -1 (default) follows <ID>_FPS_OVERLAY.
+ int g_fps_overlay_live = -1;
++// Text for the centered panel (TextPanelDraw); empty hides it.
++std::string (*g_text_panel)() = nullptr;
+ uint32_t (*g_dxgi_present_interval)(uint32_t interval) = nullptr;
+ 
+ namespace {
+@@ -730,6 +732,124 @@ void FpsOverlayDraw(IDXGISwapChain* swap) {
+ // fresh device context state (SwapDeviceContextState), so none of the game's
+ // pipeline state is touched. The shader is compiled at first use through
+ // d3dcompiler_47.dll; without it the pass logs once and stays off.
++// A text panel centered over the finished frame (FFXII: the keyboard controls
++// card), shown while the game's g_text_panel returns non-empty UTF-8 text.
++// The first line is drawn in yellow as a title. GDI renders the text without
++// antialiasing into a mask once per change of text or screen height; the lit
++// runs of each row become ClearView rectangles, so no pipeline state changes.
++
++namespace {
++struct TextPanel {
++  std::string text;
++  UINT screen_h = 0;
++  LONG w = 0, h = 0, title_end = 0;
++  std::vector<D3D11_RECT> runs;
++};
++TextPanel g_tp;
++
++void BuildTextPanel(TextPanel& p, const std::string& text, UINT screen_h) {
++  p.text = text;
++  p.screen_h = screen_h;
++  p.runs.clear();
++  std::wstring w(size_t(::MultiByteToWideChar(CP_UTF8, 0, text.data(), int(text.size()), nullptr, 0)), L'\0');
++  ::MultiByteToWideChar(CP_UTF8, 0, text.data(), int(text.size()), w.data(), int(w.size()));
++  std::vector<std::wstring> lines;
++  for (size_t s = 0;;) {
++    const size_t e = w.find(L'\n', s);
++    lines.push_back(w.substr(s, e == std::wstring::npos ? std::wstring::npos : e - s));
++    if (e == std::wstring::npos) break;
++    s = e + 1;
++  }
++  const int px = std::max(12, int(screen_h / 42));
++  HDC dc = ::CreateCompatibleDC(nullptr);
++  HFONT font = ::CreateFontW(-px, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
++                             CLIP_DEFAULT_PRECIS, NONANTIALIASED_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
++  HGDIOBJ old_font = ::SelectObject(dc, font);
++  TEXTMETRICW tm{};
++  ::GetTextMetricsW(dc, &tm);
++  const int lh = tm.tmHeight + px / 5, pad = px;
++  int tw = 0;
++  for (const auto& l : lines) {
++    SIZE sz{};
++    ::GetTextExtentPoint32W(dc, l.c_str(), int(l.size()), &sz);
++    tw = std::max<int>(tw, sz.cx);
++  }
++  p.w = tw + 2 * pad;
++  p.h = lh * int(lines.size()) + 2 * pad;
++  p.title_end = pad + lh;
++  BITMAPINFO bi{};
++  bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
++  bi.bmiHeader.biWidth = p.w;
++  bi.bmiHeader.biHeight = -p.h;
++  bi.bmiHeader.biPlanes = 1;
++  bi.bmiHeader.biBitCount = 32;
++  bi.bmiHeader.biCompression = BI_RGB;
++  void* bits = nullptr;
++  HBITMAP bmp = ::CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
++  if (bmp && bits) {
++    HGDIOBJ old_bmp = ::SelectObject(dc, bmp);
++    std::memset(bits, 0, size_t(p.w) * size_t(p.h) * 4);
++    ::SetBkMode(dc, TRANSPARENT);
++    ::SetTextColor(dc, RGB(255, 255, 255));
++    for (size_t i = 0; i < lines.size(); i++)
++      ::TextOutW(dc, pad, pad + int(i) * lh, lines[i].c_str(), int(lines[i].size()));
++    ::GdiFlush();
++    const uint32_t* m = static_cast<const uint32_t*>(bits);
++    for (LONG y = 0; y < p.h; y++)
++      for (LONG x = 0; x < p.w;) {
++        while (x < p.w && !(m[y * p.w + x] & 0xFFFFFF)) x++;
++        const LONG s = x;
++        while (x < p.w && (m[y * p.w + x] & 0xFFFFFF)) x++;
++        if (x > s) p.runs.push_back({s, y, x, y + 1});
++      }
++    ::SelectObject(dc, old_bmp);
++  }
++  if (bmp) ::DeleteObject(bmp);
++  ::SelectObject(dc, old_font);
++  ::DeleteObject(font);
++  ::DeleteDC(dc);
++}
++}  // namespace
++
++void TextPanelDraw(IDXGISwapChain* swap) {
++  if (!g_text_panel) return;
++  const std::string text = g_text_panel();
++  if (text.empty()) return;
++  ID3D11Texture2D* back = nullptr;
++  if (FAILED(swap->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back))) || !back) return;
++  D3D11_TEXTURE2D_DESC d;
++  back->GetDesc(&d);
++  if (text != g_tp.text || d.Height != g_tp.screen_h) BuildTextPanel(g_tp, text, d.Height);
++  ID3D11Device* dev = nullptr;
++  back->GetDevice(&dev);
++  ID3D11DeviceContext* ctx = nullptr;
++  dev->GetImmediateContext(&ctx);
++  ID3D11DeviceContext1* ctx1 = nullptr;
++  ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&ctx1));
++  ID3D11RenderTargetView* rtv = nullptr;
++  if (ctx1 && SUCCEEDED(dev->CreateRenderTargetView(back, nullptr, &rtv)) && rtv) {
++    const LONG x0 = std::max<LONG>(0, (LONG(d.Width) - g_tp.w) / 2),
++               y0 = std::max<LONG>(0, (LONG(d.Height) - g_tp.h) / 2);
++    const LONG b = std::max<LONG>(2, LONG(d.Height) / 540);
++    const float edge[4] = {0.55f, 0.48f, 0.3f, 1}, panel[4] = {0.03f, 0.04f, 0.08f, 1},
++                white[4] = {0.95f, 0.95f, 0.95f, 1}, yellow[4] = {1, 0.85f, 0.35f, 1};
++    D3D11_RECT r = {x0 - b, y0 - b, x0 + g_tp.w + b, y0 + g_tp.h + b};
++    ctx1->ClearView(rtv, edge, &r, 1);
++    r = {x0, y0, x0 + g_tp.w, y0 + g_tp.h};
++    ctx1->ClearView(rtv, panel, &r, 1);
++    std::vector<D3D11_RECT> title, body;
++    for (const D3D11_RECT& k : g_tp.runs)
++      (k.top < g_tp.title_end ? title : body).push_back({k.left + x0, k.top + y0, k.right + x0, k.bottom + y0});
++    if (!title.empty()) ctx1->ClearView(rtv, yellow, title.data(), UINT(title.size()));
++    if (!body.empty()) ctx1->ClearView(rtv, white, body.data(), UINT(body.size()));
++  }
++  if (rtv) rtv->Release();
++  if (ctx1) ctx1->Release();
++  ctx->Release();
++  dev->Release();
++  back->Release();
++}
++
+ namespace sharpen {
+ const char kHlsl[] = R"(
+ Texture2D<float4> T : register(t0);
+@@ -1001,6 +1121,7 @@ void PresenterLoop() {
+       if (show) {
+         SharpenDraw(swap);
+         FpsOverlayDraw(swap);
++        TextPanelDraw(swap);
+         if (dump_blend) DumpFrame(swap);
+         swap->Present(0, flags);
+         PaceStatsRecord();
+@@ -1017,6 +1138,7 @@ void PresenterLoop() {
+       D3d11Execute(main);
+       SharpenDraw(swap);
+       FpsOverlayDraw(swap);
++        TextPanelDraw(swap);
+       if (!dump_blend) DumpFrame(swap);
+       swap->Present(interval, flags);
+     PaceStatsRecord();
+@@ -1104,12 +1226,14 @@ HLE_NAMED_X(kDll, "IDXGISwapChain::Present", DxgiSwapPresent, kCdecl, true) {
+     if (dump_blend) DumpFrame(swap);
+     SharpenDraw(swap);
+     FpsOverlayDraw(swap);
++        TextPanelDraw(swap);
+     swap->Present(0, uint32_t(Arg(c, 2)));
+     PaceStatsRecord();
+   }
+   D3d11FlushRecorded();
+   SharpenDraw(swap);
+   FpsOverlayDraw(swap);
++        TextPanelDraw(swap);
+   if (!dump_blend) DumpFrame(swap);
+   {
+     // Log each change of the game's sync interval and flags (VSync setting,
+-- 
+2.51.0.windows.1
+

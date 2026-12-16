@@ -6,8 +6,15 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 
 #include "x86/lifted.h"
+#include "x86/runtime.h"
 
 namespace ffxii::settings {
 namespace {
@@ -48,6 +55,30 @@ void ApplySupersample(std::uint64_t settings) {
     lw = *p;
     std::fprintf(stderr, "[supersample] %s %ux%u -> %ux%u\n", name, w, h, nw, nh);
   }
+}
+
+// First run (no GameSetting.ini yet): start borderless at the desktop's
+// resolution at 60 fps instead of the game's 1280x720 window at 30. Later
+// starts keep whatever the player chose.
+
+void DetectFirstRun() {
+  const std::string path = recomp::DataDir() +
+      "/drive_c/Documents and Settings/Player/My Documents/My Games/FINAL FANTASY XII THE ZODIAC AGE/0/GameSetting.ini";
+  std::error_code ec;
+  if (std::filesystem::exists(std::filesystem::u8path(path), ec)) return;
+  DEVMODEW mode{};
+  mode.dmSize = sizeof mode;
+  if (!EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &mode)) return;
+  const std::uint32_t w = mode.dmPelsWidth, h = mode.dmPelsHeight;
+  if (w < 640 || h < 360 || w > 0xFFFF || h > 0xFFFF) return;
+  // The game fills every key the file lacks with its own defaults and then
+  // rewrites the whole file, so a partial file is enough.
+  std::filesystem::create_directories(std::filesystem::u8path(path).parent_path(), ec);
+  std::ofstream file(std::filesystem::u8path(path), std::ios::binary);
+  file << "Resolution=" << w << '*' << h << "\r\nScreenMode=SM_BORDERLESS\r\nWindowSize=" << w << '*' << h
+       << "\r\nFrameLimit=60\r\n";
+  if (file.good())
+    std::fprintf(stderr, "[settings] first run: borderless %ux%u, 60 fps\n", w, h);
 }
 
 void SetterHook(recomp::Ctx& c) {
@@ -114,12 +145,19 @@ bool Write(std::string_view name, std::string_view requested, std::string& error
 }
 
 bool Install() {
+  static bool installed = false, detected = false;
+  if (installed) return true;
+  if (!detected) {
+    detected = true;
+    if (!std::getenv("FFXII_NO_FIRST_RUN_DISPLAY")) DetectFirstRun();
+  }
   if (Overrides()->empty() && !std::getenv("RECOMP_SUPERSAMPLE")) return true;
   if (!recomp::SetEntryHook(0x1DF340, &SetterHook, &g_set_original) || !g_set_original ||
       !recomp::SetEntryHook(0x1DF350, &LoadHook, &g_load_original) || !g_load_original) {
     std::fprintf(stderr, "[settings] setter/load hooks 1DF340/1DF350 not installed\n");
     return false;
   }
+  installed = true;
   return true;
 }
 

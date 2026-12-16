@@ -69,6 +69,9 @@ void Usage() {
                "  --map HEX[:ENT]   with --quick, load that save into map HEX at entrance ENT (e.g. 1BF:2)\n"
                "         [--fov K]\n"
                "  --fov K           widen the camera view K (0.5 to 2) times; 1 is the original (overrides the Config choice)\n"
+               "         [--borderless | --fullscreen | --windowed] [--resolution WxH]\n"
+               "  --borderless, --fullscreen, --windowed  screen mode (first run defaults to borderless)\n"
+               "  --resolution WxH  render resolution, such as 2560x1440 (first run uses the desktop's)\n"
                "         [--set Name=Value]...\n"
                "  --set Name=Value  override a game setting (repeatable; last one wins)\n"
                "                    examples: Anisotropic=16, Shadow=High, DepthofField=Off,\n"
@@ -111,6 +114,17 @@ int main(int argc, char** argv) {
       exe = argv[++i];
     } else if (arg == "--exact-sse-flags") {
       exact_flags = true;
+    } else if (arg == "--borderless" || arg == "--fullscreen" || arg == "--windowed" ||
+               (arg == "--resolution" && i + 1 < argc)) {
+      const std::string set = arg == "--resolution" ? "Resolution=" + std::string(argv[++i])
+                              : arg == "--borderless" ? "ScreenMode=SM_BORDERLESS"
+                              : arg == "--fullscreen" ? "ScreenMode=SM_FULLSCREEN"
+                                                      : "ScreenMode=SM_WINDOW";
+      std::string error;
+      if (!ffxii::settings::AddOverride(set, error)) {
+        std::cerr << arg << ": " << error << '\n';
+        return 2;
+      }
     } else if (arg == "--set" && i + 1 < argc) {
       std::string error;
       if (!ffxii::settings::AddOverride(argv[++i], error)) {

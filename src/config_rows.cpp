@@ -20,6 +20,7 @@
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -53,6 +54,7 @@ extern std::atomic<float> g_sharpen_live;
 extern std::atomic<int> g_shadow_sharp_live;
 // SwARc xinput.cpp: filters each fresh pad button word before the game sees it.
 extern uint16_t (*g_pad_buttons_filter)(uint16_t buttons);
+extern std::string (*g_text_panel)();
 }  // namespace recomp::hle
 
 namespace recomp {
@@ -660,7 +662,153 @@ uint16_t FovPadFilter(uint16_t b) {
   return b;
 }
 
+// ---- Keyboard controls card ----
+// F4 shows or hides a panel listing the keyboard bindings, read from the game's own
+// keymap.ini (so rebinding shows up), drawn by SwARc TextPanelDraw over the frame. The
+// first time the field appears it opens by itself for 30 s; ffxii_recomp.ini then gets
+// ControlsCard = 0. Key codes are the game's (A = 28 ... Z = 53, 1-9 0 = 54-63, Esc 64,
+// F1-F12 65-76, arrows 91-94, numpad 1-9 0 = 101-110, Left Ctrl 117, Left Shift 118),
+// decoded from the retail defaults (analysis/keyboard-controls.md).
+std::string KeyName(int code) {
+  static const char* const kOther[] = {
+      "Esc", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+      "Enter", "Backspace", "Tab", "Space", "-", "=", "[", "]", "\\", ";", "'", ",", ".", "/",
+      "Left", "Right", "Up", "Down", "Home", "End", "Page Up", "Page Down", "Insert", "Delete"};
+  static const char* const kHigh[] = {"Num /", "Num *", "Num -", "Num +", "Num Enter", "Num .",
+                                      "Left Ctrl", "Left Shift", "Left Alt", "Right Ctrl",
+                                      "Right Shift", "Right Alt", "`"};
+  if (code == 1) return "Left click";
+  if (code == 2) return "Middle click";
+  if (code == 3) return "Right click";
+  if (code >= 28 && code <= 53) return std::string(1, char('A' + code - 28));
+  if (code >= 54 && code <= 62) return std::string(1, char('1' + code - 54));
+  if (code == 63) return "0";
+  if (code >= 64 && code <= 100) return kOther[code - 64];
+  if (code >= 101 && code <= 109) return "Num " + std::string(1, char('1' + code - 101));
+  if (code == 110) return "Num 0";
+  if (code >= 111 && code <= 123) return kHigh[code - 111];
+  return code ? "key " + std::to_string(code) : "";
+}
+
+std::string KeymapPath() {
+  return recomp::DataDir() +
+         "/drive_c/Documents and Settings/Player/My Documents/My Games/FINAL FANTASY XII THE ZODIAC AGE/0/keymap.ini";
+}
+
+// keys[set][name] from keymap.ini, or the retail defaults when the file is missing.
+std::string ControlsText() {
+  std::vector<std::pair<std::string, std::vector<int>>> keys;
+  auto add = [&](const std::string& name, int code) {
+    for (auto& k : keys)
+      if (k.first == name) return k.second.push_back(code);
+    keys.push_back({name, {code}});
+  };
+  std::ifstream in(KeymapPath());
+  std::string line;
+  while (std::getline(in, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    const size_t eq = line.find('=');
+    if (eq != std::string::npos) add(line.substr(0, eq), std::atoi(line.c_str() + eq + 1));
+  }
+  if (keys.empty()) {
+    const std::pair<const char*, int> def[] = {
+        {"LY_N", 50}, {"LX_N", 28}, {"LY_P", 46}, {"LX_P", 31}, {"WalkMode", 118},
+        {"RY_N", 93}, {"RX_N", 91}, {"RY_P", 94}, {"RX_P", 92}, {"Circle", 80}, {"Circle", 77},
+        {"Cross", 30}, {"Cross", 78}, {"Triangle", 45}, {"Square", 33}, {"Select", 40},
+        {"Start", 64}, {"Up", 36}, {"Left", 37}, {"Down", 38}, {"Right", 39}, {"L1", 54},
+        {"L2", 55}, {"R1", 56}, {"R2", 117}, {"L3", 79}, {"R3", 35}, {"Speed1", 65},
+        {"Speed2", 66}, {"Speed3", 67}};
+    for (const auto& d : def) add(d.first, d.second);
+  }
+  auto list = [&](std::initializer_list<const char*> names, const char* sep) {
+    std::string out;
+    std::vector<std::string> seen;
+    for (const char* n : names)
+      for (const auto& k : keys)
+        if (k.first == n)
+          for (int code : k.second) {
+            const std::string name = KeyName(code);
+            if (name.empty() || std::find(seen.begin(), seen.end(), name) != seen.end()) continue;
+            seen.push_back(name);
+            if (!out.empty()) out += sep;
+            out += name;
+          }
+    return out.empty() ? std::string("(none)") : out;
+  };
+  int decide = 0;
+  {
+    const std::int32_t* v = nullptr;
+    std::string error;
+    if (settings::Read("DecideButton", v, error) && v) decide = *v;
+  }
+  const char* ok = decide ? "Cross" : "Circle";
+  const char* back = decide ? "Circle" : "Cross";
+  auto row = [](const std::string& what, const std::string& how) {
+    std::string r = what;
+    r.resize(std::max<size_t>(r.size() + 2, 34), ' ');
+    return r + how + "\n";
+  };
+  std::string t = "Keyboard controls                      F4 hides this\n\n";
+  t += row("Move", list({"LY_N", "LX_N", "LY_P", "LX_P"}, " ")) ;
+  t += row("Walk (hold)", list({"WalkMode"}, " / "));
+  t += row("Camera", list({"RY_N", "RX_N", "RY_P", "RX_P"}, " ") + ", or the mouse");
+  t += row("Confirm, talk, battle menu", list({ok}, " / "));
+  t += row("Cancel, back", list({back}, " / "));
+  t += row("Main menu (Triangle)", list({"Triangle"}, " / "));
+  t += row("Map (Select)", list({"Select"}, " / "));
+  t += row("Pause (Start)", list({"Start"}, " / "));
+  t += row("Square", list({"Square"}, " / "));
+  t += row("Menu cursor (D-pad)", list({"Up", "Left", "Down", "Right"}, " "));
+  t += row("L1  /  R1", list({"L1"}, " ") + "  /  " + list({"R1"}, " "));
+  t += row("L2  /  R2", list({"L2"}, " ") + "  /  " + list({"R2"}, " "));
+  t += row("L3  /  R3", list({"L3"}, " ") + "  /  " + list({"R3"}, " "));
+  t += row("Game speed modes", list({"Speed1", "Speed2", "Speed3"}, " / "));
+  t += row("Field of view", "F9 narrower, F10 wider");
+  t += "\nOn screen, the game names pad buttons; this card says which key is which.\n";
+  t += "Keys can be changed in keymap.ini next to the saves.";
+  return t;
+}
+
+std::mutex g_card_mu;
+std::string g_card;  // empty: hidden
+
+std::string CardText() {
+  std::lock_guard<std::mutex> lock(g_card_mu);
+  return g_card;
+}
+
+void CardKeys() {
+  static bool was = false, auto_checked = false;
+  static int64_t auto_until = 0;
+  const int64_t now = NowMs();
+  bool toggle = false;
+  const bool down = recomp::g_key_down[0x73].load() != 0;  // VK_F4
+  if (down && !was) toggle = true;
+  was = down;
+  if (!auto_checked) {
+    auto_checked = true;
+    if (IniGet("ControlsCard") != "0") {
+      auto_until = now + 30000;
+      IniSet("ControlsCard", "0");
+      toggle = true;
+    }
+  }
+  if (auto_until && now >= auto_until) {
+    auto_until = 0;
+    std::lock_guard<std::mutex> lock(g_card_mu);
+    g_card.clear();
+    return;
+  }
+  if (!toggle) return;
+  const bool show = CardText().empty();
+  if (!show) auto_until = 0;
+  std::string text = show ? ControlsText() : std::string();
+  std::lock_guard<std::mutex> lock(g_card_mu);
+  g_card = std::move(text);
+}
+
 void FovFrame(Ctx& c) {
+  CardKeys();
   FovKeys();
   ApplyFov();
   g_fov_frame(c);
@@ -984,7 +1132,7 @@ void Install() {
                     recomp::SetEntryHook(kMainGetWrap, GetWrap, &g_get_wrap) &&
                     recomp::SetEntryHook(kMainSetWrap, SetWrap, &g_set_wrap);
   const bool fov = recomp::SetEntryHook(kFovFrame, FovFrame, &g_fov_frame);
-  if (fov) recomp::hle::g_pad_buttons_filter = &FovPadFilter;
+  if (fov) recomp::hle::g_pad_buttons_filter = &FovPadFilter, recomp::hle::g_text_panel = &CardText;
   if (FovScale() != 1.0f) std::fprintf(stderr, "[config_rows] field of view %g\n", FovScale());
   std::fprintf(stderr, "[config_rows] %s\n", ok ? "Renderer, Render Scale, FPS Overlay rows" : "not installed");
   std::fprintf(stderr, "[config_rows] main page: %s\n", main ? "Frame Interpolation, Field of View and Shadow Sharpness rows" : "records not as expected, rows not added");

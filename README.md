@@ -51,7 +51,27 @@ You need your own copy of the game. This repository contains no game executable,
 2. Run `ffxii_recomp.exe --game-dir "<Steam>/steamapps/common/FINAL FANTASY XII THE ZODIAC AGE"`.
 3. To skip the logos, title and Load screen, add `--quick`: it loads your newest save straight into the field. `--quick --map 1BF:2` drops that save into another map (hex map id, entrance number).
 
-Saves are the normal Steam saves and stay compatible with the original game.
+The first start opens borderless at your desktop's resolution at 60 fps; after that the game keeps whatever you pick in Config. Saves are the normal Steam saves and stay compatible with the original game.
+
+### Keyboard
+
+Press **F4** in the field for a card that lists every key (it also opens once by itself the first time). The defaults:
+
+| Action | Keys |
+|---|---|
+| Move / walk | W A S D / hold Left Shift |
+| Camera | Arrow keys, or the mouse |
+| Confirm, talk, open the battle menu | Space or Enter |
+| Cancel, back | C or Backspace |
+| Main menu (Triangle) | R |
+| Map (Select) / pause (Start) | M / Esc |
+| Square | F |
+| Menu cursor (D-pad) | I J K L |
+| L1 / R1, L2 / R2, L3 / R3 | 1 / 3, 2 / Left Ctrl, Tab / H |
+| Game speed modes | F1, F2, F3 |
+| Field of view | F9 narrower, F10 wider |
+
+The game's prompts name pad buttons; the card shows which key each one is. Keys can be changed in `keymap.ini` next to the saves.
 
 ## Features
 
@@ -140,6 +160,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first: it covers the build, the checks e
 |---|---|
 | `--game-dir PATH`, `--exe PATH` | Game installation and executable |
 | `--quick`, `--map HEX[:ENT]` | Skip boot, title and Load screen into the newest save; optionally into another map |
+| `--borderless`, `--fullscreen`, `--windowed`, `--resolution WxH` | Screen mode and resolution (override the Config choice) |
 | `--fps N` | Frame rate, 60 or higher (overrides the Config choice) |
 | `--renderer d3d11\|vulkan`, `--dxvk-dir PATH` | Renderer and an external DXVK folder |
 | `--render-scale S` | 3D scene at 0.5 to 2.0 of the screen size |
