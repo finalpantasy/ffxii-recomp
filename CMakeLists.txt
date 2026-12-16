@@ -159,7 +159,7 @@ if(TARGET ffxii_wasm_mods AND CMAKE_C_COMPILER_ID MATCHES "Clang")
 endif()
 
 if(EXISTS "${FFXII_GENERATED_DIR}/table.cpp")
-    recomp_add_lifted(ffxii_lifted "${FFXII_GENERATED_DIR}" src/mods.cpp src/fps_menu.cpp src/mod_index.cpp ${FFXII_TEXT_SOURCES} src/probe.cpp src/frame_rate.cpp src/watch.cpp src/cbscan.cpp src/direct_hooks.cpp src/overrides.cpp src/render_scale.cpp src/config_rows.cpp src/vp8_host.cpp src/save_state.cpp src/save_runtime.cpp src/save_remap.cpp src/entry_trace.cpp src/settings.cpp src/settings_runtime.cpp)
+    recomp_add_lifted(ffxii_lifted "${FFXII_GENERATED_DIR}" src/mods.cpp src/fps_menu.cpp src/mod_index.cpp ${FFXII_TEXT_SOURCES} src/probe.cpp src/frame_rate.cpp src/watch.cpp src/cbscan.cpp src/direct_hooks.cpp src/overrides.cpp src/render_scale.cpp src/config_rows.cpp src/dxvk_embed.cpp src/vp8_host.cpp src/save_state.cpp src/save_runtime.cpp src/save_remap.cpp src/entry_trace.cpp src/settings.cpp src/settings_runtime.cpp)
     # MSYS2 clang 23's SLP vectorizer crashes (access violation) on many
     # lifted functions once XMM registers live in locals (2026-11-26:
     # f_007422F0, f_007AF740, f_007651F0 and others), so generated files
@@ -190,6 +190,11 @@ if(EXISTS "${FFXII_GENERATED_DIR}/table.cpp")
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "${FFXII_DXVK_WIN_DIR}/dxvk_d3d11.dll" "${FFXII_DXVK_WIN_DIR}/dxvk_dxgi.dll"
                 "$<TARGET_FILE_DIR:ffxii_recomp>/dxvk")
+        # Also carry both DLLs inside the exe (src/dxvk_embed.cpp, .incbin), so the
+        # one-file release can unpack them to <exe dir>/dxvk when Vulkan is chosen.
+        set_source_files_properties(src/dxvk_embed.cpp TARGET_DIRECTORY ffxii_lifted PROPERTIES
+            COMPILE_DEFINITIONS "FFXII_DXVK_D3D11_PATH=\"${FFXII_DXVK_WIN_DIR}/dxvk_d3d11.dll\";FFXII_DXVK_DXGI_PATH=\"${FFXII_DXVK_WIN_DIR}/dxvk_dxgi.dll\""
+            OBJECT_DEPENDS "${FFXII_DXVK_WIN_DIR}/dxvk_d3d11.dll;${FFXII_DXVK_WIN_DIR}/dxvk_dxgi.dll")
     endif()
     # C2 (analysis/retail-compare.md): whole functions, retail machine code
     # against the same lifted objects the game links. Needs the owner's exe.

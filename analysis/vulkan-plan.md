@@ -54,9 +54,11 @@ and the 120 fps / interpolation recording path.
   the SDL window's own HWND, as the system DXGI does.
 - DXVK never calls `ClipCursor` or captures input; the game's own `ClipCursor` goes through the
   SwARc HLE, which `FFXII_BACKGROUND=1` (forced by the lane run script) turns into a no-op.
-- Release packaging (open): the owner's release standard is one portable exe. The next step is
-  to embed the two DLLs (13 MB) as an exe resource and extract them on first run next to the
-  other first-run outputs, keyed by their hash.
+- Release packaging (done 2026-12-16): builds configured with `FFXII_DXVK_WIN_DIR` carry both DLLs
+  inside the exe (`src/dxvk_embed.cpp`, `.incbin`, +13 MB). When Vulkan is chosen (ini, menu or
+  `--renderer vulkan`) and `FFXII_DXVK_DIR` is not set, `config_rows::ApplyIni` writes them to
+  `<exe dir>/dxvk`, skipping identical files. Verified: an exe alone in a folder with
+  `Renderer = vulkan` unpacked them, logged `[renderer] vulkan` and drew the field (c5472).
 
 ## 3. Parity: DXVK against the system D3D11 (2026-12-03)
 

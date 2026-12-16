@@ -18,4 +18,8 @@ WebAssembly mods run on Wasmtime 51.0.0 (https://github.com/bytecodealliance/was
 
 Pre-rendered movies are decoded with libvpx 1.17.0 (https://chromium.googlesource.com/webm/libvpx), linked statically on Windows builds. libvpx is BSD-3-Clause licensed; its notice is in `licenses/libvpx-LICENSE` and its additional patent grant in `licenses/libvpx-PATENTS`.
 
+## DXVK
+
+`Renderer = vulkan` (Config menu, `ffxii_recomp.ini` or `--renderer vulkan`) runs the game's Direct3D 11 through DXVK (https://github.com/doitsujin/dxvk), built unmodified from the revision in `release/dependencies.json`. Windows builds configured with `FFXII_DXVK_WIN_DIR` carry its two DLLs inside the executable and write them to `<exe dir>/dxvk` the first time Vulkan is chosen. DXVK is zlib-licensed; its notice is in `licenses/DXVK-LICENSE`.
+
 Other recompilers, modding tools, and game-specific projects cited in documentation are references only unless explicitly included. Their source and assets are not redistributed by this repository.

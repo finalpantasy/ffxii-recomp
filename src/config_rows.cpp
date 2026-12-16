@@ -25,6 +25,7 @@
 #endif
 
 #include "render_scale.h"
+#include "dxvk_embed.h"
 #include "settings.h"
 #include "runtime/platform.h"
 #include "x86/lifted.h"
@@ -332,14 +333,28 @@ bool DxvkPresent() {
   return false;
 }
 
+// The one-file release carries DXVK (src/dxvk_embed.cpp): unpack it to <exe dir>/dxvk,
+// the folder SwARc dxvk.cpp searches after FFXII_DXVK_DIR, whenever Vulkan is chosen.
+// Identical files are left alone, so this writes only on the first run of a new exe.
+bool DxvkReady() {
+  if (!Env("FFXII_DXVK_DIR") && dxvk_embed::Embedded()) {
+    std::string err;
+    if (dxvk_embed::Extract(recomp::platform::ExeDir() + "/dxvk", err)) return true;
+    std::fprintf(stderr, "[dxvk] %s\n", err.c_str());
+  }
+  return DxvkPresent();
+}
+
 void ApplyIni() {
   auto put = [](const char* name, const std::string& v) { _putenv_s(name, v.c_str()); };
-  if (!Env("FFXII_RENDERER")) {
+  if (const char* e = Env("FFXII_RENDERER")) {
+    // --renderer vulkan is explicit: unpack if we can, and let SwARc fail loudly if not.
+    if (std::string(e) == "vulkan") DxvkReady();
+  } else {
     const std::string r = IniGet("Renderer");
     // A menu choice of Vulkan must never stop the game from starting: without the
-    // DXVK DLLs (same search as SwARc dxvk.cpp) stay on D3D11. --renderer vulkan
-    // on the command line is explicit and still fails loudly.
-    if (r == "vulkan" && !DxvkPresent()) {
+    // DXVK DLLs (same search as SwARc dxvk.cpp) stay on D3D11.
+    if (r == "vulkan" && !DxvkReady()) {
       std::fprintf(stderr, "[config] Renderer = vulkan in ffxii_recomp.ini, but dxvk_d3d11.dll/dxvk_dxgi.dll are missing; using d3d11\n");
     } else if (r == "vulkan" || r == "d3d11") {
       put("FFXII_RENDERER", r);
