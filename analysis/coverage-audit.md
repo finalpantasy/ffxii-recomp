@@ -7,8 +7,10 @@ recomp fault, in order of value:
 1. (366 alc_c01 closed the same day: B taps talking to a nearby NPC.)
 2. 424 foe-kill loot: foe removed but no loot or gil delta; drop vs delivery
    not separated.
-3. 429 `[sead] Action exhausted` floods near talk actions: compare with a
-   retail log line or the sead source before treating it as normal.
+3. (429 sead "Action exhausted" closed the same day: every hit is from a run
+   on 12-09, before the sync fixes; 0 in the 69 dev-port run logs since 12-10.
+   The 1024-entry pool runs dry only when the sound thread stalls; analysis in
+   `coverage-run/reports/static-1210/action-exhausted.md`.)
 4. 418 map-load memory: first visit +220-240 MB, repeats +20-50 MB; handles
    flat over 12 loads (c4794). Needs a longer warp cycle to rule out a slow leak.
 5. 326 mrm_g01 0x26A: stuck in 139203; its main is gated on save byte +0xA22
