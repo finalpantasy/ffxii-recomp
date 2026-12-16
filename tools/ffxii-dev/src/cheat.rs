@@ -23,6 +23,8 @@ Dev powers (slot: 0-5 Vaan Ashe Fran Balthier Basch Penelo, a list 0,3, or all):
                                objects the map has not placed say `unplaced`
   foes [all]                   field foes (all: every placed actor), nearest first: actor slot,
                                record, word +0, x y z, distance
+  touches [all]                walk-in (touch) regions, armed and placed, nearest first (all: every one)
+  tptouch [k]                  teleport onto the k-th armed touch region; fires its walk-in event
   tpfoe [k] [gap]              teleport to gap units (default 3) short of the k-th nearest foe;
                                tpfoe slot <s> [gap] picks actor slot s from `foes all`
   status [slot] [name|bit] [off] [raw]  show the status masks, or inflict (off: cure) one
@@ -135,7 +137,7 @@ fn item_id(c: &mut Client, name: &str) -> Result<u32, String> {
 pub fn run(c: &mut Client, cmd: &str, args: &[String]) -> Option<Result<String, String>> {
     let a = |i: usize| args.get(i).map(String::as_str);
     let need = |i: usize, what: &str| a(i).ok_or_else(|| format!("{cmd}: missing {what}"));
-    let known = ["chars", "heal", "gil", "lp", "level", "exp", "licenses", "maxout", "give", "items", "inventory", "gear", "names", "gambit", "status", "lead", "lineup", "act", "talkables", "foes", "tpfoe"];
+    let known = ["chars", "heal", "gil", "lp", "level", "exp", "licenses", "maxout", "give", "items", "inventory", "gear", "names", "gambit", "status", "lead", "lineup", "act", "talkables", "foes", "tpfoe", "touches", "tptouch"];
     if !known.contains(&cmd) {
         return None;
     }
@@ -164,6 +166,21 @@ pub fn run(c: &mut Client, cmd: &str, args: &[String]) -> Option<Result<String, 
             "foes" => {
                 let p = crate::walk::pos(c).unwrap_or([0.0; 3]);
                 c.lua(&format!("return dev.fieldfoes({}, {}, {})", p[0], p[2], args.iter().any(|s| s == "all")))
+            }
+            "touches" => {
+                let p = crate::walk::pos(c).unwrap_or([0.0; 3]);
+                c.lua(&format!("return dev.touches({}, {}, {})", p[0], p[2], args.iter().any(|s| s == "all")))
+            }
+            "tptouch" => {
+                // tptouch [k]: teleport onto the k-th armed, placed touch region (1 = nearest),
+                // which fires its walk-in event as walking there would.
+                let p = crate::walk::pos(c)?;
+                let k = a(0).map_or(Ok(1), int)?.max(1);
+                let r = c.lua(&format!("return dev.touchat({}, {}, {k})", p[0], p[2]))?;
+                let v: Vec<f64> = r.split_whitespace().filter_map(|s| s.parse().ok()).collect();
+                if v.len() < 3 { return Err(format!("tptouch: {}", r.trim())); }
+                let out = crate::walk::tp(c, v[0], v[2], Some(v[1]))?;
+                Ok(format!("region at {:.2} {:.2} {:.2}; {out}", v[0], v[1], v[2]))
             }
             "tpfoe" => {
                 // tpfoe [k] [gap] or tpfoe slot <s> [gap]: teleport to `gap` units (default 3)

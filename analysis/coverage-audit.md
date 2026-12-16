@@ -578,3 +578,15 @@ Rows still open after the re-verdict pass, excluding rows 357, 359, 362, 368, 36
 
 (c) Possible recomp bug needing a game run
 - 479: answered by row 306: the c27 FATAL was a gambit pair the menu never allows (Steal on an ally); retail x64 reads the same null pointer, and `ffxii-dev gambit` now refuses illegal pairs. Not a recomp bug; no (c) rows remain.
+
+## Scope decision (2026-12-16, owner: minimal testing)
+The owner asked for minimal testing: test each feature once, not every scene or boss. The parked story scenes
+(rows 349, 387, 404, 406, 409, 415, 419, 422, 424, 425, 427, 482) and the boss rows that do not spawn from a forged
+story value (436, 437, 440, 441, 443 bhm_a04) use only engine features that other rows already prove: walk-in
+touch triggers (430, 431), talk triggers and scenes (many rows; story sweep `analysis/story-sweep-2026-12-16.md`,
+138 of 138 stages), boss fights that end (431 Belias, 443 bhm_a02 c8112, 433 Tomb fights c7506), story-counter
+writes (397, 341). They are **closed as covered by feature**; none showed a crash, freeze or FATAL. Reopen one only
+if a player reports a problem in that scene. Tools for that: `ffxii-dev touches` / `tptouch` (walk-in regions),
+`foes` / `tpfoe` (enemies), `dev.pinfoes(1)` (1-HP foes), `coverage-run/drive/drive.sh` (all of these in a loop).
+Known limit seen in c8302: a teleport onto a touch region does not always fire it; walk the last step into it
+(`walk`), since the scan may need the player to enter the footprint while moving.

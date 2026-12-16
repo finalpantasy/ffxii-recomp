@@ -726,6 +726,59 @@ function dev.foeat(px, pz, k, s)
 end
 
 
+-- Walk-in (touch) regions ----------------------------------------------------------
+-- Same script groups as the talk search (0x2098E10 + g * 0x288; +0x10 bit 0 active,
+-- +0 script base, +8 -> {u32 n, u64 obj[n]}). The per-frame scan 0x25C170 walks list
+-- indices [u16 G+0x1DA, + u16 G+0x1D2) and fires event 3 (touch) through 0x25C830 when
+-- the player's footprint overlaps the shape. Object: u16 +0 script entry (ebpdis entry
+-- number), armed when byte +8 bit 0 and byte +0x14 bit 0x20 are set; shape [obj+0xB8]:
+-- x y z at +0, size w d at +0x30/+0x34. An unplaced region sits at 0,0,0: its entry's
+-- main only places it (syscall 0x25) behind a guard, often a save byte (rwg_d01 +0xA19).
+-- Notes: coverage-run/agent-touch/notes.md (2026-12-09).
+dev.SCRIPTGROUPS = 0x2098E10
+function dev.touchlist(px, pz, all)
+  local rows = {}
+  for g = 0, 3 do
+    local G = dev.SCRIPTGROUPS + g * 0x288
+    local p = ffxii.read_u64(G + 8)
+    if bit32.band(ffxii.read_u8(G + 0x10), 1) ~= 0 and p ~= 0 then
+      local n = ffxii.read_u32(p)
+      local r0, rn = ffxii.read_u16(G + 0x1DA), ffxii.read_u16(G + 0x1D2)
+      for i = r0, math.min(r0 + rn, n, 512) - 1 do
+        local o = ffxii.read_u64(p + 8 + 8 * i)
+        if o ~= 0 then
+          local armed = bit32.band(ffxii.read_u8(o + 0x14), 0x20) ~= 0 and bit32.band(ffxii.read_u8(o + 8), 1) ~= 0
+          local q = ffxii.read_u64(o + 0xB8)
+          local x, y, z, w, d = 0, 0, 0, 0, 0
+          if q ~= 0 then x, y, z, w, d = ffxii.read_f32(q), ffxii.read_f32(q + 4), ffxii.read_f32(q + 8), ffxii.read_f32(q + 0x30), ffxii.read_f32(q + 0x34) end
+          local placed = not (x == 0 and y == 0 and z == 0)
+          if all or (armed and placed) then
+            rows[#rows + 1] = {g = g, i = i, e = ffxii.read_u16(o), armed = armed, placed = placed, x = x, y = y, z = z, w = w, d = d,
+                               dist = math.sqrt((x - px) ^ 2 + (z - pz) ^ 2)}
+          end
+        end
+      end
+    end
+  end
+  table.sort(rows, function(a, b) return a.dist < b.dist end)
+  return rows
+end
+function dev.touches(px, pz, all)
+  local o = {}
+  for k, r in ipairs(dev.touchlist(px, pz, all)) do
+    o[#o + 1] = string.format("%2d g%d #%d entry %d %s %s  %.2f %.2f %.2f  %.1f x %.1f  d=%.1f", k, r.g, r.i, r.e,
+      r.armed and "armed" or "off  ", r.placed and "placed" or "unplaced", r.x, r.y, r.z, r.w, r.d, r.dist)
+  end
+  return #o > 0 and table.concat(o, "\n") or "no armed, placed touch regions"
+end
+-- "x y z" of the k-th row of dev.touches(px, pz, false)
+function dev.touchat(px, pz, k)
+  local r = dev.touchlist(px, pz, false)[k]
+  if not r then error("no armed, placed touch region " .. k) end
+  return string.format("%.3f %.3f %.3f", r.x, r.y, r.z)
+end
+
+
 function dev.actcounts()
   local ids = {}
   for id in pairs(dev.acts or {}) do ids[#ids + 1] = id end
