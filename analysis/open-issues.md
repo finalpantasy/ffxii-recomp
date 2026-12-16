@@ -70,6 +70,10 @@ Consequences on a 21:9 desktop (not testable here; this PC has a 16:9 4K monitor
 16:9 UI stretched across it; fullscreen only offers 21:9 modes the monitor lists at 59/60 Hz.
 Next: hook 0x1DD120 (display aspect) to return w/h of the back buffer, then fix the fade quad 0x1D8B20 (static note) and
 check FMV; verify on a 21:9 desktop or a 21:9 window (`ScreenMode=SM_WINDOW`, `WindowSize=2560*1080`).
+21:9 window check, 12-16 (c5478, WindowSize=1720*720 windowed, `--settings keep`, field from save 029): `[cfg]` = 1,
+mode 1720x720. The 3D view is Hor+ (wider, not stretched) and the HUD (minimap, party list) stays an unstretched,
+centred 16:9 column. A warp's fade to black and white fade-in both covered the full width (frames 0.25 s apart), so
+the 0x1D8B20 centre-only quad does not show on map changes. Still unchecked: FMV and cutscene framing at 21:9.
 Fix 12-15 (`src/overrides.cpp`, entry hook 0x1DD120; `FFXII_ASPECT=retail` turns it off): the display aspect is width/height of
 the current mode in every screen mode, not only windowed. Checked: 21:9 window uiScaleX 0.75 (same as retail's windowed path,
 c4765), 4K borderless 1.0 (c4766), 0 FATAL. The case it changes (borderless/fullscreen on a 21:9 or 16:10 screen) needs such a
