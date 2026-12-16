@@ -11,8 +11,13 @@ recomp fault, in order of value:
    on 12-09, before the sync fixes; 0 in the 69 dev-port run logs since 12-10.
    The 1024-entry pool runs dry only when the sound thread stalls; analysis in
    `coverage-run/reports/static-1210/action-exhausted.md`.)
-4. 418 map-load memory: first visit +220-240 MB, repeats +20-50 MB; handles
-   flat over 12 loads (c4794). Needs a longer warp cycle to rule out a slow leak.
+4. (418 map-load memory closed the same day: bounded. c4822, 22 alternating
+   loads of 0x122/0x213 with the 0062-0063 exe: guest arena 2061-2117 MB from
+   load 6 on; host side climbs 10-20 MB a load, then holds at 720-740 MB
+   resident and about 2.0 GB committed over the last 8 loads. c4820 (12 loads,
+   exe before 0062) and c4821 (12 loads, with 0062) show the same shape; 0062
+   starts the host side lower. Logs `coverage-run/agent-heap/4820-4822.txt`,
+   script `soak4.sh`.)
 5. 326 mrm_g01 0x26A: stuck in 139203; its main is gated on save byte +0xA22
    (not the story value), so the B3-style story check does not apply.
 
@@ -436,7 +441,7 @@ Gotchas:
 | ZwSetInformationThread leaf share (c840, 2026-12-09) | Field map 0x122: every sample PC is the `ret` after `syscall` (31+16+8+2+2+1 samples, one PC); ntdll RVA 0x166570 is Zw/NtSetInformationThread (syscall 0xd). Return address ntdll+0x1d294 is inside RtlLeaveCriticalSection, which calls NtSetInformationThread(-2, class 0x28) before releasing the CS (Win11 26300) | clean: real syscall, not a symbol mix-up |
 | SRW lock/condvar for the SwARc wait path (c3602, c3611, 2026-12-09) | g_wait_mu/g_wait_cv in kernel32_sync.cpp and the CsSemaphore mutex/cv in kernel32.cpp switched to SRWLOCK/CONDITION_VARIABLE (local copy, not committed). ZwSetInformationThread share of leaf samples: field 0x122 com3 22.6%, com4 15.0%, srw 0.0%; Ozmone 0x213 (no fight) com4 21.2%, srw 0.0%. Machine heavily loaded, absolute counts not comparable. FATAL 0 in c3602 and c3611 | landed as SwARc 0061 (open-issues B15) |
 | Soak 580 s (c1120, 2026-12-09) | data-c22, 0x213 fight on gambit (heal+revive every 15 s), warps 122/213/0FD/122 every ~110 s. Sampled 480 s: WS 1472 -> 2678 MB, private 7906 -> 9304 MB, handles 715 -> 858 (+19.97/min, jumps at map loads). Ticks/s min 50.8 avg 58.6, frames ~29.7. FATAL 0. Cache: 821035008 lookups, 82.7% hits | closed 12-15 (c4794, `agent-heap/hsoak.sh`, current build): handles 773 at start, 771-782 over 12 alternating loads of 0x122/0x213, no growth; 0 FATAL |
-| Map-load memory growth, A-B warps 0x215 ent 9 / 0x213 ent 0 (run 3450, 2026-12-09) | Start 1225/7686/768 (WS/private MB/handles); after w1 1464/7933/851, w2 1682/8171/855, w3 1703/8140/871, w4 1755/8214/859. WS per warp +239, +218, +21, +52 MB: first visit to a map costs ~220-240 MB, a repeat 20-50 MB. Only 4 valid warps (each took 85-140 s under load) | open: looks like a bounded per-map cache, not a linear leak; needs more cycles (six-map run 3451 still queued) |
+| Map-load memory growth, A-B warps 0x215 ent 9 / 0x213 ent 0 (run 3450, 2026-12-09) | Start 1225/7686/768 (WS/private MB/handles); after w1 1464/7933/851, w2 1682/8171/855, w3 1703/8140/871, w4 1755/8214/859. WS per warp +239, +218, +21, +52 MB: first visit to a map costs ~220-240 MB, a repeat 20-50 MB. Only 4 valid warps (each took 85-140 s under load) | **closed** (2026-12-15): bounded; 22 alternating loads in c4822 level off (see the triage at the top) |
 | Hunt completed end to end (c310-c312, 2026-12-08) | NOT completed. Scanned `talkables` on maps 0x121, 0x122, 0x123, 0x124, 0x127, 0x128, 0x129 (ids only, no names); `talk 100050` on 0x123 -> "not the talk target from any side". Party lv 99, gil 76845 at start. No Sorbet talk, mark fight, reward or Montblanc. 2 of 3 launches hung after warp (no dev port). No FATAL in c310/c311 | open: Sorbet's NPC id and map not identified |
 | Hunt completed end to end, second attempt (c313-c316, 2026-12-08) | Still NOT completed. Bill No. 5 re-accepted at 0x130 / 10000A in c314 (White Mousse Rank V Accepted, petitioner Sorbet). Map 0x133 (c315) has 3 placed talkables: 10002A (save crystal), 100013, 100012; the last two not talked to (c316 hung at title after warp). Gil 76845 before; no reward, no mark kill. 0 FATAL | open: identify Sorbet among 100013 / 100012 on 0x133, then mark fight and report-back |
 | Foe-kill loot pickup (c502, 2026-12-08) | Giza Plains 0x0FD ent 0 via warp; inventory before and after identical (no kill). Actors 200016, 20001A, 200015/400015 (flags 00034881) next to the party but no battle started. c500 stayed on a black screen at frame 7000+ and c501 died with no FATAL. 0 FATAL | open: no foe killed, no loot seen |
