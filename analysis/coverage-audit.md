@@ -544,3 +544,13 @@ forged story value on save 029 does not set (talk objects not placed, called-by-
 harness, not the recomp, is the limit. Lessons for the next agent: scene prompts that show "Press X"
 need a held press (`press x 1`, c7312); X taps in the field open the map and block talks (c7404). Resume
 these only from a real save near each area, not from save 029 with a forged story value.
+Real-save retry (2026-12-16, c7901-c7906, FATAL 0 in all, no crash or hang). The owner's saves top out at story 1660, so
+fon_b01 (3080), alc_f01 (3250) and ald_a01 (3200) have no real save near them: still parked. Save story/map: 186 244/0x13F,
+185 257/0x13F, 184 265/0x13F, 004 350/0x131, 005 550/0x326, 009 970/0x36C, 014 1100/0x317, 010/015 1240/0x15E, 016 1338/0x18A,
+017-020 1360/0x193, 021 1390/0x193, 022 1580/0x132. grm_b02: save 186 (c7901) stays 244, flags 0, objects at (194,277) refuse
+talk; still parked. rwg_a01: save 016 + warp 0x193 (c7902, c7904) goes 1338 -> 1342, then a scene and the Save screen (flags
+339203) that B taps did not leave, 1345 not reached; still parked. rsn_a01/rsn_z02: save 009 (c7903, c7905) warps to rsn_d01
+0x234 and moves 970 -> 990 on a real chain; warping to rsn_b01 0x22B (c7905) gave 970 and flags 41 until one `press x 1`, then
+a free field, and a short walk crossed into 0x22C with no story write; 1000/1090 not reached. wdl_a06 (gate 1180, save 014
+1100 only) was not run; rbn_b01 (gate 420: save 004 warped to rbn_a16 0x130, c7906) kept story 350 after 12 B taps and a
+4-way walk: still parked. No bug found; the limit is finding each trigger without a script.
