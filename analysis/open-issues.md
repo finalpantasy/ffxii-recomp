@@ -68,4 +68,6 @@ c4765), 4K borderless 1.0 (c4766), 0 FATAL. The case it changes (borderless/full
 screen to verify.
 Fade fix 12-15 (entry hook 0x1D8B20, same switch): the screen-fade quad spans the full width (x = +-1) instead of
 +-uiScaleX. Checked by calling 0x1D8B20 from a Luau hook in a 21:9 window: x = +-1.000 with the fix, +-0.750 with
-`FFXII_ASPECT=retail`, y = +-1 in both, 0 FATAL (c4769/c4770). Still open: FMV bars on ultrawide (movie quad not located).
+`FFXII_ASPECT=retail`, y = +-1 in both, 0 FATAL (c4769/c4770). FMV check 12-15 (c4779/c4780, `coverage-run/agent-heap/mv.sh`, New Game opening movie in a 2560x1080 window, frame
+columns measured, not viewed): the movie covers columns 320-2239, a centred 1920-wide 16:9 picture with black side bars,
+with and without the fix. No movie change needed.
