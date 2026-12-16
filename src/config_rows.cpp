@@ -10,6 +10,7 @@
 // entries serve the new ids and pass every other id to the original.
 #include "config_rows.h"
 
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -35,6 +36,9 @@
 namespace recomp::hle {
 // SwARc dxgi.cpp: 1 shows the frame-rate overlay, 0 hides it, -1 follows FFXII_FPS_OVERLAY.
 extern int g_fps_overlay_live;
+// SwARc d3d11.cpp: shadow-atlas scale for atlases created from now on; 0 follows
+// FFXII_D3D_SHADOW_SCALE.
+extern std::atomic<float> g_shadow_scale_live;
 }  // namespace recomp::hle
 
 namespace ffxii::config_rows {
@@ -250,6 +254,41 @@ const Row* Find(uint32_t id) {
 
 uint32_t* Guest32(uint64_t va) { return reinterpret_cast<uint32_t*>(recomp::g_guest_base + va); }
 
+// ---- Shadows row (id 0xF): two more choices ----
+// The menu shows 0 Lowest (Low atlas at half size), 1-3 the retail Low/Medium/High and
+// 4 Ultra (High atlas at twice the size). The game setting stays Low/Medium/High; the
+// atlas scale is saved as ShadowScale in ffxii_recomp.ini and applied by SwARc's D3D11
+// layer (FFXII_D3D_SHADOW_SCALE, which --shadow-scale sets and which wins at start).
+constexpr uint32_t kShadowRow = 0xF;
+float g_shadow_scale = -1.0f;
+
+float ShadowScale() {
+  if (g_shadow_scale < 0.0f) {
+    const char* e = Env("FFXII_D3D_SHADOW_SCALE");
+    const std::string v = e ? std::string(e) : IniGet("ShadowScale");
+    g_shadow_scale = v.empty() ? 1.0f : float(std::atof(v.c_str()));
+    if (!(g_shadow_scale >= 0.5f && g_shadow_scale <= 4.0f)) g_shadow_scale = 1.0f;
+  }
+  return g_shadow_scale;
+}
+int ShadowDisplay(int game) {
+  const float s = ShadowScale();
+  if (game == 0 && s < 1.0f) return 0;
+  if (game == 2 && s > 1.0f) return 4;
+  return game + 1;
+}
+int ShadowGame(int d) { return d <= 1 ? 0 : d >= 3 ? 2 : 1; }
+float ShadowScaleFor(int d) { return d == 0 ? 0.5f : d == 4 ? 2.0f : 1.0f; }
+void SetShadowScale(float s) {
+  if (s == ShadowScale()) return;
+  g_shadow_scale = s;
+  ::recomp::hle::g_shadow_scale_live.store(s);
+  char buf[16];
+  std::snprintf(buf, sizeof buf, "%g", s);
+  IniSet("ShadowScale", buf);
+  std::fprintf(stderr, "[config_rows] shadow atlas scale %g (applies at the next start)\n", s);
+}
+
 void BuildPage(Ctx& c) {
   size_t n;
   const Row* rows = Rows(&n);
@@ -265,10 +304,28 @@ void BuildPage(Ctx& c) {
   // The page greys the widget in slot 4 (the old Display Adapter row) by sending the event at
   // 0x914CB0 when there is one adapter; make that event the enable event (0x914CC0).
   std::memcpy(recomp::g_guest_base + 0x914CB0, recomp::g_guest_base + 0x914CC0, 16);
+  // Shadows row: Lowest and Ultra around the retail Low/Medium/High (see ShadowDisplay).
+  *Guest32(kChoiceTable + 36ull * kShadowRow) = 5;
   g_build(c);
 }
 
 void Step(Ctx& c) {
+  if (uint32_t(c.ecx) == kShadowRow) {
+    // No wrap at the ends, so every game-value change is one retail step in the same
+    // direction, which the original step makes (and applies) from the game value.
+    const bool back = (c.r8 & 0xFFFFFFFF) != 0;
+    const int d = int(c.edx), next = back ? (d > 0 ? d - 1 : 0) : (d < 4 ? d + 1 : 4);
+    SetShadowScale(ShadowScaleFor(next));
+    if (ShadowGame(next) == ShadowGame(d)) {
+      c.rax = uint32_t(next);
+      c.rsp += 8;
+      return;
+    }
+    c.rdx = uint32_t(ShadowGame(d));
+    g_step(c);
+    c.rax = uint32_t(next);
+    return;
+  }
   const Row* r = Find(uint32_t(c.ecx));
   if (!r) return g_step(c);
   const int v = int(c.edx), n = r->count;
@@ -279,6 +336,11 @@ void Step(Ctx& c) {
 }
 
 void Get(Ctx& c) {
+  if (uint32_t(c.ecx) == kShadowRow) {
+    g_get(c);
+    c.rax = uint32_t(ShadowDisplay(int(uint32_t(c.rax))));
+    return;
+  }
   const Row* r = Find(uint32_t(c.ecx));
   if (!r) return g_get(c);
   c.rax = uint32_t(r->get());
@@ -286,6 +348,14 @@ void Get(Ctx& c) {
 }
 
 void Set(Ctx& c) {
+  if (uint32_t(c.ecx) == kShadowRow) {
+    const int d = int(c.edx);
+    if (d >= 0 && d <= 4) {
+      SetShadowScale(ShadowScaleFor(d));
+      c.rdx = uint32_t(ShadowGame(d));
+    }
+    return g_set(c);
+  }
   const Row* r = Find(uint32_t(c.ecx));
   if (!r) return g_set(c);
   const int v = int(c.edx);
@@ -295,10 +365,23 @@ void Set(Ctx& c) {
 
 void Text(Ctx& c) {
   const Row* r = Find(uint32_t(c.ecx));
-  if (!r) return g_text(c);
+  std::string label;
+  if (uint32_t(c.ecx) == kShadowRow) {
+    const int d = int(c.edx);
+    // The retail labels (localized) for Low/Medium/High.
+    if (d >= 1 && d <= 3) {
+      c.rdx = uint32_t(d - 1);
+      return g_text(c);
+    }
+    label = d == 0 ? "Lowest (256 x 256)" : "Ultra (4096 x 4096)";
+  } else if (!r) {
+    return g_text(c);
+  } else {
+    label = r->text(int(c.edx));
+  }
   text::Bytes enc;
   std::string err;
-  if (!text::Encode(r->text(int(c.edx)), false, enc, err)) {
+  if (!text::Encode(label, false, enc, err)) {
     c.rax = 0;
     c.rsp += 8;
     return;
@@ -461,6 +544,10 @@ void ApplyIni() {
     }
   }
   if (!Env("FFXII_FPS_OVERLAY") && IniGet("FpsOverlay") == "1") put("FFXII_FPS_OVERLAY", "1");
+  if (!Env("FFXII_D3D_SHADOW_SCALE")) {
+    const std::string k = IniGet("ShadowScale");
+    if (!k.empty() && k != "1") put("FFXII_D3D_SHADOW_SCALE", k);
+  }
   // Frame interpolation blends 60 Hz game frames; it is not made for the native high rates.
   if (!Env("FFXII_D3D_INTERP") && IniGet("Interpolation") == "1") {
     const char* fps = Env("FFXII_FPS");

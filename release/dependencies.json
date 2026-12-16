@@ -19,9 +19,9 @@
       "required_head": "ebaf874d9f84bf2743f25c6186fc5acde72babb5",
       "commits_after_base": 47,
       "patch_directory": "patches/swarc",
-      "patch_count": 66,
-      "last_patch": "0066-win32-d3d11-ID-_D3D_PASSLOG-frame-pass-inventory.patch",
-      "patched_tree": "6d6a78672bb286a4279c45d28f1ed0258ab0ea80",
+      "patch_count": 67,
+      "last_patch": "0067-win32-d3d11-ID-_D3D_SHADOW_SCALE-shadow-atlas-scale.patch",
+      "patched_tree": "e28c05510bafe3d499246ec404f6baabada3dfb9",
       "publication_required": false
     },
     "wasmtime": {

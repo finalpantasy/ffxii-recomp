@@ -1,0 +1,260 @@
+From d7375aa8f826202ae5acb7314b4611d361baed5a Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 04:13:20 -0500
+Subject: [PATCH] win32 d3d11: <ID>_D3D_SHADOW_SCALE shadow-atlas scale
+
+---
+ platforms/win32/src/win32/d3d11.cpp | 192 ++++++++++++++++++++++++++--
+ 1 file changed, 184 insertions(+), 8 deletions(-)
+
+diff --git a/platforms/win32/src/win32/d3d11.cpp b/platforms/win32/src/win32/d3d11.cpp
+index 2613a77..d7df170 100644
+--- a/platforms/win32/src/win32/d3d11.cpp
++++ b/platforms/win32/src/win32/d3d11.cpp
+@@ -33,6 +33,9 @@
+ #include "x86/runtime.h"
+ 
+ namespace recomp::hle {
++// Shadow-atlas scale set at run time (the game's Config menu); 0 follows
++// <ID>_D3D_SHADOW_SCALE. Read when an atlas is created.
++std::atomic<float> g_shadow_scale_live{0.0f};
+ BufferUploadHook g_buffer_upload_hook = nullptr;
+ namespace {
+ 
+@@ -902,6 +905,116 @@ void Dump() {
+ }
+ }  // namespace passlog
+ 
++// <ID>_D3D_SHADOW_SCALE=k (0.5-4): render the game's shadow atlas at k times
++// its size. Matches 2D textures shaped like that atlas (width 3x height,
++// height 512/768/1024/2048, render-target or depth, one mip, one layer, one
++// sample), scales the viewports and scissors set while one of them is
++// bound, and leaves every other target alone. Shaders sample in [0,1]
++// coordinates, so they need no change. Each texture keeps the scale it was
++// created with, clamped to the 16384 texel limit.
++namespace shadowscale {
++float Requested() {
++  static const float env = [] {
++    const char* v = Env("D3D_SHADOW_SCALE");
++    float f = v ? float(std::atof(v)) : 1.0f;
++    if (!(f >= 0.5f && f <= 4.0f)) f = 1.0f;
++    if (f != 1.0f) std::fprintf(stderr, "[d3d11] shadow scale %.2f\n", f);
++    return f;
++  }();
++  const float live = g_shadow_scale_live.load(std::memory_order_relaxed);
++  return live >= 0.5f && live <= 4.0f ? live : env;
++}
++std::atomic<bool> g_any{false};     // a texture was ever created scaled
++std::mutex g_mu;
++std::unordered_map<void*, float> g_tex;    // host textures created scaled
++std::unordered_map<void*, float> g_views;  // host RTV/DSVs of those textures
++struct CtxState {
++  float k = 1.0f;  // scale of the bound targets
++  std::vector<D3D11_VIEWPORT> vps;
++  std::vector<D3D11_RECT> rects;
++};
++std::unordered_map<gaddr, CtxState> g_ctx;
++
++bool Active() { return g_any.load(std::memory_order_relaxed); }
++// The scale for a new texture, or 1 when it is not an atlas.
++float ForTexture(const D3D11_TEXTURE2D_DESC& d) {
++  const bool atlas = (d.BindFlags & (D3D11_BIND_RENDER_TARGET | D3D11_BIND_DEPTH_STENCIL)) &&
++                     d.MipLevels == 1 && d.ArraySize == 1 && d.SampleDesc.Count == 1 &&
++                     d.Width == 3 * d.Height &&
++                     (d.Height == 512 || d.Height == 768 || d.Height == 1024 || d.Height == 2048);
++  if (!atlas) return 1.0f;
++  float k = Requested();
++  k = std::min(k, float(D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) / float(d.Width));
++  return k;
++}
++void OnTexture(void* host, float k) {
++  if (!host || (k == 1.0f && !Active())) return;
++  std::lock_guard<std::mutex> lock(g_mu);
++  if (k != 1.0f) {
++    g_tex[host] = k;
++    g_any.store(true, std::memory_order_relaxed);
++  } else {
++    g_tex.erase(host);
++  }
++}
++void OnView(void* view, void* resource) {
++  if (!Active() || !view) return;
++  std::lock_guard<std::mutex> lock(g_mu);
++  auto it = g_tex.find(resource);
++  if (it != g_tex.end()) g_views[view] = it->second;
++  else g_views.erase(view);
++}
++std::vector<D3D11_VIEWPORT> Vps(const std::vector<D3D11_VIEWPORT>& in, float k) {
++  std::vector<D3D11_VIEWPORT> out = in;
++  if (k != 1.0f)
++    for (auto& v : out) {
++      v.TopLeftX *= k;
++      v.TopLeftY *= k;
++      v.Width *= k;
++      v.Height *= k;
++    }
++  return out;
++}
++std::vector<D3D11_RECT> Rects(const std::vector<D3D11_RECT>& in, float k) {
++  std::vector<D3D11_RECT> out = in;
++  if (k != 1.0f)
++    for (auto& r : out) {
++      r.left = LONG(std::lround(r.left * k));
++      r.top = LONG(std::lround(r.top * k));
++      r.right = LONG(std::lround(r.right * k));
++      r.bottom = LONG(std::lround(r.bottom * k));
++    }
++  return out;
++}
++// Called on every target bind: when the bound set's scale changes, the
++// viewports and scissors the game set earlier are sent again at the new
++// scale (the game may not set them after each bind).
++void OnTargets(gaddr ctx, uint32_t n, ID3D11RenderTargetView* const* rtvs,
++               ID3D11DepthStencilView* dsv) {
++  if (!Active()) return;
++  float k = 1.0f;
++  std::vector<D3D11_VIEWPORT> vps;
++  std::vector<D3D11_RECT> rects;
++  {
++    std::lock_guard<std::mutex> lock(g_mu);
++    auto it = dsv ? g_views.find(dsv) : g_views.end();
++    if (it != g_views.end()) k = it->second;
++    for (uint32_t i = 0; i < n && k == 1.0f; i++)
++      if (rtvs[i] && (it = g_views.find(rtvs[i])) != g_views.end()) k = it->second;
++    CtxState& s = g_ctx[ctx];
++    if (s.k == k) return;
++    s.k = k;
++    vps = Vps(s.vps, k);
++    rects = Rects(s.rects, k);
++  }
++  if (!vps.empty())
++    Rec(ctx, &ID3D11DeviceContext::RSSetViewports, uint32_t(vps.size()),
++        Arr(vps.data(), uint32_t(vps.size())));
++  if (!rects.empty())
++    Rec(ctx, &ID3D11DeviceContext::RSSetScissorRects, uint32_t(rects.size()),
++        Arr(rects.data(), uint32_t(rects.size())));
++}
++}  // namespace shadowscale
+ uint32_t CreateTexture2D(Ctx& c) {
+   if (!Arg(c, 1) || !Arg(c, 3)) return kEInvalidArg;
+   const auto* desc = reinterpret_cast<const D3D11_TEXTURE2D_DESC*>(Ptr(Arg(c, 1)));
+@@ -909,8 +1022,21 @@ uint32_t CreateTexture2D(Ctx& c) {
+   std::vector<D3D11_SUBRESOURCE_DATA> initial =
+       GuestSubresources(Arg(c, 2), Arg(c, 2) ? count : 0);
+   ID3D11Texture2D* host = nullptr;
++  D3D11_TEXTURE2D_DESC scaled = *desc;
++  const float k = shadowscale::ForTexture(*desc);
++  const bool shadow = k != 1.0f;
++  if (shadow) {
++    scaled.Width = UINT(std::lround(desc->Width * k));
++    scaled.Height = UINT(std::lround(desc->Height * k));
++  }
+   HRESULT hr = DxvkHost<ID3D11Device>(Arg(c, 0))->CreateTexture2D(
+-      desc, initial.empty() ? nullptr : initial.data(), &host);
++      &scaled, initial.empty() ? nullptr : initial.data(), &host);
++  if (SUCCEEDED(hr)) {
++    shadowscale::OnTexture(host, k);
++    if (shadow)
++      std::fprintf(stderr, "[d3d11] shadow target %ux%u -> %ux%u fmt %u\n", desc->Width,
++                   desc->Height, scaled.Width, scaled.Height, uint32_t(desc->Format));
++  }
+   Wr64(Arg(c, 3), SUCCEEDED(hr) ? WrapOut(host) : 0);
+   if (SUCCEEDED(hr) && TexOverrideEnabled())
+     TexOnCreate(com::As<DxvkObject>(Rd64(Arg(c, 3))), DxvkHost<ID3D11Device>(Arg(c, 0)), *desc,
+@@ -1614,6 +1740,9 @@ HLE_NAMED_X(kDll, "ID3D11Device::CreateInputLayout", D3dDeviceCreateInputLayout,
+         DxvkHost<ID3D11Resource>(Arg(c, 1)),                                              \
+         reinterpret_cast<const desc_type*>(Ptr(Arg(c, 2))), &host);                       \
+     Wr64(Arg(c, 3), SUCCEEDED(hr) ? WrapOut(host) : 0);                                   \
++    if constexpr (std::is_same_v<iface, ID3D11RenderTargetView> ||                      \
++                  std::is_same_v<iface, ID3D11DepthStencilView>)                       \
++      if (SUCCEEDED(hr)) shadowscale::OnView(host, DxvkHost<ID3D11Resource>(Arg(c, 1)));  \
+     if constexpr (std::is_same_v<iface, ID3D11ShaderResourceView>)                       \
+       if (SUCCEEDED(hr))                                                                 \
+         TexOnCreateSrv(com::As<DxvkObject>(Rd64(Arg(c, 3))), com::As<DxvkObject>(Arg(c, 1)), \
+@@ -2032,15 +2161,58 @@ D3D11_SIMPLE_CONTEXT(IASetInputLayout, D3dIaSetLayout,
+ D3D11_SIMPLE_CONTEXT(IASetPrimitiveTopology, D3dIaSetTopology,
+                      (D3D11_PRIMITIVE_TOPOLOGY(uint32_t(Arg(c, 1)))))
+ D3D11_SIMPLE_CONTEXT(RSSetState, D3dRsSetState, (DxvkHost<ID3D11RasterizerState>(Arg(c, 1))))
+-D3D11_SIMPLE_CONTEXT(RSSetViewports, D3dRsSetViewports,
+-                     (uint32_t(Arg(c, 1)),
+-                      Arr(reinterpret_cast<const D3D11_VIEWPORT*>(Ptr(Arg(c, 2))), uint32_t(Arg(c, 1)))))
+-D3D11_SIMPLE_CONTEXT(RSSetScissorRects, D3dRsSetScissors,
+-                     (uint32_t(Arg(c, 1)),
+-                      Arr(reinterpret_cast<const D3D11_RECT*>(Ptr(Arg(c, 2))), uint32_t(Arg(c, 1)))))
++HLE_NAMED_X(kDll, "ID3D11DeviceContext::RSSetViewports", D3dRsSetViewports, kCdecl, true) {
++  uint32_t n = uint32_t(Arg(c, 1));
++  const auto* p = reinterpret_cast<const D3D11_VIEWPORT*>(Ptr(Arg(c, 2)));
++  if (shadowscale::Active()) {
++    std::vector<D3D11_VIEWPORT> vps;
++    bool on;
++    {
++      std::lock_guard<std::mutex> lock(shadowscale::g_mu);
++      auto& s = shadowscale::g_ctx[Arg(c, 0)];
++      s.vps.assign(p, p + (p ? n : 0));
++      on = s.k != 1.0f;
++      vps = shadowscale::Vps(s.vps, s.k);
++    }
++    if (on) {
++      Rec(Arg(c, 0), &ID3D11DeviceContext::RSSetViewports, n, Arr(vps.data(), vps.size()));
++      return 0;
++    }
++  }
++  Rec(Arg(c, 0), &ID3D11DeviceContext::RSSetViewports, n, Arr(p, n));
++  return 0;
++}
++HLE_NAMED_X(kDll, "ID3D11DeviceContext::RSSetScissorRects", D3dRsSetScissors, kCdecl, true) {
++  uint32_t n = uint32_t(Arg(c, 1));
++  const auto* p = reinterpret_cast<const D3D11_RECT*>(Ptr(Arg(c, 2)));
++  if (shadowscale::Active()) {
++    std::vector<D3D11_RECT> rects;
++    bool on;
++    {
++      std::lock_guard<std::mutex> lock(shadowscale::g_mu);
++      auto& s = shadowscale::g_ctx[Arg(c, 0)];
++      s.rects.assign(p, p + (p ? n : 0));
++      on = s.k != 1.0f;
++      rects = shadowscale::Rects(s.rects, s.k);
++    }
++    if (on) {
++      Rec(Arg(c, 0), &ID3D11DeviceContext::RSSetScissorRects, n, Arr(rects.data(), rects.size()));
++      return 0;
++    }
++  }
++  Rec(Arg(c, 0), &ID3D11DeviceContext::RSSetScissorRects, n, Arr(p, n));
++  return 0;
++}
+ D3D11_SIMPLE_CONTEXT(OMSetDepthStencilState, D3dOmSetDepthState,
+                      (DxvkHost<ID3D11DepthStencilState>(Arg(c, 1)), uint32_t(Arg(c, 2))))
+-D3D11_SIMPLE_CONTEXT(ClearState, D3dClearState, ())
++HLE_NAMED_X(kDll, "ID3D11DeviceContext::ClearState", D3dClearState, kCdecl, true) {
++  if (shadowscale::Active()) {
++    std::lock_guard<std::mutex> lock(shadowscale::g_mu);
++    shadowscale::g_ctx.erase(Arg(c, 0));
++  }
++  RecCall(Arg(c, 0), &ID3D11DeviceContext::ClearState)();
++  return 0;
++}
+ HLE_NAMED_X(kDll, "ID3D11DeviceContext::Flush", D3dFlush, kCdecl, true) {
+   ID3D11DeviceContext* host = DxvkHost<ID3D11DeviceContext>(Arg(c, 0));
+   // While recording, the frame's work reaches the GPU at Present anyway.
+@@ -2304,6 +2476,7 @@ HLE_NAMED_X(kDll, "ID3D11DeviceContext::OMSetRenderTargets", D3dOmSetTargets, kC
+   MaybeDumpTarget(HostContext(Arg(c, 0)), count ? views[0] : nullptr);
+   Rec(Arg(c, 0), &ID3D11DeviceContext::OMSetRenderTargets, count, Arr(views.data(), count),
+       DxvkHost<ID3D11DepthStencilView>(Arg(c, 3)));
++  shadowscale::OnTargets(Arg(c, 0), count, views.data(), DxvkHost<ID3D11DepthStencilView>(Arg(c, 3)));
+   return 0;
+ }
+ HLE_NAMED_X(kDll, "ID3D11DeviceContext::OMSetRenderTargetsAndUnorderedAccessViews",
+@@ -2329,6 +2502,9 @@ HLE_NAMED_X(kDll, "ID3D11DeviceContext::OMSetRenderTargetsAndUnorderedAccessView
+       uav_count != kKeep ? Arr(uavs.data(), uav_count) : Arr<UavP>(nullptr, 0),
+       uav_count != kKeep ? Arr(reinterpret_cast<const UINT*>(Ptr(Arg(c, 7))), uav_count)
+                          : Arr<UINT>(nullptr, 0));
++  if (rt_count != kKeep)
++    shadowscale::OnTargets(Arg(c, 0), rt_count, views.data(),
++                           DxvkHost<ID3D11DepthStencilView>(Arg(c, 3)));
+   return 0;
+ }
+ HLE_NAMED_X(kDll, "ID3D11DeviceContext::CSSetUnorderedAccessViews", D3dCsSetUav,
+-- 
+2.51.0.windows.1
+

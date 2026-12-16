@@ -34,6 +34,25 @@ event over the disable one, so row 4 is usable. The page mask at [page+0x720] st
 All three rows show, cycle and write their ini keys; help text shows; Display Buffer toggles
 Double/Triple (original handler); no FATAL. A saved `Renderer = vulkan` reached the renderer start.
 
+## Shadows row: Lowest and Ultra (2026-12-16)
+Retail row 0xF (Shadows) has three choices, Low/Medium/High (512/1024/2048 tiles; the atlas is
+3 tiles wide: 1536x512, 3072x1024, 6144x2048, made at start by the generic texture-create
+0x61FDA0, caller 0x6200E8). `BuildPage` raises its choice count to 5 and the Step/Get/Set/Text
+hooks map the shown value: 0 Lowest (game Low, atlas x0.5), 1-3 the retail choices (retail
+localized labels), 4 Ultra (game High, atlas x2). The game setting stays 0-2; the scale is
+`ShadowScale` in `ffxii_recomp.ini` and reaches SwARc's D3D11 layer as `FFXII_D3D_SHADOW_SCALE`
+(patch 0067; `--shadow-scale K`, 0.5-4, overrides). The row does not wrap at its ends, so every
+change of the game value is one retail step the original step function makes. The layer scales
+2D render/depth textures shaped like the atlas (W = 3H, H in 512/768/1024/2048, 1 mip, 1 layer,
+1 sample; clamped to 16384) and the viewports and scissors set while one is bound (re-sent when
+the bound targets change scale). Retail builds the atlas only at start, so every Shadows change
+applies at the next start, as before.
+
+Verified (hidden, muted): the row shows "Ultra (4096 x 4096)" and "Lowest (256 x 256)", stays at
+the ends, writes `ShadowScale` (c6505); restarts made 768x256 at Lowest (c6506) and 12288x4096 at
+Ultra (c6507); character shadows sit in the same place at 0.5x, 1x and 2x (c6501-c6504), no
+FATAL. The visible gain is small, because the game blurs its shadows; GPU cost not measured.
+
 ## Gaps
 - FPS Overlay and Renderer apply at the next start: SwARc `dxgi.cpp` reads `FFXII_FPS_OVERLAY` once
   into a static; a live toggle needs that one-line change in SwARc.

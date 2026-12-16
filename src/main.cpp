@@ -57,6 +57,8 @@ void Usage() {
                "                    needs FrameLimit 60 in the game's settings\n"
                "         [--render-scale S]\n"
                "  --render-scale S  3D scene at S (0.5 to 2.0) of the screen size; above 1.0 supersamples (needs a restart); HUD stays full size\n"
+               "         [--shadow-scale K]\n"
+               "  --shadow-scale K  shadow map at K (0.5 to 4) times the size the Shadows setting picks (overrides the Config choice)\n"
                "         [--set Name=Value]...\n"
                "  --set Name=Value  override a game setting (repeatable; last one wins)\n"
                "                    examples: Anisotropic=16, Shadow=High, DepthofField=Off,\n"
@@ -123,6 +125,14 @@ int main(int argc, char** argv) {
         return 2;
       }
       SetSwitch("FFXII_RENDER_SCALE", std::to_string(s));
+    } else if (arg == "--shadow-scale" && i + 1 < argc) {
+      // SwARc d3d11.cpp: shadow-atlas size multiplier.
+      const double k = std::atof(argv[++i]);
+      if (!(k >= 0.5 && k <= 4.0)) {
+        std::cerr << "--shadow-scale takes 0.5 to 4\n";
+        return 2;
+      }
+      SetSwitch("FFXII_D3D_SHADOW_SCALE", std::to_string(k));
     } else if (arg == "--no-overrides") {
       SetSwitch("FFXII_NO_OVERRIDES", "1");
     } else if (arg == "--no-native-mods") {
