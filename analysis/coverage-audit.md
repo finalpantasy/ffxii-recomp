@@ -33,6 +33,15 @@ Hall 0x12E) did not start a talk on B; flags stayed 400, 0 FATAL
 read that query; the next place to look is the search 0x25BAD0 and its
 caller 0x25BC76. Also, a Luau hook on 0x2647D0 bypasses probe.cpp's
 `g_talk_target` store, so `npcs` shows a stale target while it is hooked.
+Second try (c4870/c4871): the search 0x25BAD0 writes its pick to found byte
+0x209A2AA, distance f32 0x209A2B0, group 0x209A2B4, id 0x209A2B8 and kind
+0x209A2BC (in range of Bansat 10001B: 1, 0.85, 0, 0x1B, 2; out of range: 0,
+1e10, FFFFFFFF, FFFFFFFF, 2; reset at 0x25D640/0x25D66A). A Luau hook writing
+1, 0.5, 0, 0x1D, 2 after every search kept those values through a B tap, and
+still no talk started (flags 400, 0 FATAL; `agent-heap/ftalk2.sh`). The talk
+start also needs something the search sets elsewhere (the actor object, or
+the per-object word +0x118 / byte +0xB that 0x25BE01 updates). Three
+approaches failed; stopped here.
 
 Everything else is harness reach (story triggers that are talks or touch
 regions rather than map loads, bosses not walked to, hunts and loot not
