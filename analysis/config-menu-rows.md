@@ -53,6 +53,26 @@ the ends, writes `ShadowScale` (c6505); restarts made 768x256 at Lowest (c6506) 
 Ultra (c6507); character shadows sit in the same place at 0.5x, 1x and 2x (c6501-c6504), no
 FATAL. The visible gain is small, because the game blurs its shadows; GPU cost not measured.
 
+
+## Post-Process AA row: sharpening (2026-12-16)
+Retail row 0x13 (Post-Process Anti-Aliasing) has FXAA and SMAA 1x. `BuildPage` raises its count
+to 4 and the hooks show 0 FXAA, 1 SMAA 1x (retail labels), 2 "FXAA + Sharpen", 3 "SMAA 1x +
+Sharpen"; the game value is the choice mod 2. Each step flips the game value, so the hook makes
+one retail step from the game value toward the new one (back when it falls), which applies it.
+The strength is `Sharpen` in `ffxii_recomp.ini` (0 off, menu on = 0.5 or the last strength the
+ini held) and reaches SwARc as `g_sharpen_live` at once, or as `FFXII_SHARPEN` at start
+(`--sharpen S`, 0-1, overrides). SwARc patch 0068 (`dxgi.cpp`, `SharpenDraw`) runs contrast-
+adaptive sharpening (after AMD FidelityFX CAS) on the back buffer right before the fps overlay
+and each host Present (all four present paths, interpolation included): it copies the back
+buffer to a texture and draws one fullscreen triangle under its own `ID3DDeviceContextState`,
+so the game's pipeline state is untouched. The shader is compiled at first use with
+`d3dcompiler_47.dll`; if that fails the pass logs once and stays off. The HUD is sharpened too.
+
+Verified (hidden, muted, 1024x768): strength 1 against 0 on the same save gives visibly
+crisper characters and foliage with unchanged colours (c6620/c6621, PNG 1.74 MB against 1.43);
+the row cycled SMAA 1x, FXAA + Sharpen, SMAA 1x + Sharpen, FXAA and back, switching the pass
+on and off live (c6622); a restart with `Sharpen = 0.5` showed "SMAA 1x + Sharpen" and ran the
+pass (c6623); no FATAL. Not measured: GPU cost (one 3x3 pass), the Vulkan (DXVK) path.
 ## Gaps
 - FPS Overlay and Renderer apply at the next start: SwARc `dxgi.cpp` reads `FFXII_FPS_OVERLAY` once
   into a static; a live toggle needs that one-line change in SwARc.

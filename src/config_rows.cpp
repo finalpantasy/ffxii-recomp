@@ -39,6 +39,8 @@ extern int g_fps_overlay_live;
 // SwARc d3d11.cpp: shadow-atlas scale for atlases created from now on; 0 follows
 // FFXII_D3D_SHADOW_SCALE.
 extern std::atomic<float> g_shadow_scale_live;
+// SwARc dxgi.cpp: sharpening strength 0-1 from now on; -1 follows FFXII_SHARPEN.
+extern std::atomic<float> g_sharpen_live;
 }  // namespace recomp::hle
 
 namespace ffxii::config_rows {
@@ -289,6 +291,34 @@ void SetShadowScale(float s) {
   std::fprintf(stderr, "[config_rows] shadow atlas scale %g (applies at the next start)\n", s);
 }
 
+// ---- Post-Process AA row (id 0x13): sharpening choices ----
+// The menu shows 0 FXAA and 1 SMAA 1x (retail), 2 FXAA + Sharpen and 3 SMAA 1x + Sharpen.
+// The game setting is the choice mod 2. The sharpening strength is saved as Sharpen in
+// ffxii_recomp.ini (0 off) and applied at once by SwARc's dxgi.cpp (FFXII_SHARPEN, which
+// --sharpen sets and which wins at start).
+constexpr uint32_t kAaRow = 0x13;
+float g_sharpen = -1.0f, g_sharpen_on = 0.5f;  // current strength; strength used when turned on
+
+float Sharpen() {
+  if (g_sharpen < 0.0f) {
+    const char* e = Env("FFXII_SHARPEN");
+    const std::string v = e ? std::string(e) : IniGet("Sharpen");
+    g_sharpen = v.empty() ? 0.0f : float(std::atof(v.c_str()));
+    if (!(g_sharpen >= 0.0f && g_sharpen <= 1.0f)) g_sharpen = 0.0f;
+    if (g_sharpen > 0.0f) g_sharpen_on = g_sharpen;
+  }
+  return g_sharpen;
+}
+void SetSharpen(bool on) {
+  if (on == (Sharpen() > 0.0f)) return;
+  g_sharpen = on ? g_sharpen_on : 0.0f;
+  ::recomp::hle::g_sharpen_live.store(g_sharpen);
+  char buf[16];
+  std::snprintf(buf, sizeof buf, "%g", g_sharpen);
+  IniSet("Sharpen", buf);
+  std::fprintf(stderr, "[config_rows] sharpen %g\n", g_sharpen);
+}
+
 void BuildPage(Ctx& c) {
   size_t n;
   const Row* rows = Rows(&n);
@@ -306,10 +336,29 @@ void BuildPage(Ctx& c) {
   std::memcpy(recomp::g_guest_base + 0x914CB0, recomp::g_guest_base + 0x914CC0, 16);
   // Shadows row: Lowest and Ultra around the retail Low/Medium/High (see ShadowDisplay).
   *Guest32(kChoiceTable + 36ull * kShadowRow) = 5;
+  // Post-Process AA row: the retail FXAA/SMAA 1x, then each with sharpening.
+  *Guest32(kChoiceTable + 36ull * kAaRow) = 4;
   g_build(c);
 }
 
 void Step(Ctx& c) {
+  if (uint32_t(c.ecx) == kAaRow) {
+    // Every step flips the game value (0 1 0 1 around the four choices), so it is one
+    // retail step from the game value toward the new one, which applies it.
+    const bool back = (c.r8 & 0xFFFFFFFF) != 0;
+    const int d = int(c.edx) & 3, next = back ? (d + 3) % 4 : (d + 1) % 4;
+    SetSharpen(next >= 2);
+    if (next % 2 == d % 2) {
+      c.rax = uint32_t(next);
+      c.rsp += 8;
+      return;
+    }
+    c.rdx = uint32_t(d % 2);
+    c.r8 = next % 2 < d % 2 ? 1 : 0;
+    g_step(c);
+    c.rax = uint32_t(next);
+    return;
+  }
   if (uint32_t(c.ecx) == kShadowRow) {
     // No wrap at the ends, so every game-value change is one retail step in the same
     // direction, which the original step makes (and applies) from the game value.
@@ -336,6 +385,11 @@ void Step(Ctx& c) {
 }
 
 void Get(Ctx& c) {
+  if (uint32_t(c.ecx) == kAaRow) {
+    g_get(c);
+    c.rax = uint32_t(int(uint32_t(c.rax)) + (Sharpen() > 0.0f ? 2 : 0));
+    return;
+  }
   if (uint32_t(c.ecx) == kShadowRow) {
     g_get(c);
     c.rax = uint32_t(ShadowDisplay(int(uint32_t(c.rax))));
@@ -348,6 +402,14 @@ void Get(Ctx& c) {
 }
 
 void Set(Ctx& c) {
+  if (uint32_t(c.ecx) == kAaRow) {
+    const int d = int(c.edx);
+    if (d >= 0 && d <= 3) {
+      SetSharpen(d >= 2);
+      c.rdx = uint32_t(d % 2);
+    }
+    return g_set(c);
+  }
   if (uint32_t(c.ecx) == kShadowRow) {
     const int d = int(c.edx);
     if (d >= 0 && d <= 4) {
@@ -374,6 +436,10 @@ void Text(Ctx& c) {
       return g_text(c);
     }
     label = d == 0 ? "Lowest (256 x 256)" : "Ultra (4096 x 4096)";
+  } else if (uint32_t(c.ecx) == kAaRow) {
+    const int d = int(c.edx);
+    if (d >= 0 && d <= 1) return g_text(c);
+    label = d == 2 ? "FXAA + Sharpen" : "SMAA 1x + Sharpen";
   } else if (!r) {
     return g_text(c);
   } else {
@@ -544,6 +610,10 @@ void ApplyIni() {
     }
   }
   if (!Env("FFXII_FPS_OVERLAY") && IniGet("FpsOverlay") == "1") put("FFXII_FPS_OVERLAY", "1");
+  if (!Env("FFXII_SHARPEN")) {
+    const std::string s = IniGet("Sharpen");
+    if (!s.empty() && s != "0") put("FFXII_SHARPEN", s);
+  }
   if (!Env("FFXII_D3D_SHADOW_SCALE")) {
     const std::string k = IniGet("ShadowScale");
     if (!k.empty() && k != "1") put("FFXII_D3D_SHADOW_SCALE", k);

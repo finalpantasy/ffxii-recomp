@@ -1,0 +1,263 @@
+From 1dbf585c306fb01c9fbee1a73d6984238a661844 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 05:17:01 -0500
+Subject: [PATCH] win32 dxgi: <ID>_SHARPEN contrast-adaptive sharpening pass
+
+---
+ platforms/win32/src/win32/dxgi.cpp | 207 +++++++++++++++++++++++++++++
+ 1 file changed, 207 insertions(+)
+
+diff --git a/platforms/win32/src/win32/dxgi.cpp b/platforms/win32/src/win32/dxgi.cpp
+index dbee651..e8ffe96 100644
+--- a/platforms/win32/src/win32/dxgi.cpp
++++ b/platforms/win32/src/win32/dxgi.cpp
+@@ -540,6 +540,9 @@ double (*g_fps_overlay_extra)() = nullptr;
+ // -1 (default) follows <ID>_FPS_OVERLAY.
+ int g_fps_overlay_live = -1;
+ uint32_t (*g_dxgi_present_interval)(uint32_t interval) = nullptr;
++// Set by the game at run time (FFXII: Config row Post-Process AA): sharpening
++// strength 0-1, -1 (default) follows <ID>_SHARPEN.
++std::atomic<float> g_sharpen_live{-1.0f};
+ namespace {
+ struct FpsOverlay {
+   std::vector<int64_t> stamps;  // present times in ns, last ~1 s
+@@ -637,6 +640,206 @@ void FpsOverlayDraw(IDXGISwapChain* swap) {
+   dev->Release();
+   back->Release();
+ }
++
++// <ID>_SHARPEN=S (FFXII: --sharpen, Config row Post-Process AA): contrast-
++// adaptive sharpening (after AMD FidelityFX CAS, MIT) of every real present,
++// S from 0 (off) to 1 (strongest). It runs on the finished back buffer, so the
++// HUD is sharpened too, and before the fps overlay. The pass copies the back
++// buffer to a texture and draws one fullscreen triangle back into it under a
++// fresh device context state (SwapDeviceContextState), so none of the game's
++// pipeline state is touched. The shader is compiled at first use through
++// d3dcompiler_47.dll; without it the pass logs once and stays off.
++namespace sharpen {
++const char kHlsl[] = R"(
++Texture2D<float4> T : register(t0);
++cbuffer C : register(b0) { float4 k; };
++void vs(uint id : SV_VertexID, out float4 pos : SV_Position) {
++  float2 uv = float2((id << 1) & 2, id & 2);
++  pos = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
++}
++float4 ps(float4 pos : SV_Position) : SV_Target {
++  uint w, h;
++  T.GetDimensions(w, h);
++  int2 p = int2(pos.xy), m = int2(w - 1, h - 1);
++#define L(x, y) T.Load(int3(clamp(p + int2(x, y), int2(0, 0), m), 0))
++  float3 a = L(-1, -1).rgb, b = L(0, -1).rgb, c = L(1, -1).rgb;
++  float3 d = L(-1, 0).rgb;  float4 e4 = L(0, 0); float3 e = e4.rgb; float3 f = L(1, 0).rgb;
++  float3 g = L(-1, 1).rgb, hh = L(0, 1).rgb, i = L(1, 1).rgb;
++  float3 mn = min(min(min(d, e), min(f, b)), hh);
++  float3 mn2 = min(mn, min(min(a, c), min(g, i)));
++  mn += mn2;
++  float3 mx = max(max(max(d, e), max(f, b)), hh);
++  float3 mx2 = max(mx, max(max(a, c), max(g, i)));
++  mx += mx2;
++  float3 amp = sqrt(saturate(min(mn, 2.0 - mx) / max(mx, 1e-5)));
++  float3 wt = amp * (-1.0 / lerp(8.0, 5.0, k.x));
++  float3 o = (b * wt + d * wt + f * wt + hh * wt + e) / (1.0 + 4.0 * wt);
++  return float4(saturate(o), e4.a);
++}
++)";
++using CompileFn = HRESULT(WINAPI*)(const void*, SIZE_T, const char*, const D3D_SHADER_MACRO*,
++                                   ID3DInclude*, const char*, const char*, UINT, UINT, ID3DBlob**,
++                                   ID3DBlob**);
++struct State {
++  std::mutex mu;
++  bool failed = false;
++  ID3D11Device* dev = nullptr;  // not held: resources below are dropped on a new device
++  ID3D11VertexShader* vs = nullptr;
++  ID3D11PixelShader* ps = nullptr;
++  ID3D11Buffer* cb = nullptr;
++  ID3D11RasterizerState* rs = nullptr;
++  ID3DDeviceContextState* cs = nullptr;
++  ID3D11Texture2D* copy = nullptr;
++  ID3D11ShaderResourceView* srv = nullptr;
++  UINT w = 0, h = 0;
++  DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
++  float k = -1;
++};
++State g_s;
++
++template <class T> void Drop(T*& p) {
++  if (p) p->Release();
++  p = nullptr;
++}
++void DropAll(State& s) {
++  Drop(s.vs), Drop(s.ps), Drop(s.cb), Drop(s.rs), Drop(s.cs), Drop(s.copy), Drop(s.srv);
++  s.w = s.h = 0;
++  s.k = -1;
++}
++
++float Strength() {
++  const float live = g_sharpen_live.load(std::memory_order_relaxed);
++  if (live >= 0) return std::min(live, 1.0f);
++  static const float env = [] {
++    const char* v = Env("SHARPEN");
++    const float f = v ? float(std::atof(v)) : 0.0f;
++    return f > 0 ? std::min(f, 1.0f) : 0.0f;
++  }();
++  return env;
++}
++
++bool Fail(State& s, const char* why) {
++  s.failed = true;
++  std::fprintf(stderr, "[dxgi] sharpen: %s; sharpening off\n", why);
++  DropAll(s);
++  return false;
++}
++
++bool Init(State& s, ID3D11Device* dev) {
++  DropAll(s);
++  s.dev = dev;
++  static CompileFn compile = [] {
++    HMODULE m = LoadLibraryW(L"d3dcompiler_47.dll");
++    return m ? reinterpret_cast<CompileFn>(GetProcAddress(m, "D3DCompile")) : nullptr;
++  }();
++  if (!compile) return Fail(s, "d3dcompiler_47.dll or D3DCompile not found");
++  ID3DBlob *vb = nullptr, *pb = nullptr, *err = nullptr;
++  if (FAILED(compile(kHlsl, sizeof kHlsl - 1, "sharpen", nullptr, nullptr, "vs", "vs_4_0", 0, 0, &vb, &err)) ||
++      FAILED(compile(kHlsl, sizeof kHlsl - 1, "sharpen", nullptr, nullptr, "ps", "ps_4_0", 0, 0, &pb, &err))) {
++    if (err) std::fprintf(stderr, "[dxgi] sharpen: %.*s\n", int(err->GetBufferSize()), static_cast<const char*>(err->GetBufferPointer()));
++    Drop(err), Drop(vb), Drop(pb);
++    return Fail(s, "shader compile failed");
++  }
++  const bool ok = SUCCEEDED(dev->CreateVertexShader(vb->GetBufferPointer(), vb->GetBufferSize(), nullptr, &s.vs)) &&
++                  SUCCEEDED(dev->CreatePixelShader(pb->GetBufferPointer(), pb->GetBufferSize(), nullptr, &s.ps));
++  Drop(vb), Drop(pb), Drop(err);
++  if (!ok) return Fail(s, "shader creation failed");
++  D3D11_BUFFER_DESC bd = {16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
++  D3D11_RASTERIZER_DESC rd = {};
++  rd.FillMode = D3D11_FILL_SOLID;
++  rd.CullMode = D3D11_CULL_NONE;
++  rd.DepthClipEnable = TRUE;
++  if (FAILED(dev->CreateBuffer(&bd, nullptr, &s.cb)) || FAILED(dev->CreateRasterizerState(&rd, &s.rs)))
++    return Fail(s, "buffer or rasterizer state creation failed");
++  ID3D11Device1* dev1 = nullptr;
++  if (FAILED(dev->QueryInterface(__uuidof(ID3D11Device1), reinterpret_cast<void**>(&dev1))) || !dev1)
++    return Fail(s, "no ID3D11Device1");
++  const D3D_FEATURE_LEVEL fl = dev->GetFeatureLevel();
++  const UINT flags = (dev->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED)
++                         ? D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED : 0;
++  const HRESULT hr = dev1->CreateDeviceContextState(flags, &fl, 1, D3D11_SDK_VERSION,
++                                                     __uuidof(ID3D11Device), nullptr, &s.cs);
++  dev1->Release();
++  if (FAILED(hr) || !s.cs) return Fail(s, "CreateDeviceContextState failed");
++  std::fprintf(stderr, "[dxgi] sharpen: pass ready\n");
++  return true;
++}
++}  // namespace sharpen
++
++void SharpenDraw(IDXGISwapChain* swap) {
++  using namespace sharpen;
++  const float k = Strength();
++  if (k <= 0) return;
++  State& s = g_s;
++  std::lock_guard<std::mutex> l(s.mu);
++  if (s.failed) return;
++  ID3D11Texture2D* back = nullptr;
++  if (FAILED(swap->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back))) || !back) return;
++  ID3D11Device* dev = nullptr;
++  back->GetDevice(&dev);
++  D3D11_TEXTURE2D_DESC d;
++  back->GetDesc(&d);
++  ID3D11DeviceContext* ctx = nullptr;
++  ID3D11DeviceContext1* ctx1 = nullptr;
++  ID3D11RenderTargetView* rtv = nullptr;
++  dev->GetImmediateContext(&ctx);
++  ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&ctx1));
++  bool ready = ctx1 && (s.dev == dev && s.vs ? true : Init(s, dev));
++  if (ready && !ctx1) ready = Fail(s, "no ID3D11DeviceContext1");
++  if (ready && (d.SampleDesc.Count != 1 || !(d.BindFlags & D3D11_BIND_RENDER_TARGET))) {
++    static bool warned = false;
++    if (!warned) std::fprintf(stderr, "[dxgi] sharpen: back buffer %u samples, bind 0x%X; skipped\n", d.SampleDesc.Count, d.BindFlags);
++    warned = true;
++    ready = false;
++  }
++  if (ready && (s.w != d.Width || s.h != d.Height || s.fmt != d.Format || !s.copy)) {
++    Drop(s.copy), Drop(s.srv);
++    D3D11_TEXTURE2D_DESC cd = d;
++    cd.Usage = D3D11_USAGE_DEFAULT;
++    cd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
++    cd.CPUAccessFlags = 0;
++    cd.MiscFlags = 0;
++    cd.MipLevels = 1;
++    cd.ArraySize = 1;
++    if (FAILED(dev->CreateTexture2D(&cd, nullptr, &s.copy)) ||
++        FAILED(dev->CreateShaderResourceView(s.copy, nullptr, &s.srv))) {
++      ready = Fail(s, "copy texture creation failed");
++    } else {
++      s.w = d.Width, s.h = d.Height, s.fmt = d.Format;
++      std::fprintf(stderr, "[dxgi] sharpen: %ux%u format %u, strength %.2f\n", d.Width, d.Height, unsigned(d.Format), k);
++    }
++  }
++  if (ready && FAILED(dev->CreateRenderTargetView(back, nullptr, &rtv))) ready = false;
++  if (ready) {
++    if (s.k != k) {
++      const float cbv[4] = {k, 0, 0, 0};
++      ctx->UpdateSubresource(s.cb, 0, nullptr, cbv, 0, 0);
++      s.k = k;
++    }
++    ctx->CopyResource(s.copy, back);
++    ID3DDeviceContextState* saved = nullptr;
++    ctx1->SwapDeviceContextState(s.cs, &saved);
++    ctx1->ClearState();
++    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
++    ctx->VSSetShader(s.vs, nullptr, 0);
++    ctx->PSSetShader(s.ps, nullptr, 0);
++    ctx->PSSetShaderResources(0, 1, &s.srv);
++    ctx->PSSetConstantBuffers(0, 1, &s.cb);
++    ctx->RSSetState(s.rs);
++    const D3D11_VIEWPORT vp = {0, 0, float(d.Width), float(d.Height), 0, 1};
++    ctx->RSSetViewports(1, &vp);
++    ctx->OMSetRenderTargets(1, &rtv, nullptr);
++    ctx->Draw(3, 0);
++    ctx1->ClearState();  // unbind the back buffer from the pass's own state
++    ctx1->SwapDeviceContextState(saved, nullptr);
++    if (saved) saved->Release();
++  }
++  if (rtv) rtv->Release();
++  if (ctx1) ctx1->Release();
++  ctx->Release();
++  dev->Release();
++  back->Release();
++}
+ }  // namespace
+ 
+ namespace {
+@@ -715,6 +918,7 @@ void PresenterLoop() {
+       std::lock_guard<std::recursive_mutex> imm(D3d11ImmediateLock());
+       D3d11Execute(blend);
+       if (show) {
++        SharpenDraw(swap);
+         FpsOverlayDraw(swap);
+         if (dump_blend) DumpFrame(swap);
+         swap->Present(0, flags);
+@@ -730,6 +934,7 @@ void PresenterLoop() {
+     {
+       std::lock_guard<std::recursive_mutex> imm(D3d11ImmediateLock());
+       D3d11Execute(main);
++      SharpenDraw(swap);
+       FpsOverlayDraw(swap);
+       if (!dump_blend) DumpFrame(swap);
+       swap->Present(interval, flags);
+@@ -816,11 +1021,13 @@ HLE_NAMED_X(kDll, "IDXGISwapChain::Present", DxgiSwapPresent, kCdecl, true) {
+   }
+   if (D3d11ExecuteBlended()) {
+     if (dump_blend) DumpFrame(swap);
++    SharpenDraw(swap);
+     FpsOverlayDraw(swap);
+     swap->Present(0, uint32_t(Arg(c, 2)));
+     PaceStatsRecord();
+   }
+   D3d11FlushRecorded();
++  SharpenDraw(swap);
+   FpsOverlayDraw(swap);
+   if (!dump_blend) DumpFrame(swap);
+   {
+-- 
+2.51.0.windows.1
+

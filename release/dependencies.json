@@ -19,9 +19,9 @@
       "required_head": "ebaf874d9f84bf2743f25c6186fc5acde72babb5",
       "commits_after_base": 47,
       "patch_directory": "patches/swarc",
-      "patch_count": 67,
-      "last_patch": "0067-win32-d3d11-ID-_D3D_SHADOW_SCALE-shadow-atlas-scale.patch",
-      "patched_tree": "e28c05510bafe3d499246ec404f6baabada3dfb9",
+      "patch_count": 68,
+      "last_patch": "0068-win32-dxgi-ID-_SHARPEN-contrast-adaptive-sharpening.patch",
+      "patched_tree": "ae7fd264e6c52bfc18d9309fbc7d54f8caf5e369",
       "publication_required": false
     },
     "wasmtime": {

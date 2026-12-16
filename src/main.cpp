@@ -59,6 +59,8 @@ void Usage() {
                "  --render-scale S  3D scene at S (0.5 to 2.0) of the screen size; above 1.0 supersamples (needs a restart); HUD stays full size\n"
                "         [--shadow-scale K]\n"
                "  --shadow-scale K  shadow map at K (0.5 to 4) times the size the Shadows setting picks (overrides the Config choice)\n"
+               "         [--sharpen S]\n"
+               "  --sharpen S       sharpen the finished frame, S from 0 (off) to 1 (overrides the Config choice)\n"
                "         [--set Name=Value]...\n"
                "  --set Name=Value  override a game setting (repeatable; last one wins)\n"
                "                    examples: Anisotropic=16, Shadow=High, DepthofField=Off,\n"
@@ -133,6 +135,14 @@ int main(int argc, char** argv) {
         return 2;
       }
       SetSwitch("FFXII_D3D_SHADOW_SCALE", std::to_string(k));
+    } else if (arg == "--sharpen" && i + 1 < argc) {
+      // SwARc dxgi.cpp: contrast-adaptive sharpening of the presented frame.
+      const double s = std::atof(argv[++i]);
+      if (!(s >= 0.0 && s <= 1.0)) {
+        std::cerr << "--sharpen takes 0 (off) to 1\n";
+        return 2;
+      }
+      SetSwitch("FFXII_SHARPEN", std::to_string(s));
     } else if (arg == "--no-overrides") {
       SetSwitch("FFXII_NO_OVERRIDES", "1");
     } else if (arg == "--no-native-mods") {
