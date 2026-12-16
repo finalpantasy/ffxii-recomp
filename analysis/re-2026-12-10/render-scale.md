@@ -50,3 +50,10 @@ Confidence: H = read in disassembly, M = inferred from strings + partial disasse
 2. Confirm which bit of the init flags (0x20001 at 0x6CBE02) is PFXINIT_ANTIALIAS / _TEMPORAL by reading the flag tests in 0x6FF900 around 0x704617 and 0x7051B7 (static, 10 min).
 3. B1: `--set Resolution=<2x window>`, check `[dxgi] CreateSwapChain` size and whether 0x1DD420 keeps it.
 4. Read param+0x48 (0x780) use in 0x6FF900 before scaling above 1920 wide.
+
+## Built and verified (design A)
+
+- `src/render_scale.cpp`: entry hook on BeginPostEffectScene (0x70B780). Each frame, before the original runs, it calls `SetRenderSceneViewportScale` (0x70D090) on the object at 0x2EA0B70 with sx = sy = scale, offsets 0. Begin is where the in-scene flag is set, so the call is always outside the Begin/End pair.
+- Switches: `--render-scale S` (0.5 to 1.0, otherwise exit 2), `RenderScale = S` in `ffxii_recomp.ini`, env `FFXII_RENDER_SCALE`. At 1.0 or unset no hook is installed.
+- Verified headless, muted, 800x600 low settings, from a save into the field: at 0.5 the log shows `first call 0.50 -> 00000000` and no FATAL; the scene is visibly softer while the HUD and minimap stay sharp. The 1.0 run installs no hook and has no FATAL. The PNG at 0.5 is smaller (760 KB against 914 KB), consistent with less scene detail.
+- Not measured: frame time at 0.5 against 1.0 (machine shared with other runs); no GPU counters.

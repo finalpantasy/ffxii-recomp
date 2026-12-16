@@ -10,6 +10,7 @@
 #include "resource_registry.h"
 #include "entry_trace.h"
 #include "overrides.h"
+#include "render_scale.h"
 #include "save_runtime.h"
 #include "settings.h"
 #include "text_mods.h"
@@ -53,6 +54,8 @@ void Usage() {
                "  --fps N           native frame rate, 60 or more (90, 120, 144, 165, 240):\n"
                "                    the game updates N times a second at unchanged speed;\n"
                "                    needs FrameLimit 60 in the game's settings\n"
+               "         [--render-scale S]\n"
+               "  --render-scale S  3D scene at S (0.5 to 1.0) of the screen size; HUD stays full size\n"
                "         [--set Name=Value]...\n"
                "  --set Name=Value  override a game setting (repeatable; last one wins)\n"
                "                    examples: Anisotropic=16, Shadow=High, DepthofField=Off,\n"
@@ -111,6 +114,14 @@ int main(int argc, char** argv) {
       mods_list = true;
     } else if (arg == "--settings-list") {
       settings_list = true;
+    } else if (arg == "--render-scale" && i + 1 < argc) {
+      // src/render_scale.cpp: scene resolution, 0.5 to 1.0 of the screen.
+      const double s = std::atof(argv[++i]);
+      if (!(s >= 0.5 && s <= 1.0)) {
+        std::cerr << "--render-scale takes 0.5 to 1.0\n";
+        return 2;
+      }
+      SetSwitch("FFXII_RENDER_SCALE", std::to_string(s));
     } else if (arg == "--no-overrides") {
       SetSwitch("FFXII_NO_OVERRIDES", "1");
     } else if (arg == "--no-native-mods") {
@@ -232,6 +243,7 @@ int main(int argc, char** argv) {
     ffxii::save::Install();
     ffxii::entry_trace::Install();
     ffxii::overrides::Install();
+    ffxii::render_scale::Install();
     ffxii::LoadNativeModules();
   };
   return recomp::RunProcess(game, exe.string(), game_dir.string(), game_args);
