@@ -42,3 +42,16 @@ bug, until a real save shows the same stop.
 - The 129 story values written only by event scripts have no map of their
   own; a static pass found no script-to-map link (`agent-story/evtstages.md`),
   so they are covered only when a map stage's events run through them.
+
+## Stall resolver (2026-12-16)
+
+`tools/storyrun/stallrun.sh <run> <port> <stalls.tsv> [secs per stage]` tries
+every placed talk object of a stalled stage (tp next to it, `talk`, B taps),
+about 20 s per object; `stalldrive.sh <run base> <port> <k> <secs>` runs every
+stalled row not yet in `stall-results.tsv`. First 15 stages: 3 advanced
+(190 grm_a03 by talk 10000C; 1338 enw_a03 and 1364 rwg_b01 were already past
+their value after the warp), 12 found no talk trigger (100, 120, 170, 175,
+210, 225, 1000, 1120, 1270, 1330, 1372, 1374), 0 crash, freeze or FATAL. Most
+stalls need a walk into a touch region, which the resolver does not try. An
+overnight pass over the remaining ~100 rows runs from run id 5320 on port 7940.
+Pick run ids not used before: `cheat/start2.sh` deletes `c<run>` first.
