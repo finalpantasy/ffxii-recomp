@@ -221,6 +221,7 @@ namespace {
 // once per path from the mod-merged copy or the archive original. Null when
 // the file cannot be read or does not match the retail layout. g_mu held.
 std::shared_ptr<const ffxii::text::Bytes> FpsMenuFile(const std::string& norm) {
+  const bool help = ffxii::fps_menu::IsHelpMenu(norm);
   static std::unordered_map<std::string, std::shared_ptr<const ffxii::text::Bytes>> built;
   const auto b = built.find(norm);
   if (b != built.end()) return b->second;
@@ -236,7 +237,7 @@ std::shared_ptr<const ffxii::text::Bytes> FpsMenuFile(const std::string& norm) {
     auto orig = std::make_shared<ffxii::text::Bytes>();
     if (g_vbf.IsOpen() && g_vbf.Read(norm, *orig, err)) src = orig;
   }
-  auto out = src ? ffxii::fps_menu::Patch(*src) : nullptr;
+  auto out = !src ? nullptr : help ? ffxii::fps_menu::PatchHelp(*src) : ffxii::fps_menu::Patch(*src);
   if (!out) std::fprintf(stderr, "[fps_menu] %s left as is\n", norm.c_str());
   return built[norm] = out;
 }
@@ -253,7 +254,7 @@ void f_0019AEE0(Ctx& c) {
   const std::string norm = ffxii::mods::Normalize(rel);
   const bool enabled = Init();
   std::shared_ptr<const ffxii::text::Bytes> fps_file =
-      ffxii::fps_menu::IsMenuCommand(norm) ? FpsMenuFile(norm) : nullptr;
+      (ffxii::fps_menu::IsMenuCommand(norm) || ffxii::fps_menu::IsHelpMenu(norm)) ? FpsMenuFile(norm) : nullptr;
   if (!enabled && !fps_file) return f_0019AEE0_lifted(c);
   static const bool log_all = recomp::Env("MODS_LOG") != nullptr;
   if (log_all) std::fprintf(stderr, "[mods] open %s\n", rel.c_str());
@@ -290,7 +291,7 @@ void f_0019AEE0(Ctx& c) {
   reader->position = 0;
   reader->cache = cache;
   ::ffxii::guest::At<::ffxii::guest::VbfEntry>(entry)->size = size;
-  g_open[r] = {f, std::move(mem), size, fps_file != nullptr};
+  g_open[r] = {f, std::move(mem), size, fps_file != nullptr && ffxii::fps_menu::IsMenuCommand(norm)};
   std::fprintf(stderr, "[mods] %s (%llu bytes%s)\n", path, static_cast<unsigned long long>(size),
                f ? "" : ", merged text");
   Return(c, r);
