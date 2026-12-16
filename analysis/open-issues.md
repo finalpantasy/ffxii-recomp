@@ -73,7 +73,7 @@ check FMV; verify on a 21:9 desktop or a 21:9 window (`ScreenMode=SM_WINDOW`, `W
 21:9 window check, 12-16 (c5478, WindowSize=1720*720 windowed, `--settings keep`, field from save 029): `[cfg]` = 1,
 mode 1720x720. The 3D view is Hor+ (wider, not stretched) and the HUD (minimap, party list) stays an unstretched,
 centred 16:9 column. A warp's fade to black and white fade-in both covered the full width (frames 0.25 s apart), so
-the 0x1D8B20 centre-only quad does not show on map changes. Still unchecked: FMV and cutscene framing at 21:9.
+the 0x1D8B20 centre-only quad does not show on map changes. The opening movie (New Game, c5479, same window) plays pillarboxed at 16:9 with black side bars, not stretched. Still unchecked: in-engine cutscene framing at 21:9 and a real 21:9 desktop.
 Fix 12-15 (`src/overrides.cpp`, entry hook 0x1DD120; `FFXII_ASPECT=retail` turns it off): the display aspect is width/height of
 the current mode in every screen mode, not only windowed. Checked: 21:9 window uiScaleX 0.75 (same as retail's windowed path,
 c4765), 4K borderless 1.0 (c4766), 0 FATAL. The case it changes (borderless/fullscreen on a 21:9 or 16:10 screen) needs such a
