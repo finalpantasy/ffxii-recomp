@@ -40,7 +40,7 @@ Waiting on kimi (owns the files): `coverage-run/reports/static-1210/` com-lifeti
 ## Coverage gaps (not known bugs)
 
 Story triggers that are not on map load (touch/talk/called-by-name), boss wins, bestiary/chain counters, bazaar, hunts,
-leader switch input, in-battle party swap: see coverage-audit.md rows marked open. Close them only after the bugs above.
+leader switch input: see coverage-audit.md rows marked open. Close them only after the bugs above.
 
 ## Parked
 
