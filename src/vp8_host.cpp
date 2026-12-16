@@ -94,7 +94,26 @@ double NowMs() {
 }
 
 // vpx_codec_decode(ctx, data, data_sz, user_priv, deadline)
+// FFXII_VP8_STATS=1: log movie frames decoded per 10 s of wall time (movie cadence check
+// at any frame rate; a 30 fps movie should show about 300 whatever the game's rate).
+void CountDecode() {
+  static const bool on = std::getenv("FFXII_VP8_STATS") != nullptr;
+  if (!on) return;
+  using clock = std::chrono::steady_clock;
+  static clock::time_point start = clock::now();
+  static uint64_t n = 0;
+  n++;
+  const double s = std::chrono::duration<double>(clock::now() - start).count();
+  if (s >= 10.0) {
+    std::fprintf(stderr, "[vp8host] %llu frames decoded in %.2f s (%.2f/s)\n",
+                 static_cast<unsigned long long>(n), s, double(n) / s);
+    n = 0;
+    start = clock::now();
+  }
+}
+
 void Decode(Ctx& c) {
+  CountDecode();
   const uint64_t ctx = c.rcx, data = c.rdx;
   const uint32_t size = uint32_t(c.r8);
   if (!Ours(ctx) || !data || !size) {
