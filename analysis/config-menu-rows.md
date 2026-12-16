@@ -170,3 +170,7 @@ resolution: soft edges without High's stair-stepping. Owner feedback 12-16: the 
 better than the sharp ones, so Soft + Ultra is the suggested high-end setting. Shots: c6720
 (High, Original), c6731 (Ultra, Original), c6732 (Ultra, Soft); crop in
 `build/compare/shadow-soft.png`. `--shadow-sharpness 3` sets it from the command line.
+
+## Resident text tables must not grow (2026-12-16)
+
+`menu_command.bin` and `help_menu.bin` are loaded at boot by the request runner 0x1A0CF0 into a buffer whose size (request +0x110) is preset to the original file size rounded up (0x16C0 for the English menu_command, 5,800 bytes). The mods Read hook clamps to that length, so a rebuilt file that is longer loses its tail, and strings past the buffer read the next heap block ("Graphical Qua" plus garbage). `St2Build` now falls back to a compact layout (shared tails and duplicates) when the normal layout is too long, and `fps_menu.cpp` `RebuildFitting` drops replacements from a fixed order until the file fits, logging each one it leaves as in the game. English menu_command now rebuilds to 5,788 bytes; help_menu cannot fit any of the six added help lines, so those stay as in the game. A cleaner fix would find the requester that presets +0x110 and enlarge it.

@@ -80,7 +80,7 @@ static void Synthetic() {
   CHECK(!Encode("{00}", false, b, err));
   CHECK(Encode("a{00}b", true, b, err));
   b.clear();
-  CHECK(!Encode("é", false, b, err));
+  CHECK(!Encode("☃", false, b, err));
   CHECK(!Encode("{1", false, b, err));
 
   Bytes hi = Enc("Hi"), yo = Enc("Yo");
@@ -101,6 +101,17 @@ static void Synthetic() {
   CHECK(Units(out, u, err));
   CHECK(u["s 0"] == (Bytes{'e', 'x', '0', '0', 'A', 0, 'b', 0, 0, 0}));
   CHECK(!Rebuild(st2, {{"s 3", "x"}}, out, err));
+  {
+    // A longer edit switches to the compact layout: duplicates stored once and
+    // tails shared, so the table stays within the original size.
+    auto z = [](const char* t) { Bytes b = Enc(t); b.push_back(0); return b; };
+    const Bytes big = MakeSt2({z("Settings"), z("ings"), z("Yo"), z("Yo"), z("Yo")});
+    CHECK(Rebuild(big, {{"s 2", "Yoyo"}}, out, err));
+    CHECK(out.size() <= big.size());
+    CHECK(Units(out, u, err));
+    CHECK(u["s 0"] == z("Settings") && u["s 1"] == z("ings") && u["s 2"] == z("Yoyo") && u["s 3"] == z("Yo") &&
+          u["s 4"] == z("Yo"));
+  }
   CHECK(!Rebuild(st2, {{"w 0 0", "x"}}, out, err));
 }
 

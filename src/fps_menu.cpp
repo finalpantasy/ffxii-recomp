@@ -27,6 +27,11 @@ int g_choice = 0;
 uint64_t g_label_addr = 0;
 size_t g_label_pos = 0, g_label_size = 0;  // in the patched file
 std::vector<uint8_t> g_term;               // the unit's terminator bytes
+// The bytes the label holds now (as read, then as last written). The game
+// reloads menu_command.bin at other addresses, sometimes without a read this
+// hook sees, so a remembered address can end up inside another string
+// ("Graphical Qua" + garbage, 2026-12-16): write only while it still matches.
+std::vector<uint8_t> g_now;
 
 std::string IniPath() { return recomp::platform::ExeDir() + "/ffxii_recomp.ini"; }
 
@@ -40,9 +45,41 @@ void WriteLabel(int fps) {
   if (!text::Encode(Label(fps), false, enc, err)) return;
   if (enc.size() + g_term.size() > g_label_size) return;
   uint8_t* p = recomp::g_guest_base + g_label_addr;
+  if (g_now.size() != g_label_size || std::memcmp(p, g_now.data(), g_label_size) != 0) {
+    g_label_addr = 0;  // moved or freed: wait for the next read
+    return;
+  }
   std::memset(p, 0, g_label_size);
   std::memcpy(p, enc.data(), enc.size());
   std::memcpy(p + enc.size(), g_term.data(), g_term.size());
+  g_now.assign(p, p + g_label_size);
+}
+
+// The game reads these resident text tables into buffers sized from the
+// archive's original file (menu_command.bin: 0x16C0 bytes for 5,800), so a
+// longer table loses its tail: strings there point past the buffer and show
+// garbage ("Graphical Qua" + a stray glyph, 2026-12-16). text::Rebuild packs
+// a grown table tightly; if it still does not fit, replacements are dropped
+// from the end of `order` (least needed first) until it does.
+bool RebuildFitting(const char* what, const text::Bytes& original, text::Replacements rep,
+                    const std::vector<std::string>& order, text::Bytes& out) {
+  std::string err;
+  size_t next = order.size();
+  for (;;) {
+    if (!text::Rebuild(original, rep, out, err)) {
+      std::fprintf(stderr, "[fps_menu] %s: %s\n", what, err.c_str());
+      return false;
+    }
+    if (out.size() <= original.size()) return true;
+    if (next == 0) break;
+    const std::string& k = order[--next];
+    if (rep.erase(k))
+      std::fprintf(stderr, "[fps_menu] %s: %zu bytes over %zu, leaving %s as in the game\n", what, out.size(),
+                   original.size(), k.c_str());
+  }
+  std::fprintf(stderr, "[fps_menu] %s: %zu bytes over %zu; using the game's own text\n", what, out.size(),
+               original.size());
+  return false;
 }
 
 }  // namespace
@@ -126,10 +163,13 @@ std::shared_ptr<const text::Bytes> Patch(const text::Bytes& original, const std:
   auto out = std::make_shared<text::Bytes>();
   text::Replacements rep = config_rows::MenuStrings(lang);
   rep[kUnit] = kWidest;
-  if (!text::Rebuild(original, rep, *out, err)) {
-    std::fprintf(stderr, "[fps_menu] cannot widen the label: %s\n", err.c_str());
-    return nullptr;
-  }
+  // Most needed first: the widened rate label and the row names, then the
+  // choice labels of the main-page rows.
+  const std::vector<std::string> order = {kUnit,   "s 286", "s 287", "s 292", "s 240", "s 241", "s 242",
+                                          "s 235", "s 236", "s 237", "s 238", "s 231", "s 232", "s 233",
+                                          "s 234"};
+  if (!RebuildFitting("menu_command.bin", original, rep, order, *out)) return nullptr;
+  if (!text::Units(*out, units, err) || !units.count(kUnit)) return nullptr;
   text::RawUnits now;
   text::Bytes widest;
   if (!text::Units(*out, now, err) || !text::Encode(kWidest, false, widest, err)) return nullptr;
@@ -148,6 +188,7 @@ void OnRead(uint64_t dst, uint64_t pos, uint64_t n) {
   std::lock_guard lock(g_mu);
   if (!g_label_size || g_label_pos < pos || g_label_pos + g_label_size > pos + n) return;
   g_label_addr = dst + (g_label_pos - pos);
+  g_now.assign(recomp::g_guest_base + g_label_addr, recomp::g_guest_base + g_label_addr + g_label_size);
   // Show the current choice; before the menu sets one, the saved or running
   // rate (the game field is 1 whenever this label is shown).
   int fps = g_choice;
@@ -172,10 +213,8 @@ std::shared_ptr<const text::Bytes> PatchHelp(const text::Bytes& original, const 
   text::RawUnits units;
   if (!text::Units(original, units, err) || !units.count("s 339")) return nullptr;
   auto out = std::make_shared<text::Bytes>();
-  if (!text::Rebuild(original, config_rows::HelpStrings(lang), *out, err)) {
-    std::fprintf(stderr, "[render_scale] cannot patch help text: %s\n", err.c_str());
-    return nullptr;
-  }
+  const std::vector<std::string> order = {"s 339", "s 304", "s 305", "s 306", "s 319", "s 322"};
+  if (!RebuildFitting("help_menu.bin", original, config_rows::HelpStrings(lang), order, *out)) return nullptr;
   return out;
 }
 

@@ -161,6 +161,54 @@ void LayOut(const std::vector<Unit>& old, const std::vector<Bytes>& now, size_t 
   }
 }
 
+// Compact layout for st2e tables an edit made longer: every distinct string
+// is stored once, and a string that is the tail of a longer one points into
+// it (strings are read up to their terminator). Some loaders size the buffer
+// from the archive's original file (menu_command.bin is read into 0x16C0
+// bytes, 2026-12-16), so a longer table would overflow the game's heap block.
+// Strings in the 16-bit EX00 form are only shared whole. Replaced strings
+// (`own`) keep storage of their own, since the recomp may rewrite them in
+// guest memory (the frame-rate label, fps_menu.cpp).
+void LayOutCompact(const std::vector<Bytes>& now, const std::vector<bool>& own, size_t table, Bytes& body,
+                   std::vector<uint32_t>& offs) {
+  static const Bytes ex00 = {0x65, 0x78, 0x30, 0x30};  // "ex00"
+  auto wide = [&](const Bytes& b) { return b.size() >= 4 && std::equal(ex00.begin(), ex00.end(), b.begin()); };
+  std::vector<size_t> order(now.size());
+  for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return now[a].size() > now[b].size(); });
+  std::map<Bytes, uint32_t> placed;
+  std::vector<std::pair<const Bytes*, uint32_t>> hosts;  // narrow strings stored so far
+  offs.assign(now.size(), 0);
+  for (size_t i : order) {
+    const Bytes& b = now[i];
+    if (own[i]) {
+      offs[i] = uint32_t(table + body.size());
+      body.insert(body.end(), b.begin(), b.end());
+      continue;
+    }
+    if (auto it = placed.find(b); it != placed.end()) {
+      offs[i] = it->second;
+      continue;
+    }
+    uint32_t at = 0;
+    bool found = false;
+    if (!wide(b))
+      for (const auto& [h, o] : hosts)
+        if (h->size() >= b.size() && std::equal(b.begin(), b.end(), h->end() - std::ptrdiff_t(b.size()))) {
+          at = o + uint32_t(h->size() - b.size());
+          found = true;
+          break;
+        }
+    if (!found) {
+      at = uint32_t(table + body.size());
+      body.insert(body.end(), b.begin(), b.end());
+      if (!wide(b)) hosts.emplace_back(&b, at);
+    }
+    placed.emplace(b, at);
+    offs[i] = at;
+  }
+}
+
 bool EbpBuild(const Bytes& d, const std::map<size_t, Bytes>& rep, Bytes& out, std::string& err) {
   uint32_t t = 0;
   std::vector<Unit> old;
@@ -269,6 +317,12 @@ bool St2Build(const Bytes& d, const std::map<size_t, Bytes>& rep, Bytes& out, st
   Bytes body;
   std::vector<uint32_t> offs;
   LayOut(old, now, table, Bytes{}, body, offs);
+  if (tab + table + body.size() > d.size()) {
+    body.clear();
+    std::vector<bool> own(n, false);
+    for (const auto& [i, b] : rep) own[i] = true;
+    LayOutCompact(now, own, table, body, offs);
+  }
   out.assign(d.begin(), d.begin() + tab);
   Add32(out, uint32_t(n));
   for (uint32_t o : offs) Add32(out, o);
