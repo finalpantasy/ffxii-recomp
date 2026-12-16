@@ -157,9 +157,8 @@ shadows. Findings:
   halved the radius), c6705 (Sharpest), c6706 (Ultra + Sharp). Sharp and Sharpest at Ultra show
   some stair-stepping on the edges. Menu: c6709 shows the row, its help line and choices, and
   stepping it logged sharpness 1 and 2 and wrote the ini. c6710 loaded Sharpest
-  (half radius plus one tap) from the ini at start: crisp edges without the stair-stepping. Not
-  shot: the live change in the field after leaving the menu (the same `Sharp()` read per upload
-  as the start path).
+  (half radius plus one tap) from the ini at start: crisp edges without the stair-stepping. c6711
+  changed it to Sharpest in the menu mid-game: the next field shot had the crisp edge at once.
 - `FFXII_D3D_SHADOW_POKE="1380i0,1472f0"` (research only) overwrites fields of every copy by
   decimal offset, `i` int or `f` float; it acts only while the atlas is scaled or Sharpness is on.
 - Shadow Distance, still open: the cascade matrices are at the start of the block and 0x548 is
