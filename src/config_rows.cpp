@@ -11,6 +11,7 @@
 #include "config_rows.h"
 
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -32,6 +33,11 @@
 #include "runtime/platform.h"
 #include "x86/lifted.h"
 #include "x86/runtime.h"
+
+namespace recomp {
+// SwARc kernel32: HeapAlloc on the guest process heap (win32/kernel32_state.h).
+uint64_t HeapAllocProcess(uint64_t size, bool zero);
+}  // namespace recomp
 
 namespace recomp::hle {
 // SwARc dxgi.cpp: 1 shows the frame-rate overlay, 0 hides it, -1 follows FFXII_FPS_OVERLAY.
@@ -485,6 +491,109 @@ int Interp() {
 
 uint8_t* Guest(uint64_t va) { return recomp::g_guest_base + va; }
 
+// ---- Field of View row (borrowed main-page id 0x1C) ----
+// Every camera the renderer draws with is copied into one of eight slots at 0x2097300
+// (stride 0x110, fov angles in radians at +0x28 and +0x2C) or the single camera at 0x2097B80
+// (+0x08, +0x0C). Widening those values widens the 3D view, and the HUD markers over the
+// characters follow, because they are projected from the same slots (analysis/camera-fov.md).
+// The game does not rewrite a slot every frame, so each value is shadowed: a value other than
+// the one written here is the game's new angle, and the scaled angle 2*atan(k*tan(a/2)) goes
+// back in its place. k = 1 puts the game's own angles back.
+constexpr uint8_t kFovRow = 0x1C;
+constexpr uint16_t kFovLabel = 1241, kFovHelp = 3319;  // "s 241", help "s 319": empty in retail
+constexpr uint16_t kFovChoiceLabel[] = {1235, 1236, 1237, 1238};  // "s 235".."s 238"
+// Four choices: a fifth would run off the right edge of the page.
+constexpr float kFovSteps[] = {1.0f, 1.15f, 1.3f, 1.5f};
+constexpr int kFovCount = 4;
+constexpr uint64_t kFovFrame = 0x259820, kMainGetWrap = 0x240330, kMainSetWrap = 0x240750;
+std::atomic<float> g_fov{-1.0f};
+recomp::GuestFn g_fov_frame = nullptr, g_get_wrap = nullptr, g_set_wrap = nullptr;
+
+float FovScale() {
+  float k = g_fov.load();
+  if (k < 0) {
+    const char* e = Env("FFXII_FOV");
+    const std::string v = e ? std::string(e) : IniGet("FieldOfView");
+    k = v.empty() ? 1.0f : float(std::atof(v.c_str()));
+    if (!(k >= 0.5f && k <= 2.0f)) k = 1.0f;
+    g_fov = k;
+  }
+  return k;
+}
+
+int FovIndex() {
+  const float k = FovScale();
+  int best = 0;
+  for (int i = 1; i < kFovCount; i++)
+    if (std::fabs(kFovSteps[i] - k) < std::fabs(kFovSteps[best] - k)) best = i;
+  return best;
+}
+
+void SetFov(int i) {
+  if (i < 0 || i >= kFovCount) return;
+  g_fov = kFovSteps[i];
+  char buf[16];
+  std::snprintf(buf, sizeof buf, "%g", kFovSteps[i]);
+  IniSet("FieldOfView", buf);
+  std::fprintf(stderr, "[config_rows] field of view %s\n", buf);
+}
+
+struct FovShadow {
+  float base = 0, put = 0;
+  bool have = false;
+};
+FovShadow g_fov_shadow[18];
+
+uint64_t FovAddr(int i) {
+  return i < 16 ? 0x2097300ull + 0x110ull * (i / 2) + 0x28 + 4 * (i % 2) : 0x2097B88ull + 4 * (i - 16);
+}
+
+void ApplyFov() {
+  const float k = FovScale();
+  for (int i = 0; i < 18; i++) {
+    float* p = reinterpret_cast<float*>(recomp::g_guest_base + FovAddr(i));
+    FovShadow& s = g_fov_shadow[i];
+    const float v = *p;
+    if (!(v > 0.05f && v < 3.0f)) {
+      s.have = false;
+      continue;
+    }
+    if (!s.have || v != s.put) {
+      if (!s.have && k == 1.0f) continue;  // nothing written here yet
+      s.base = v;
+      s.have = true;
+    }
+    float w = k == 1.0f ? s.base : 2.0f * std::atan(k * std::tan(s.base * 0.5f));
+    if (w > 3.0f) w = 3.0f;
+    s.put = w;
+    if (v != w) *p = w;
+  }
+}
+
+void FovFrame(Ctx& c) {
+  ApplyFov();
+  g_fov_frame(c);
+  ApplyFov();
+}
+
+// 0x240330 and 0x240750 turn some ids' values around (0x1C's among them), so the row is
+// served at those wrappers, the only callers of get and set.
+void GetWrap(Ctx& c) {
+  if (uint32_t(c.ecx) != kFovRow) return g_get_wrap(c);
+  const int32_t v = FovIndex();
+  std::memcpy(recomp::g_guest_base + c.rdx, &v, 4);
+  c.rsp += 8;
+}
+
+void SetWrap(Ctx& c) {
+  if (uint32_t(c.ecx) != kFovRow) return g_set_wrap(c);
+  int32_t v;
+  std::memcpy(&v, recomp::g_guest_base + c.rdx, 4);
+  if (v != FovIndex()) SetFov(v);
+  c.rsp += 8;
+}
+
+
 void PutEntry(uint8_t* e, uint8_t id, uint16_t label, uint16_t help) {
   e[0] = id;
   e[1] = 0;
@@ -493,7 +602,8 @@ void PutEntry(uint8_t* e, uint8_t id, uint16_t label, uint16_t help) {
 }
 
 // Rewrites the records once, before the first Config page is built. Returns false and
-// changes nothing if they are not the retail layout.
+// changes nothing if they are not the retail layout. Record 0 has room for one more row only,
+// so it moves to a larger copy on the process heap; every reader goes through the table.
 bool PatchMainRecords() {
   auto rec = [](unsigned id) {
     uint64_t p;
@@ -505,34 +615,45 @@ bool PatchMainRecords() {
     std::memcpy(&n, Guest(r + 2), 2);
     return n;
   };
-  const uint64_t row = rec(kInterpRow), lists[] = {rec(0), rec(2)};
+  const uint64_t row = rec(kInterpRow), fov = rec(kFovRow), lists[] = {rec(0), rec(2)};
   if (!row || Guest(row)[0] != 0x0C || count(row) != 0) return false;
+  if (!fov || Guest(fov)[0] != 0x08) return false;
   int at[2];
   for (int i = 0; i < 2; i++) {
     const uint64_t r = lists[i];
     const uint16_t n = r ? count(r) : 28;
     at[i] = -1;
-    if (n >= 28) return false;
+    if (n > (i == 0 ? 27 : 26)) return false;  // record 2 grows in place
     for (int k = 0; k < n; k++) {
       const uint8_t id = Guest(r + 4 + 6 * k)[0];
-      if (id == kInterpRow) return false;
+      if (id == kInterpRow || id == kFovRow) return false;
       if (id == kInsertAfter) at[i] = k + 1;
     }
     if (at[i] < 0) return false;
   }
+  const uint64_t big = recomp::HeapAllocProcess(4 + 6 * 30, true);
+  if (!big) return false;
+  std::memcpy(Guest(big), Guest(lists[0]), 4 + 6u * count(lists[0]));
+  std::memcpy(Guest(kMainTable), &big, 8);
+  const uint64_t dst[] = {big, lists[1]};
   Guest(row)[0] = 2;  // option row; byte +1 (cursor slot) is already its own id
   const uint16_t two = 2;
   std::memcpy(Guest(row + 2), &two, 2);
   PutEntry(Guest(row + 4), 0x3F, 1058, kInterpHelp);   // Off
   PutEntry(Guest(row + 10), 0x3F, 1057, kInterpHelp);  // On
+  Guest(fov)[0] = 2;
+  const uint16_t nf = kFovCount;
+  std::memcpy(Guest(fov + 2), &nf, 2);
+  for (int i = 0; i < kFovCount; i++) PutEntry(Guest(fov + 4 + 6 * i), 0x3F, kFovChoiceLabel[i], kFovHelp);
   for (int i = 0; i < 2; i++) {
-    const uint64_t r = lists[i];
+    const uint64_t r = dst[i];
     const uint16_t n = count(r);
     uint8_t* base = Guest(r + 4);
-    std::memmove(base + 6 * (at[i] + 1), base + 6 * at[i], 6u * (n - at[i]));
+    std::memmove(base + 6 * (at[i] + 2), base + 6 * at[i], 6u * (n - at[i]));
     PutEntry(base + 6 * at[i], kInterpRow, kInterpLabel, kInterpHelp);
-    const uint16_t n1 = uint16_t(n + 1);
-    std::memcpy(Guest(r + 2), &n1, 2);
+    PutEntry(base + 6 * (at[i] + 1), kFovRow, kFovLabel, kFovHelp);
+    const uint16_t n2 = uint16_t(n + 2);
+    std::memcpy(Guest(r + 2), &n2, 2);
   }
   return true;
 }
@@ -559,7 +680,8 @@ void MainSet(Ctx& c) {
 
 text::Replacements MenuStrings() {
   return {{"s 286", "Render Scale"}, {"s 287", "FPS Overlay"}, {"s 292", "Renderer"},
-          {"s 240", "Frame Interpolation"}};
+          {"s 240", "Frame Interpolation"}, {"s 241", "Field of View"},
+          {"s 235", "100%"}, {"s 236", "115%"}, {"s 237", "130%"}, {"s 238", "150%"}};
 }
 
 text::Replacements HelpStrings() {
@@ -569,7 +691,8 @@ text::Replacements HelpStrings() {
                     "Above 100% takes effect at the next start."},
           {"s 305", "Show the frame rate in the top-left corner."},
           {"s 306", "Show a blended frame between each two frames, doubling the frame rate "
-                    "shown at a Frame Rate Limit of 60 or less. Takes effect at the next start."}};
+                    "shown at a Frame Rate Limit of 60 or less. Takes effect at the next start."},
+          {"s 319", "Widen the camera's view. 100% is the original game."}};
 }
 
 bool DxvkPresent() {
@@ -638,9 +761,14 @@ void Install() {
                   recomp::SetEntryHook(kSet, Set, &g_set) &&
                   recomp::SetEntryHook(kText, Text, &g_text);
   const bool main = PatchMainRecords() && recomp::SetEntryHook(kMainGet, MainGet, &g_main_get) &&
-                    recomp::SetEntryHook(kMainSet, MainSet, &g_main_set);
+                    recomp::SetEntryHook(kMainSet, MainSet, &g_main_set) &&
+                    recomp::SetEntryHook(kMainGetWrap, GetWrap, &g_get_wrap) &&
+                    recomp::SetEntryHook(kMainSetWrap, SetWrap, &g_set_wrap);
+  const bool fov = recomp::SetEntryHook(kFovFrame, FovFrame, &g_fov_frame);
+  if (FovScale() != 1.0f) std::fprintf(stderr, "[config_rows] field of view %g\n", FovScale());
   std::fprintf(stderr, "[config_rows] %s\n", ok ? "Renderer, Render Scale, FPS Overlay rows" : "not installed");
-  std::fprintf(stderr, "[config_rows] main page: %s\n", main ? "Frame Interpolation row" : "records not as expected, row not added");
+  std::fprintf(stderr, "[config_rows] main page: %s\n", main ? "Frame Interpolation and Field of View rows" : "records not as expected, rows not added");
+  if (!fov) std::fprintf(stderr, "[config_rows] field of view hook not installed\n");
 }
 
 }  // namespace ffxii::config_rows

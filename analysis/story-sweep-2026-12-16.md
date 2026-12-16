@@ -63,4 +63,11 @@ their value after the warp), 12 found no talk trigger (100, 120, 170, 175,
 210, 225, 1000, 1120, 1270, 1330, 1372, 1374), 0 crash, freeze or FATAL. Most
 stalls need a walk into a touch region, which the resolver does not try. An
 overnight pass over the remaining ~100 rows runs from run id 5320 on port 7940.
+
+The pass ended with 63 rows:
+18 advanced and 45 found no talk trigger, with 0 crash, freeze or FATAL in all 63. Of the 18,
+13 were already past their value after the warp, 3 advanced by talking to object 100003
+(1180 alc_z01, 1550 alc_z02, 1570 rbn_a13), one by 10000B (2150 mrm_e01) and one by 10000C
+(190 grm_a03). The 45 no-trigger rows need a walk into a touch region or a battle; that is a
+harness reach limit, not a recomp fault, and no stage showed a recomp bug.
 Pick run ids not used before: `cheat/start2.sh` deletes `c<run>` first.

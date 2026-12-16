@@ -136,3 +136,12 @@ logged that the setting was skipped and ran at a native 119.9 fps. Neither run l
 
 Record 0 is now full. A further row needs check 4 (repoint `table[0]` to a larger copy) or a second
 borrowed id. The title-screen variant (record 1) is unchanged.
+
+## Second row: Field of View (2026-12-16)
+Id 0x1C (type 8 record, get/set cases, in no list) is the second borrowed id. Its record becomes a
+type-2 row with four choices (`[0x3F, label 1235-1238, help 3319]`), inserted after Frame
+Interpolation. Record 0 is moved to a larger copy on the guest process heap (check 4: table[0]
+repointed, 29 rows), and record 2 grows in place to 26. Because the wrappers 0x240330 and 0x240750
+apply byte-map case 2 to id 0x1C, the row is served by entry hooks on those wrappers. Verified
+in c6630: the row renders with its labels, the cursor reaches it and wraps past the 29th row, and
+steps apply at once. Details in `camera-fov.md`.

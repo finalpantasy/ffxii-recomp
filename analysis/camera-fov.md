@@ -29,10 +29,35 @@ dev port (runs c6624-c6627, Medium save, field, 1024x768, hidden and muted).
    1.05 widened the scene AND moved the HP bars with the characters (c6627 tbl.png). The
    values persist (the game does not rewrite them every frame).
 
-## Next step for an option
-Find the reader that turns the table fov into the PhyreEngine camera fov (+0x760) and the HUD
-projection, and scale there; or keep a per-frame shadow of the table entries (new game value
--> store base, write base * k). Then a Config row: the main page is full and the Graphics page
-has no free slot, so it would extend an existing row (as Shadows and Post-Process AA do) or
-borrow a title-only id (`analysis/config-menu-rows.md`). Check event cameras (they may write
-their own fov) and the battle camera before shipping.
+3. Only the render camera slots: eight slots at 0x2097300 + i * 0x110 (fov pair at +0x28 and
+   +0x2C, cot at +0x30; 0x25A2C0 copies a 0xD0-byte camera into slot + 0x20) and the single
+   camera at 0x2097B80 (fov pair at +0x08/+0x0C). Writing 1.05 to those 18 values alone widened
+   the scene with the HP bars still over the characters (c6628). The slot is chosen per frame by
+   0x259820 (it stores the current slot pointer at 0x20972F0 and calls 0x3829D0).
+
+## The option (2026-12-16)
+`src/config_rows.cpp` implements way 3. An entry hook on 0x259820 shadows the 18 values before
+and after the original: a value other than the one last written is the game's new angle, which
+becomes the base, and 2 * atan(k * tan(base / 2)) is written back (k scales the view's width and
+height). k = 1 writes the bases back, so the change applies and reverts live. The cot at +0x30 is
+left alone; the scene and the HUD follow the fov values.
+
+- Config main page row **Field of View** (borrowed id 0x1C, after Frame Interpolation): 100%,
+  115%, 130%, 150%. A fifth choice runs off the right edge of the page. Saved as `FieldOfView`
+  in `ffxii_recomp.ini`; `--fov K` (0.5 to 2) overrides it. Id 0x1C had a get/set case and a
+  record of type 8 but sat in no list. The wrappers 0x240330/0x240750, the only callers of get
+  and set, would invert its value (byte map case 2), so the row is served at the wrappers.
+- Record 0 had room for one more row only, so `PatchMainRecords()` copies it to a 184-byte block
+  on the guest process heap and points table[0] at the copy; record 2 grows in place. The cursor
+  passes the bottom of the 29-row page and wraps to the top (c6630).
+- Verified (c6630, field, 1024x768): 130% from the ini widened the view with the HP bars over
+  the characters; stepping the row (then five choices) to 120%, 110% and 100% applied at once, 100% matched the default
+  frame, and the ini was rewritten. No FATAL.
+- At 150% (four-choice build, 800x600): the field with the battle menu open on map 0xFD (c6631;
+  the foes were pinned out of reach, so no foe markers were checked), a dungeon floor on map 0x45B
+  (c6632) and an event message screen with its event camera on map 0x121, story 100 (c6634) all
+  drew correctly, with the party's HP bars over the characters. No FATAL in any run. Not checked:
+  a full in-engine cutscene with moving event cameras, foe target markers in an engaged battle,
+  and the title-screen Config variant (record 1, unchanged).
+- The wider view draws more of each set; event cameras framed for the original angle may show
+  set edges at 150%. 100% stays exactly the original.

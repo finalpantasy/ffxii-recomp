@@ -61,6 +61,8 @@ void Usage() {
                "  --shadow-scale K  shadow map at K (0.5 to 4) times the size the Shadows setting picks (overrides the Config choice)\n"
                "         [--sharpen S]\n"
                "  --sharpen S       sharpen the finished frame, S from 0 (off) to 1 (overrides the Config choice)\n"
+               "         [--fov K]\n"
+               "  --fov K           widen the camera view K (0.5 to 2) times; 1 is the original (overrides the Config choice)\n"
                "         [--set Name=Value]...\n"
                "  --set Name=Value  override a game setting (repeatable; last one wins)\n"
                "                    examples: Anisotropic=16, Shadow=High, DepthofField=Off,\n"
@@ -143,6 +145,14 @@ int main(int argc, char** argv) {
         return 2;
       }
       SetSwitch("FFXII_SHARPEN", std::to_string(s));
+    } else if (arg == "--fov" && i + 1 < argc) {
+      // src/config_rows.cpp: field of view, as a multiple of the view's width.
+      const double k = std::atof(argv[++i]);
+      if (!(k >= 0.5 && k <= 2.0)) {
+        std::cerr << "--fov takes 0.5 to 2\n";
+        return 2;
+      }
+      SetSwitch("FFXII_FOV", std::to_string(k));
     } else if (arg == "--no-overrides") {
       SetSwitch("FFXII_NO_OVERRIDES", "1");
     } else if (arg == "--no-native-mods") {
