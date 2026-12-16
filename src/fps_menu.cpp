@@ -10,7 +10,7 @@
 #include <sstream>
 #include <vector>
 
-#include "render_scale.h"
+#include "config_rows.h"
 #include "runtime/platform.h"
 #include "x86/lifted.h"
 
@@ -27,29 +27,6 @@ int g_choice = 0;
 uint64_t g_label_addr = 0;
 size_t g_label_pos = 0, g_label_size = 0;  // in the patched file
 std::vector<uint8_t> g_term;               // the unit's terminator bytes
-
-// The Render Scale value label (string 304, the retired "Double Buffer").
-struct Label2 {
-  size_t pos = 0, size = 0;
-  uint64_t addr = 0;
-  std::vector<uint8_t> term;
-};
-Label2 g_rs;
-constexpr const char* kRsUnit = "s 304";
-constexpr const char* kRsWidest = "200%";
-
-// Writes `text` over the Render Scale label. g_mu held.
-void WriteRs(const std::string& text) {
-  if (!g_rs.addr) return;
-  text::Bytes enc;
-  std::string err;
-  if (!text::Encode(text, false, enc, err)) return;
-  if (enc.size() + g_rs.term.size() > g_rs.size) return;
-  uint8_t* p = recomp::g_guest_base + g_rs.addr;
-  std::memset(p, 0, g_rs.size);
-  std::memcpy(p, enc.data(), enc.size());
-  std::memcpy(p + enc.size(), g_rs.term.data(), g_rs.term.size());
-}
 
 std::string IniPath() { return recomp::platform::ExeDir() + "/ffxii_recomp.ini"; }
 
@@ -140,7 +117,9 @@ std::shared_ptr<const text::Bytes> Patch(const text::Bytes& original) {
   if (std::search(u->second.begin(), u->second.end(), sixty.begin(), sixty.end()) == u->second.end())
     return nullptr;
   auto out = std::make_shared<text::Bytes>();
-  if (!text::Rebuild(original, {{kUnit, kWidest}, {"s 303", "Render Scale"}, {kRsUnit, kRsWidest}}, *out, err)) {
+  text::Replacements rep = config_rows::MenuStrings();
+  rep[kUnit] = kWidest;
+  if (!text::Rebuild(original, rep, *out, err)) {
     std::fprintf(stderr, "[fps_menu] cannot widen the label: %s\n", err.c_str());
     return nullptr;
   }
@@ -154,28 +133,12 @@ std::shared_ptr<const text::Bytes> Patch(const text::Bytes& original) {
   g_label_pos = size_t(at - out->begin());
   g_label_size = unit.size();
   g_term.assign(unit.begin() + widest.size(), unit.end());
-  {
-    text::Bytes w2;
-    const auto u2 = now.find(kRsUnit);
-    if (u2 == now.end() || !text::Encode(kRsWidest, false, w2, err)) return nullptr;
-    const text::Bytes& unit2 = u2->second;
-    const auto at2 = std::search(out->begin(), out->end(), unit2.begin(), unit2.end());
-    if (at2 == out->end() || unit2.size() < w2.size()) return nullptr;
-    g_rs.pos = size_t(at2 - out->begin());
-    g_rs.size = unit2.size();
-    g_rs.term.assign(unit2.begin() + w2.size(), unit2.end());
-    g_rs.addr = 0;
-  }
   g_label_addr = 0;
   return out;
 }
 
 void OnRead(uint64_t dst, uint64_t pos, uint64_t n) {
   std::lock_guard lock(g_mu);
-  if (g_rs.size && g_rs.pos >= pos && g_rs.pos + g_rs.size <= pos + n) {
-    g_rs.addr = dst + (g_rs.pos - pos);
-    WriteRs(render_scale::MenuLabel());
-  }
   if (!g_label_size || g_label_pos < pos || g_label_pos + g_label_size > pos + n) return;
   g_label_addr = dst + (g_label_pos - pos);
   // Show the current choice; before the menu sets one, the saved or running
@@ -188,12 +151,7 @@ void OnRead(uint64_t dst, uint64_t pos, uint64_t n) {
   WriteLabel(fps);
 }
 
-void RelabelRenderScale() {
-  std::lock_guard lock(g_mu);
-  WriteRs(render_scale::MenuLabel());
-}
-
-// The help line of the retired Display Buffer row (string 344 of help_menu.bin).
+// Help lines of the rows added in config_rows.cpp (help_menu.bin).
 bool IsHelpMenu(const std::string& path) {
   static const std::string head = "ps2data/image/ff12/test_battle/";
   static const std::string tail = "/binaryfile/help_menu.bin";
@@ -205,11 +163,9 @@ bool IsHelpMenu(const std::string& path) {
 std::shared_ptr<const text::Bytes> PatchHelp(const text::Bytes& original) {
   std::string err;
   text::RawUnits units;
-  if (!text::Units(original, units, err) || !units.count("s 344")) return nullptr;
+  if (!text::Units(original, units, err) || !units.count("s 339")) return nullptr;
   auto out = std::make_shared<text::Bytes>();
-  if (!text::Rebuild(original,
-                     {{"s 344", "Scene resolution. Above 100% applies at the next start."}},
-                     *out, err)) {
+  if (!text::Rebuild(original, config_rows::HelpStrings(), *out, err)) {
     std::fprintf(stderr, "[render_scale] cannot patch help text: %s\n", err.c_str());
     return nullptr;
   }

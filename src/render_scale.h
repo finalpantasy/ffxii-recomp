@@ -12,9 +12,11 @@ namespace ffxii::render_scale {
 void Install();
 void ResolveSupersample();
 
-// Config > Graphics Settings > Render Scale: the retired Display Buffer row.
-// Steps the choice (50, 75, 100, 125, 150, 200 percent); down steps back.
-void MenuStep(bool down);
+// Config > Graphics Settings > Render Scale row (src/config_rows.cpp): choices
+// 50, 75, 100, 125, 150, 200 percent; above 100% applies at the next start.
+int Choice();
+int ChoiceCount();
+void SetChoice(int index);
 // Label of the current choice, such as "75%".
 std::string MenuLabel();
 
