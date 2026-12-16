@@ -19,9 +19,9 @@
       "required_head": "ebaf874d9f84bf2743f25c6186fc5acde72babb5",
       "commits_after_base": 47,
       "patch_directory": "patches/swarc",
-      "patch_count": 61,
-      "last_patch": "0061-Win32-SRW-based-waits-spinning-critical-sections-per.patch",
-      "patched_tree": "10a4849757c625e75ac6bf4e9586ff4165fc1384",
+      "patch_count": 63,
+      "last_patch": "0063-Win32-D3D11-texture-replacement-by-content-hash.patch",
+      "patched_tree": "45dcb88456999ef1f02250335ceb48ebf9049778",
       "publication_required": false
     },
     "wasmtime": {
