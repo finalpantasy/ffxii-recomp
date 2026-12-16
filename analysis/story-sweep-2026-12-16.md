@@ -25,6 +25,15 @@ story can be played through: most stages wait for a talk or touch trigger the
 runner does not walk to (field-stall), which is harness reach, not a recomp
 bug, until a real save shows the same stop.
 
+## Release-series exe (2026-12-16)
+
+The same sweep on `ffxii_recomp-rel64.exe`, built from the release patch series
+(0001-0064), covered all 138 stages (runs c5400-c5452, rows `run-54*.tsv`):
+33 advanced, 40 field-stall, 46 battle-stall, 19 timeout, 4 session-cap. No
+crash, freeze, FATAL, unimplemented instruction or missing handler in any log.
+The stalls are the same runner limits as above (story triggers that need a
+talk or a walk the runner does not do), not game faults.
+
 ## Runner problems found and fixed during the sweep
 
 - Session clock started after boot, so the 590 s cap killed games mid-stage
