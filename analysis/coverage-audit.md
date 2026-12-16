@@ -135,15 +135,15 @@ printed FATAL, hit `recomp::Unimplemented`, or printed an `audit:` line.
 | scenario | script (run) | reached? (frame evidence) | result |
 |---|---|---|---|
 | Battle: walk, zone change, target, fight | `cov-battle1` (b1) | yes: panther target list at 6600, combat log, spell effects and party HP falling (Basch 2781 to 2683) at 6900 | clean |
-| Battle menu commands 0-4 (Magicks, Mist, Gambits, Items) | `cov-battle2/3` (b2, b3) | not shown: b2 dumped 1 frame, b3 was stopped at 3 frames | open |
+| Battle menu commands 0-4 (Magicks, Mist, Gambits, Items) | `cov-battle2/3` (b2, b3) | not shown: b2 dumped 1 frame, b3 was stopped at 3 frames | superseded: clean in go7, go9, dev4, dev10 (rows below) |
 | Zone change (field to ruin) | `cov-battle1` (b1) | yes: fade 4800, new zone 5100 | clean |
 | Opening FMV (New Game) | `cov-newgame1` (n1) | yes: title, Dalan/Rabanastre FMV and wedding FMV, 800-2400 | clean |
 | Story cutscene with subtitles | `cov-shop1` (s1; save 004 loads into one) | yes: Bhujerba skyferry dialogue, 1950-4200, two scene cuts | clean |
 | Menus: party, equip, weapon change, license board | `cov-menu2` (m2), `cov-menu1` (m1) | yes: equip list and swap 2520-3240, license board 3840-4080 | clean |
-| Crystal save prompt | `cov-battle1`, `cov-crystal1-6` (c1-c5) | prompt opens (b1 3000-3900); no script confirmed it, every save file byte-identical to its seed | open (scripts) |
+| Crystal save prompt | `cov-battle1`, `cov-crystal1-6` (c1-c5) | prompt opens (b1 3000-3900); no script confirmed it, every save file byte-identical to its seed | superseded: clean in dev4 and w2 (rows below) |
 | Crystal save to a spare slot and read back | retail-compare A1 (`tools/retail/queues/a2_009_a1.txt`) | yes, earlier: recomp wrote `FFXII_031`, same game state as retail's | covered there |
-| Shop buy/sell | `cov-shop1` (s1) | no: save 004 starts in a cutscene | open |
-| Game over | `cov-gameover1` + HP-1 Luau mod (go1, go2) | no: HUD stays at full HP; the mod's HP address (0x209B088) is not the live value | open (see below) |
+| Shop buy/sell | `cov-shop1` (s1) | no: save 004 starts in a cutscene | superseded: clean in c400-c401 (Magick, technick, gambit shops and bazaar) |
+| Game over | `cov-gameover1` + HP-1 Luau mod (go1, go2) | no: HUD stays at full HP; the mod's HP address (0x209B088) is not the live value | superseded: GAME OVER reached in dev1 and c3700-c3701 |
 
 Runtime lookups seen in these runs are the same six as above (atiadlxx/atiadlxy,
 nvapi64, xinput1_3, `RegOpenKeyExW`, `OpenDesktopA`/`SwitchDesktop`/`CloseDesktop`);
@@ -177,7 +177,7 @@ Larsa (guest) 0x21B4060. Only +0x24 dropped in the fight. The 0xC0-stride arrays
 | Battle menu, cursor down to Gambits and Items | go7 | yes: Attack / Magicks & Technicks / Mist / Gambits ON / Items, cursor on Items | clean |
 | Mist submenu (Summon, Quickening) | go9 | yes: Mist panel, cursor on Quickening, 5088-5808 | clean |
 | Libra, Cura in the combat log | go9 | yes: "Basch uses Libra", Larsa casting Cura | clean |
-| Game over | go4-go9 | no: the party revives its fallen (gambits) before all three are down | open |
+| Game over | go4-go9 | no: the party revives its fallen (gambits) before all three are down | superseded: dev1, c3700-c3701 |
 
 Not the cause: the test clock. `FFXII_TEST_CLOCK=game` follows the tick counter
 0x208F570, which kept running through the leader prompt (go5 log), so scripted presses
@@ -201,7 +201,7 @@ reserves (HP 0, status 1) at frame 61.
 | scenario | run | reached? (frame and log evidence) | result |
 |---|---|---|---|
 | Active party wiped, reserves alive | go10 | yes: "Assign members to the party" panel, not GAME OVER | clean |
-| Wipe with reserves KO'd | go11, go12 (script) | no: go11 had the reserve guards swapped (fixed); go12 ended before the last member fell | open there |
+| Wipe with reserves KO'd | go11, go12 (script) | no: go11 had the reserve guards swapped (fixed); go12 ended before the last member fell | superseded: c3700-c3701 (reserves KO, whole party KO, GAME OVER, title) |
 | GAME OVER and return to title | dev1 (dev port) | yes: reserves KO'd by write, a Luau hook held the active three at 1 HP, panther hits ended the fight; GAME OVER screen, Return goes to the title (flags 0x339F43) | clean |
 | Revive from a KO state | dev1 | yes: status 0 and HP restored by write, the party fought on | clean |
 
