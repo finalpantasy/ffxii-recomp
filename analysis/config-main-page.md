@@ -107,3 +107,10 @@ Live checks, all through the dev port (`FFXII_DEVPORT`, Luau hooks):
 3. Add one row in place (count 28) and check that it shows, the cursor reaches it, the choice
    labels render, and cycling calls the set hook with the right value.
 4. Repoint table[0] to a 31-entry copy and check scrolling to the end and returning to the page.
+
+## Live result, 2026-12-16 (c5480, field Config, dev-port Luau hooks)
+Opening Config from the field and scrolling 14 rows down called 0x23D4F0 once per row with
+dl = 0, 4, 5, 6, 8-0x15, 0x24, 0x25 (r8 = 0 each time). The getter 0x2403F0 was polled every
+frame for 4-6 and 8-0x15 only; the setter 0x2407F0 was not called (no value changed). Id 0x1B
+appeared in neither, which supports it as the borrowed id. Still open: rows below the scroll
+point, the title-screen variant, and checks 3-4 (adding a row).
