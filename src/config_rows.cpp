@@ -678,21 +678,74 @@ void MainSet(Ctx& c) {
 }
 }  // namespace
 
-text::Replacements MenuStrings() {
-  return {{"s 286", "Render Scale"}, {"s 287", "FPS Overlay"}, {"s 292", "Renderer"},
-          {"s 240", "Frame Interpolation"}, {"s 241", "Field of View"},
-          {"s 235", "100%"}, {"s 236", "115%"}, {"s 237", "130%"}, {"s 238", "150%"}};
+text::Replacements MenuStrings(const std::string& lang) {
+  text::Replacements r = {{"s 286", "Render Scale"}, {"s 287", "FPS Overlay"}, {"s 292", "Renderer"},
+                          {"s 240", "Frame Interpolation"}, {"s 241", "Field of View"},
+                          {"s 235", "100%"}, {"s 236", "115%"}, {"s 237", "130%"}, {"s 238", "150%"}};
+  // Row labels stay within about 21 characters, the width of "Speed Mode Multiplier".
+  // Only accented letters the game's font is known to have (analysis/formats/text.md).
+  struct L { const char* lang; const char *scale, *overlay, *renderer, *interp, *fov; };
+  static const L kL[] = {
+      {"fr", "Échelle de rendu", "Affichage des FPS", "Moteur de rendu", "Interpolation images", "Champ de vision"},
+      {"de", "Renderskalierung", "FPS-Anzeige", "Renderer", "Bildinterpolation", "Sichtfeld"},
+      {"es", "Escala de renderizado", "Mostrar FPS", "Renderizador", "Interpolar fotogramas", "Campo de visión"},
+      {"it", "Scala di rendering", "Mostra FPS", "Renderer", "Interpolazione frame", "Campo visivo"}};
+  for (const L& l : kL)
+    if (lang == l.lang) {
+      r["s 286"] = l.scale;
+      r["s 287"] = l.overlay;
+      r["s 292"] = l.renderer;
+      r["s 240"] = l.interp;
+      r["s 241"] = l.fov;
+    }
+  return r;
 }
 
-text::Replacements HelpStrings() {
-  return {{"s 339", "Choose the graphics API, and the GPU on PCs with more than one. "
-                    "Takes effect at the next start."},
-          {"s 304", "Draw the game at a lower or higher resolution than the window. "
-                    "Above 100% takes effect at the next start."},
-          {"s 305", "Show the frame rate in the top-left corner."},
-          {"s 306", "Show a blended frame between each two frames, doubling the frame rate "
-                    "shown at a Frame Rate Limit of 60 or less. Takes effect at the next start."},
-          {"s 319", "Widen the camera's view. 100% is the original game."}};
+text::Replacements HelpStrings(const std::string& lang) {
+  struct L { const char *lang, *renderer, *scale, *overlay, *interp, *fov; };
+  static const L kL[] = {
+      {"us", "Choose the graphics API, and the GPU on PCs with more than one. "
+             "Takes effect at the next start.",
+       "Draw the game at a lower or higher resolution than the window. "
+       "Above 100% takes effect at the next start.",
+       "Show the frame rate in the top-left corner.",
+       "Show a blended frame between each two frames, doubling the frame rate "
+       "shown at a Frame Rate Limit of 60 or less. Takes effect at the next start.",
+       "Widen the camera's view. 100% is the original game."},
+      {"fr", "Choisissez l'API graphique, et le GPU sur les PC qui en ont plusieurs. "
+             "Prend effet au prochain démarrage.",
+       "Affiche le jeu à une résolution plus basse ou plus haute que la fenêtre. "
+       "Au-delà de 100 %, prend effet au prochain démarrage.",
+       "Affiche la fréquence d'images en haut à gauche.",
+       "Affiche une image mélangée entre deux images, ce qui double la fréquence d'images "
+       "avec une limite de 60 ou moins. Prend effet au prochain démarrage.",
+       "Élargit le champ de la caméra. 100 % correspond au jeu d'origine."},
+      {"de", "Wählen Sie die Grafik-API und, bei mehreren, die GPU. Wirkt ab dem nächsten Start.",
+       "Zeichnet das Spiel in niedrigerer oder höherer Auflösung als das Fenster. "
+       "Werte über 100 % wirken ab dem nächsten Start.",
+       "Zeigt die Bildrate oben links an.",
+       "Zeigt zwischen je zwei Bildern ein gemischtes Bild und verdoppelt so die Bildrate "
+       "bei einer Bildratenbegrenzung von 60 oder weniger. Wirkt ab dem nächsten Start.",
+       "Erweitert das Sichtfeld der Kamera. 100 % entspricht dem Originalspiel."},
+      {"es", "Elige la API gráfica y, en PC con varias, la GPU. Se aplica al volver a iniciar.",
+       "Dibuja el juego a una resolución menor o mayor que la ventana. "
+       "Por encima del 100 %, se aplica al volver a iniciar.",
+       "Muestra la tasa de fotogramas en la esquina superior izquierda.",
+       "Muestra un fotograma mezclado entre cada dos, lo que duplica la tasa de fotogramas "
+       "con un límite de 60 o menos. Se aplica al volver a iniciar.",
+       "Amplía la vista de la cámara. 100 % es el juego original."},
+      {"it", "Scegli l'API grafica e, sui PC con più GPU, la GPU. Ha effetto al prossimo avvio.",
+       "Disegna il gioco a una risoluzione più bassa o più alta della finestra. "
+       "Sopra il 100% ha effetto al prossimo avvio.",
+       "Mostra la frequenza dei fotogrammi in alto a sinistra.",
+       "Mostra un fotogramma fuso tra ogni coppia, raddoppiando la frequenza "
+       "con un limite di 60 o meno. Ha effetto al prossimo avvio.",
+       "Allarga la visuale della telecamera. 100% è il gioco originale."}};
+  const L* l = &kL[0];
+  for (const L& x : kL)
+    if (lang == x.lang) l = &x;
+  return {{"s 339", l->renderer}, {"s 304", l->scale}, {"s 305", l->overlay}, {"s 306", l->interp},
+          {"s 319", l->fov}};
 }
 
 bool DxvkPresent() {

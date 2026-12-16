@@ -35,7 +35,7 @@ One byte per glyph. The table in `ff12text.py` comes from the refinery cutscene 
 | 0xC7-0xCF | ? ! / ( ) + = < > again (second set) |
 | 0xD0-0xDF | % “ ” (box x6) × ∞ • (box x4) |
 
-"(box)" is a byte the subtitle font has no glyph for. The other accented letters are probably at 0x54 and up (after z), but nobody has checked them.
+"(box)" is a byte the subtitle font has no glyph for. The accented letters at 0x55-0x7E were read off retail French, German, Spanish and Italian menu words (Compétences, Élevée, Waldläufer, Mönch, Protección, Rarità, Sì) on 2026-12-16 and drawn correctly by the menu font (c6638-c6641); the other bytes of 0x54-0x7F are unchecked.
 
 In the JSON, a byte with no single-character mapping appears as `{XX}`. That covers 0xB4 and 0xB5 ("{" and "}", which are the escape characters) and the second set at 0xC7-0xCF. Control sequences appear as one group, for example `{0F 2F 81 80}`.
 

@@ -46,6 +46,11 @@ const std::unordered_map<uint32_t, uint8_t>& CharTable() {
     for (int i = 0; i < 10; ++i) t['0' + i] = uint8_t(0x85 + i);
     const char32_t accents[] = U"ùúûüß";
     for (int i = 0; i < 5; ++i) t[accents[i]] = uint8_t(0x80 + i);
+    // Read off retail French, German, Spanish and Italian menu words (ff12text.py).
+    const std::pair<char32_t, uint8_t> latin[] = {
+        {U'Á', 0x55}, {U'É', 0x5B}, {U'à', 0x6C}, {U'á', 0x6D}, {U'ä', 0x6F}, {U'è', 0x72}, {U'é', 0x73},
+        {U'ê', 0x74}, {U'ì', 0x76}, {U'í', 0x77}, {U'î', 0x78}, {U'ñ', 0x7A}, {U'ó', 0x7C}, {U'ö', 0x7E}};
+    for (const auto& [c, b] : latin) t[c] = b;
     // 0x8F-0xB3; 0 marks a byte with no glyph.
     const char32_t run[] = U"–«»\0¡¿„\0~`!?@#$%^&*/_+-=,.;:\\'\"()[]<>";
     for (int i = 0; i < 0xB4 - 0x8F; ++i)

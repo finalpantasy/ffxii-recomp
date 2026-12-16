@@ -40,11 +40,13 @@ void SetChoice(int fps);
 bool IsMenuCommand(const std::string& path);
 // The file with string 308 widened to hold the longest label, or null when
 // it does not look like the retail table.
-std::shared_ptr<const text::Bytes> Patch(const text::Bytes& original);
+std::shared_ptr<const text::Bytes> Patch(const text::Bytes& original, const std::string& lang = "us");
 // The game read [pos, pos+n) of the patched file to guest address dst.
 void OnRead(uint64_t dst, uint64_t pos, uint64_t n);
 // help_menu.bin: help lines for the rows added in config_rows.cpp.
 bool IsHelpMenu(const std::string& path);
-std::shared_ptr<const text::Bytes> PatchHelp(const text::Bytes& original);
+std::shared_ptr<const text::Bytes> PatchHelp(const text::Bytes& original, const std::string& lang = "us");
+// Language folder of a test_battle path ("us" for ps2data/image/ff12/test_battle/us/...).
+std::string Language(const std::string& path);
 
 }  // namespace ffxii::fps_menu

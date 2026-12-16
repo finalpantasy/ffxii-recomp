@@ -38,6 +38,10 @@ for _i in range(10):
     _CHARS[0x85 + _i] = chr(0x30 + _i)  # 0-9
 for _b, _s in zip(range(0x80, 0x85), "ùúûüß"):
     _CHARS[_b] = _s
+# Accented letters read off retail French, German, Spanish and Italian menu words
+# (Compétences, Waldläufer, Protección, Rarità ...); the rest of 0x54-0x7F is unchecked.
+_CHARS.update({0x55: 'Á', 0x5B: 'É', 0x6C: 'à', 0x6D: 'á', 0x6F: 'ä', 0x72: 'è', 0x73: 'é', 0x74: 'ê',
+               0x76: 'ì', 0x77: 'í', 0x78: 'î', 0x7A: 'ñ', 0x7C: 'ó', 0x7E: 'ö'})
 for _b, _s in zip(range(0x8F, 0xB4), "–«»\x00¡¿„\x00~`!?@#$%^&*/_+-=,.;:\\'\"()[]<>"):
     if _s != "\x00":
         _CHARS[_b] = _s

@@ -237,7 +237,8 @@ std::shared_ptr<const ffxii::text::Bytes> FpsMenuFile(const std::string& norm) {
     auto orig = std::make_shared<ffxii::text::Bytes>();
     if (g_vbf.IsOpen() && g_vbf.Read(norm, *orig, err)) src = orig;
   }
-  auto out = !src ? nullptr : help ? ffxii::fps_menu::PatchHelp(*src) : ffxii::fps_menu::Patch(*src);
+  const std::string lang = ffxii::fps_menu::Language(norm);
+  auto out = !src ? nullptr : help ? ffxii::fps_menu::PatchHelp(*src, lang) : ffxii::fps_menu::Patch(*src, lang);
   if (!out) std::fprintf(stderr, "[fps_menu] %s left as is\n", norm.c_str());
   return built[norm] = out;
 }

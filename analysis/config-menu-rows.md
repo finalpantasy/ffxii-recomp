@@ -76,7 +76,7 @@ pass (c6623); no FATAL. Not measured: GPU cost (one 3x3 pass). On the Vulkan (DX
 ## Gaps
 - FPS Overlay and Renderer apply at the next start: SwARc `dxgi.cpp` reads `FFXII_FPS_OVERLAY` once
   into a static; a live toggle needs that one-line change in SwARc.
-- Labels are English only (replaced strings), like the Frame Rate Limit row.
+- Row labels and help lines of the added rows are translated for French, German, Spanish and Italian (`MenuStrings(lang)`, `HelpStrings(lang)`; the language is the `test_battle/<lang>` folder of the file being patched). Other languages keep English. The main-page rows were checked in all four languages (c6638-c6641, `FFXII_LANGUAGE=french` etc., accents drawn correctly); the Graphics-page labels use the same path but were not looked at. Value labels the recomp writes itself (`FXAA + Sharpen`, `Lowest`, `Ultra`, renderer names) stay English.
 
 ## GPU choice in the Renderer row (B19)
 The game picks its GPU from `DeviceID`/`LUIDLow`/`LUIDHigh` in GameSetting.ini at start (LUID

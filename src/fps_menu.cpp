@@ -106,7 +106,14 @@ bool IsMenuCommand(const std::string& path) {
          path.find('/', head.size()) == path.size() - tail.size();
 }
 
-std::shared_ptr<const text::Bytes> Patch(const text::Bytes& original) {
+std::string Language(const std::string& path) {
+  static const std::string head = "ps2data/image/ff12/test_battle/";
+  if (path.compare(0, head.size(), head) != 0) return "us";
+  const size_t end = path.find('/', head.size());
+  return end == std::string::npos ? "us" : path.substr(head.size(), end - head.size());
+}
+
+std::shared_ptr<const text::Bytes> Patch(const text::Bytes& original, const std::string& lang) {
   std::string err;
   text::RawUnits units;
   if (!text::Units(original, units, err)) return nullptr;
@@ -117,7 +124,7 @@ std::shared_ptr<const text::Bytes> Patch(const text::Bytes& original) {
   if (std::search(u->second.begin(), u->second.end(), sixty.begin(), sixty.end()) == u->second.end())
     return nullptr;
   auto out = std::make_shared<text::Bytes>();
-  text::Replacements rep = config_rows::MenuStrings();
+  text::Replacements rep = config_rows::MenuStrings(lang);
   rep[kUnit] = kWidest;
   if (!text::Rebuild(original, rep, *out, err)) {
     std::fprintf(stderr, "[fps_menu] cannot widen the label: %s\n", err.c_str());
@@ -160,12 +167,12 @@ bool IsHelpMenu(const std::string& path) {
          path.find('/', head.size()) == path.size() - tail.size();
 }
 
-std::shared_ptr<const text::Bytes> PatchHelp(const text::Bytes& original) {
+std::shared_ptr<const text::Bytes> PatchHelp(const text::Bytes& original, const std::string& lang) {
   std::string err;
   text::RawUnits units;
   if (!text::Units(original, units, err) || !units.count("s 339")) return nullptr;
   auto out = std::make_shared<text::Bytes>();
-  if (!text::Rebuild(original, config_rows::HelpStrings(), *out, err)) {
+  if (!text::Rebuild(original, config_rows::HelpStrings(lang), *out, err)) {
     std::fprintf(stderr, "[render_scale] cannot patch help text: %s\n", err.c_str());
     return nullptr;
   }
