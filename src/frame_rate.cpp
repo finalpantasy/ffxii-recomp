@@ -770,6 +770,42 @@ bool ParityHook(recomp::Ctx& c, uint64_t va) {
     t_age_osc = false;
     return true;
   }
+  if (va == 0x67AC19 && !ParityOff()) {
+    // 0x67ABF0 (movie player, called from 0x1B8400) counts its calls in
+    // [rdi+0x530] and in 60 fps mode takes a decoded frame only on odd
+    // counts: 30 movie frames a second. Above 60 fps, make bit 0 mean "a
+    // 30 Hz step starts at this count". At every rate, also take a frame
+    // while the shown count ([rdi+0x278]) is 2 or more behind 30 a second
+    // of wall time since the first frame: retail paces video by calls only,
+    // so every slow frame left the picture behind the (wall-clock) audio for
+    // the rest of the movie. A frame is taken only if one is decoded, so
+    // catching up drops nothing. 0x67AC22/0x67AC33 put the byte back.
+    // FFXII_MOVIE_CLOCK=0 turns the catch-up off.
+    static const bool clock_on = [] {
+      const char* e = std::getenv("FFXII_MOVIE_CLOCK");
+      return !(e && e[0] == '0');
+    }();
+    static thread_local uint64_t t_clock_obj = 0;
+    static thread_local std::chrono::steady_clock::time_point t_clock_start;
+    uint32_t count, shown;
+    std::memcpy(&count, B + c.rdi + 0x530, 4);
+    std::memcpy(&shown, B + c.rdi + 0x278, 4);
+    t_movie_obj = c.rdi;
+    t_movie_byte = B[c.rdi + 0x530];
+    bool take = HighRate() ? StepAt(count) : (count & 1u) != 0;
+    if (clock_on) {
+      const auto now = std::chrono::steady_clock::now();
+      if (shown == 0 || t_clock_obj != c.rdi) {
+        t_clock_obj = c.rdi;
+        t_clock_start = now;
+      } else if (double(shown) + 1.0 <
+                 std::chrono::duration<double>(now - t_clock_start).count() * 30.0) {
+        take = true;
+      }
+    }
+    B[c.rdi + 0x530] = uint8_t((t_movie_byte & ~1u) | (take ? 1u : 0u));
+    return true;
+  }
   if (!HighRate() || ParityOff()) return true;
   switch (va) {
     case 0x22A655:
@@ -790,18 +826,6 @@ bool ParityHook(recomp::Ctx& c, uint64_t va) {
       // 1/60 s frame.
       if (uint32_t(c.rax) != 0 && !FrameAdvance60()) c.rax &= ~0xFFFFFFFFull;
       return true;
-    case 0x67AC19: {
-      // 0x67ABF0 (movie player, called from 0x1B8400) counts its calls in
-      // [rdi+0x530] and in 60 fps mode takes a decoded frame only on odd
-      // counts: 30 movie frames a second. Make bit 0 mean "a 30 Hz step
-      // starts at this count"; 0x67AC22/0x67AC33 put the byte back.
-      uint32_t count;
-      std::memcpy(&count, B + c.rdi + 0x530, 4);
-      t_movie_obj = c.rdi;
-      t_movie_byte = B[c.rdi + 0x530];
-      B[c.rdi + 0x530] = uint8_t((t_movie_byte & ~1u) | (StepAt(count) ? 1u : 0u));
-      return true;
-    }
     case 0x3749A2:
       // 0x374950: `add [rbx+0x6C], eax` adds 1 per update on the 60 fps path
       // (2 from 0) and 2 per update on the 30 Hz path, so the counter is in
