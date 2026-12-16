@@ -535,3 +535,12 @@ door NPCs but produced no merchant, Buy/Sell screen, Gil change or inventory cha
 before the 480 s watchdog. There was no FATAL, Unimplemented or import-audit line.
 This does not close shop coverage. A known merchant target and verified position are
 needed instead of another exploratory walk.
+
+## Parked scene rows (2026-12-16)
+rsn_z02 0x368, rsn_a01 0x228, fon_b01 0x1E8, alc_f01 0x2E9, ald_a01 0x2FA, grm_b02 0x13F, wdl_a06 0x15E,
+rbn_b01 0x314 and rwg_a01 1345+ stay open after three or more attempts each (c7000-c7407): every run
+had FATAL 0 and no hang, but the story value never advanced. Their triggers depend on side flags a
+forged story value on save 029 does not set (talk objects not placed, called-by-name entries), so the
+harness, not the recomp, is the limit. Lessons for the next agent: scene prompts that show "Press X"
+need a held press (`press x 1`, c7312); X taps in the field open the map and block talks (c7404). Resume
+these only from a real save near each area, not from save 029 with a forged story value.
