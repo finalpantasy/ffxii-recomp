@@ -72,7 +72,7 @@ Verified (hidden, muted, 1024x768): strength 1 against 0 on the same save gives 
 crisper characters and foliage with unchanged colours (c6620/c6621, PNG 1.74 MB against 1.43);
 the row cycled SMAA 1x, FXAA + Sharpen, SMAA 1x + Sharpen, FXAA and back, switching the pass
 on and off live (c6622); a restart with `Sharpen = 0.5` showed "SMAA 1x + Sharpen" and ran the
-pass (c6623); no FATAL. Not measured: GPU cost (one 3x3 pass), the Vulkan (DXVK) path.
+pass (c6623); no FATAL. Not measured: GPU cost (one 3x3 pass). On the Vulkan (DXVK) path the pass also runs: c6635 logged `sharpen: pass ready` at strength 1.00 and the frame came out sharpened with correct colors.
 ## Gaps
 - FPS Overlay and Renderer apply at the next start: SwARc `dxgi.cpp` reads `FFXII_FPS_OVERLAY` once
   into a static; a live toggle needs that one-line change in SwARc.
