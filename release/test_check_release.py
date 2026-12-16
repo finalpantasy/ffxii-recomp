@@ -5,9 +5,15 @@ import struct
 import tempfile
 from pathlib import Path
 
-from release.check_release import _private_path_findings, _rva_to_offset, check_release
-from release.write_manifest import parse_status_paths
-from release.package_release import package
+import sys
+
+# The release scripts import each other flat (`from check_release import ...`), so run with
+# their folder on the path: `python release/test_check_release.py`.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from check_release import _private_path_findings, _rva_to_offset, check_release  # noqa: E402
+from write_manifest import parse_status_paths  # noqa: E402
+from package_release import package  # noqa: E402
 
 
 class ReleaseCheckTests(unittest.TestCase):
