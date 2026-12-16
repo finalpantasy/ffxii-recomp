@@ -710,7 +710,7 @@ function dev.foelist(px, pz, all)
   table.sort(rows, function(p, q) return p.d < q.d end)
   return rows
 end
-function dev.foes(px, pz, all)
+function dev.fieldfoes(px, pz, all)
   local o = {}
   for _, r in ipairs(dev.foelist(px, pz, all)) do
     o[#o + 1] = string.format("%2d %s @%X w0 %08X  %.2f %.2f %.2f  d=%.1f", r.i, r.foe and "foe  " or "actor", r.a, r.w, r.x, r.y, r.z, r.d)

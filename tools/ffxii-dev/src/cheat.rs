@@ -163,7 +163,7 @@ pub fn run(c: &mut Client, cmd: &str, args: &[String]) -> Option<Result<String, 
             }
             "foes" => {
                 let p = crate::walk::pos(c).unwrap_or([0.0; 3]);
-                c.lua(&format!("return dev.foes({}, {}, {})", p[0], p[2], args.iter().any(|s| s == "all")))
+                c.lua(&format!("return dev.fieldfoes({}, {}, {})", p[0], p[2], args.iter().any(|s| s == "all")))
             }
             "tpfoe" => {
                 // tpfoe [k] [gap] or tpfoe slot <s> [gap]: teleport to `gap` units (default 3)
