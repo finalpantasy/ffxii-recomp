@@ -38,3 +38,19 @@ Double/Triple (original handler); no FATAL. A saved `Renderer = vulkan` reached 
 - FPS Overlay and Renderer apply at the next start: SwARc `dxgi.cpp` reads `FFXII_FPS_OVERLAY` once
   into a static; a live toggle needs that one-line change in SwARc.
 - Labels are English only (replaced strings), like the Frame Rate Limit row.
+
+## GPU choice in the Renderer row (B19)
+The game picks its GPU from `DeviceID`/`LUIDLow`/`LUIDHigh` in GameSetting.ini at start (LUID
+first, then device id). Row 4 used to be Display Adapter, which set those. On a PC with more than
+one GPU the Renderer row now lists every API on every GPU (`D3D11 - RTX 4090`, `Vulkan - ...`;
+value = renderer * GPUs + GPU index) and writes the three settings into the live settings struct,
+which the game saves to GameSetting.ini when the menu closes; it applies at the next start, as in
+retail. GPUs come from host DXGI `EnumAdapters1`, without software adapters, the Microsoft basic
+driver (vendor 0x1414) and repeats of the same name and device id (this PC lists its RTX 4090
+twice; retail counts one GPU). With one GPU the row is plain D3D11 / Vulkan.
+`FFXII_ADAPTERS_ALL=1` keeps the filtered entries, for tests.
+
+Verified (c5470, FFXII_ADAPTERS_ALL=1): the row cycled through 3 GPUs per API, and leaving the
+menu wrote DeviceID 140 and the basic driver's LUID to GameSetting.ini. At the next boot (c5471)
+the game replaced that choice with the 4090, so a GPU the game does not accept cannot stick.
+Not verified: a real two-GPU PC (none here).

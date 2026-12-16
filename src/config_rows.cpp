@@ -19,7 +19,13 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#include <windows.h>
+#include <dxgi.h>
+#endif
+
 #include "render_scale.h"
+#include "settings.h"
 #include "runtime/platform.h"
 #include "x86/lifted.h"
 #include "x86/runtime.h"
@@ -97,6 +103,96 @@ const char* Env(const char* name) {
 
 int g_renderer = -1, g_overlay = -1;
 
+// Host GPUs, in DXGI order, for the Renderer row. The game picks its adapter from the
+// DeviceID/LUIDLow/LUIDHigh settings (GameSetting.ini), at start, as in retail; the old
+// Display Adapter row that set them shares slot 4 with Renderer, so on a PC with more
+// than one GPU the Renderer row lists every API on every GPU. Software adapters and the
+// Microsoft basic display driver are left out (FFXII_ADAPTERS_ALL=1 keeps them and duplicates, for tests).
+struct Adapter {
+  std::string name;
+  int32_t device = 0, luid_low = 0, luid_high = 0;
+};
+
+const std::vector<Adapter>& Adapters() {
+  static const std::vector<Adapter> list = [] {
+    std::vector<Adapter> out;
+#ifdef _WIN32
+    const bool all = Env("FFXII_ADAPTERS_ALL") != nullptr;
+    HMODULE dxgi = LoadLibraryA("dxgi.dll");
+    using Create = HRESULT(WINAPI*)(REFIID, void**);
+    auto create = dxgi ? reinterpret_cast<Create>(GetProcAddress(dxgi, "CreateDXGIFactory1")) : nullptr;
+    IDXGIFactory1* factory = nullptr;
+    if (create && SUCCEEDED(create(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory)))) {
+      IDXGIAdapter1* a = nullptr;
+      for (UINT i = 0; factory->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; i++) {
+        DXGI_ADAPTER_DESC1 d{};
+        if (SUCCEEDED(a->GetDesc1(&d)) &&
+            (all || (!(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) && d.VendorId != 0x1414))) {
+          Adapter e;
+          for (const wchar_t* p = d.Description; *p; p++) e.name += (*p >= 0x20 && *p < 0x7F) ? char(*p) : ' ';
+          e.device = int32_t(d.DeviceId);
+          e.luid_low = int32_t(d.AdapterLuid.LowPart);
+          e.luid_high = int32_t(d.AdapterLuid.HighPart);
+          // A GPU can be listed twice (a virtual display driver adds a second entry with its own
+          // LUID); retail counts it once, so keep the first entry for each device.
+          bool dup = false;
+          for (const Adapter& o : out) dup |= o.device == e.device && o.name == e.name;
+          if (!dup || all) out.push_back(e);
+        }
+        a->Release();
+      }
+      factory->Release();
+    }
+#endif
+    if (out.size() > 1)
+      for (size_t i = 0; i < out.size(); i++)
+        std::fprintf(stderr, "[config_rows] GPU %zu: %s (device %04X, LUID %08X:%08X)\n", i + 1,
+                     out[i].name.c_str(), unsigned(out[i].device), unsigned(out[i].luid_high),
+                     unsigned(out[i].luid_low));
+    return out;
+  }();
+  return list;
+}
+
+// Number of GPUs the Renderer row offers (1 means the row is just D3D11 / Vulkan).
+int GpuCount() { return Adapters().size() > 1 ? int(Adapters().size()) : 1; }
+
+int32_t* SettingPtr(const char* name) {
+  const int32_t* p = nullptr;
+  std::string err;
+  return settings::Read(name, p, err) && p ? const_cast<int32_t*>(p) : nullptr;
+}
+
+int CurrentGpu() {
+  const int n = GpuCount();
+  if (n == 1) return 0;
+  const int32_t *lo = SettingPtr("LUIDLow"), *hi = SettingPtr("LUIDHigh"), *dev = SettingPtr("DeviceID");
+  const auto& list = Adapters();
+  if (lo && hi)
+    for (int i = 0; i < n; i++)
+      if (list[i].luid_low == *lo && list[i].luid_high == *hi) return i;
+  if (dev)
+    for (int i = 0; i < n; i++)
+      if (list[i].device == *dev) return i;
+  return 0;
+}
+
+void SetGpu(int i) {
+  if (GpuCount() == 1) return;
+  const Adapter& a = Adapters()[size_t(i)];
+  if (int32_t* p = SettingPtr("DeviceID")) *p = a.device;
+  if (int32_t* p = SettingPtr("LUIDLow")) *p = a.luid_low;
+  if (int32_t* p = SettingPtr("LUIDHigh")) *p = a.luid_high;
+}
+
+std::string GpuLabel(int i) {
+  std::string s = Adapters()[size_t(i)].name;
+  for (const char* drop : {"NVIDIA ", "GeForce ", "AMD ", "Radeon(TM) ", "Intel(R) ", "Microsoft "})
+    if (s.rfind(drop, 0) == 0) s.erase(0, std::strlen(drop));
+  if (s.size() > 22) s.resize(22);
+  return s;
+}
+
 int Renderer() {
   if (g_renderer < 0) {
     const char* e = Env("FFXII_RENDERER");
@@ -124,12 +220,19 @@ const Row* Rows(size_t* n) {
        [](int v) { return std::string(v ? "On" : "Off"); }},
       {3, 0x506, 0xCE8, 6, render_scale::Choice, render_scale::SetChoice,
        [](int) { return render_scale::MenuLabel(); }},
-      {4, 0x50C, 0xD0B, 2, Renderer,
+      // value = renderer * GpuCount() + GPU index (one GPU: 0 D3D11, 1 Vulkan)
+      {4, 0x50C, 0xD0B, 2 * GpuCount(), [] { return Renderer() * GpuCount() + CurrentGpu(); },
        [](int v) {
-         g_renderer = v;
-         IniSet("Renderer", v ? "vulkan" : "d3d11");
+         const int n = GpuCount();
+         g_renderer = v / n;
+         IniSet("Renderer", g_renderer ? "vulkan" : "d3d11");
+         SetGpu(v % n);
        },
-       [](int v) { return std::string(v ? "Vulkan" : "D3D11"); }},
+       [](int v) {
+         const int n = GpuCount();
+         std::string api = v / n ? "Vulkan" : "D3D11";
+         return n == 1 ? api : api + " - " + GpuLabel(v % n);
+       }},
   };
   *n = sizeof rows / sizeof rows[0];
   return rows;
@@ -212,7 +315,8 @@ text::Replacements MenuStrings() {
 }
 
 text::Replacements HelpStrings() {
-  return {{"s 339", "Choose the graphics API. Takes effect at the next start."},
+  return {{"s 339", "Choose the graphics API, and the GPU on PCs with more than one. "
+                    "Takes effect at the next start."},
           {"s 304", "Draw the game at a lower or higher resolution than the window. "
                     "Above 100% takes effect at the next start."},
           {"s 305", "Show the frame rate in the top-left corner."}};
