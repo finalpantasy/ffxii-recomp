@@ -4,9 +4,7 @@
 an unimplemented instruction or a missing import. Rows that may still hide a
 recomp fault, in order of value:
 
-1. 366 alc_c01 0x2F4: a dialog event (flags 129FFF03) restarts every poll
-   instead of completing. Check the script's talk entry before calling it a
-   harness artifact.
+1. (366 alc_c01 closed the same day: B taps talking to a nearby NPC.)
 2. 424 foe-kill loot: foe removed but no loot or gil delta; drop vs delivery
    not separated.
 3. 429 `[sead] Action exhausted` floods near talk actions: compare with a
