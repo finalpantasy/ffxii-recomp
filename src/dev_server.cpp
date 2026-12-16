@@ -27,7 +27,8 @@
 //   shot <path>               writes the next presented frame as PPM
 //   trace <path>              starts all-entry tracing and snapshots to path
 //   pause | resume | step <n> holds the game thread at the frame limiter;
-//                             step runs n frames, then holds again
+//                             step runs n frames, then holds again; a pause
+//                             with no request for 60 s resumes on its own
 //
 // Game-thread work runs at the frame limiter (frame_rate.cpp, f_006234A0),
 // which runs every frame in every game mode. While paused the thread waits
@@ -116,6 +117,15 @@ std::deque<std::shared_ptr<Job>> g_jobs;
 std::atomic<bool> g_paused{false};
 std::atomic<int64_t> g_step{0};
 std::atomic<uint64_t> g_frames{0};
+// Steady-clock ms of the newest request. A client that pauses (tp, talk) and is then
+// killed would leave the game paused for good, so the pause loop resumes on its own
+// after kPauseIdleMs with no request (c7600: a caller timeout looked like a game hang).
+std::atomic<int64_t> g_last_req_ms{0};
+constexpr int64_t kPauseIdleMs = 60000;
+int64_t NowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 std::mutex g_pad_mu;  // press releases
 
 void Drain() {
@@ -143,6 +153,11 @@ void Frame() {
   }
   while (g_paused.load() && g_step.load() == 0) {
     Drain();
+    if (NowMs() - g_last_req_ms.load() > kPauseIdleMs) {
+      g_paused.store(false);
+      std::fprintf(stderr, "[dev] paused with no request for %lld s, resuming\n", (long long)(kPauseIdleMs / 1000));
+      break;
+    }
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
   if (g_step.load() > 0) g_step.fetch_sub(1);
@@ -250,6 +265,7 @@ uint64_t PlayerPos() {
 
 // One request; false when the connection should close.
 bool Handle(Reader& r, const std::string& line) {
+  g_last_req_ms.store(NowMs());
   char cmd[16] = {};
   std::sscanf(line.c_str(), "%15s", cmd);
   const char* args = line.c_str() + std::strlen(cmd);

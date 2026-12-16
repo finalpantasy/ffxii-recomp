@@ -29,7 +29,7 @@ n-byte body.
 | `find <lo> <hi> <hex> [align]` | guest addresses in [lo, hi) holding the bytes, committed pages only, 64 hits max |
 | `key <name> <secs>` | SDL key down/up on the game window |
 | `shot <path>` | write the next presented frame as PPM |
-| `pause` / `resume` / `step <n>` | hold the game thread at the frame limiter |
+| `pause` / `resume` / `step <n>` | hold the game thread at the frame limiter; a pause with no request for 60 s resumes on its own, so a killed `tp`/`talk` cannot leave the game frozen (c7700) |
 | `quit` | close the connection |
 
 ## Build
