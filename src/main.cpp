@@ -10,6 +10,7 @@
 #include "resource_registry.h"
 #include "entry_trace.h"
 #include "overrides.h"
+#include "config_rows.h"
 #include "render_scale.h"
 #include "save_runtime.h"
 #include "settings.h"
@@ -229,6 +230,7 @@ int main(int argc, char** argv) {
     return 2;
   }
 
+  ffxii::config_rows::ApplyIni();
   recomp::win32::GameConfig game;
   game.id = "ffxii";
   game.guest_dir = "C:\\Games\\FFXII";
@@ -245,6 +247,7 @@ int main(int argc, char** argv) {
     ffxii::entry_trace::Install();
     ffxii::overrides::Install();
     ffxii::render_scale::Install();
+    ffxii::config_rows::Install();
     ffxii::LoadNativeModules();
   };
   return recomp::RunProcess(game, exe.string(), game_dir.string(), game_args);

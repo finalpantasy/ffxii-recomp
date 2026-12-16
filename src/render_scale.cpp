@@ -8,7 +8,6 @@
 // in-scene byte. A refused call (nested Begin) changes nothing.
 
 #include "render_scale.h"
-#include "fps_menu.h"
 
 #include <cmath>
 #include <cstdint>
@@ -33,16 +32,12 @@ constexpr uint64_t kBeginScene = 0x70B780;
 constexpr uint64_t kSetScale = 0x70D090;
 constexpr uint64_t kPostEffectPtr = 0x2EA0B70;
 
-constexpr uint64_t kSettingSetter = 0x1DF340;  // (settings, index, value)
-constexpr uint64_t kMenuReturn = 0x1D4923;     // the Display Buffer row's call
-constexpr uint32_t kBackBufferIndex = 0x11;
 constexpr float kChoices[] = {0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f};
 constexpr int kChoiceCount = int(sizeof(kChoices) / sizeof(kChoices[0]));
 
 float g_scale = 1.0f;    // live viewport scale (0.5 to 1.0)
 float g_applied = 1.0f;  // what the game was last given
 int g_choice = 2;        // index in kChoices
-recomp::GuestFn g_orig_set = nullptr;
 recomp::GuestFn g_orig_begin = nullptr;
 long g_calls = 0, g_fail = 0;
 
@@ -104,21 +99,6 @@ void SaveIni(float s) {
   if (!out) std::fprintf(stderr, "[render_scale] cannot write %s\n", path.c_str());
 }
 
-// The options page's Display Buffer row is retired: its game field stays 0
-// (double buffer) and the row steps the render scale instead. The row's case
-// (0x1D4907) calls the setter 0x1DF340 with index 0x11 from 0x1D4923; the
-// presets and the settings file call it too, so every other caller only has
-// its value forced to 0.
-void SetterHook(Ctx& c) {
-  if (uint32_t(c.rdx) == kBackBufferIndex) {
-    uint64_t ret = 0;
-    std::memcpy(&ret, recomp::g_guest_base + c.rsp, 8);
-    if (ret == kMenuReturn) MenuStep(uint8_t(c.rbx) != 0);
-    c.r8 = 0;
-  }
-  g_orig_set(c);
-}
-
 std::string IniValue() {
   std::ifstream in(recomp::platform::ExeDir() + "/ffxii_recomp.ini");
   std::string line;
@@ -140,12 +120,14 @@ std::string MenuLabel() {
   return buf;
 }
 
-void MenuStep(bool down) {
-  g_choice = (g_choice + (down ? kChoiceCount - 1 : 1)) % kChoiceCount;
+int Choice() { return g_choice; }
+int ChoiceCount() { return kChoiceCount; }
+
+void SetChoice(int i) {
+  g_choice = (i % kChoiceCount + kChoiceCount) % kChoiceCount;
   const float s = kChoices[g_choice];
   g_scale = s < 1.0f ? s : 1.0f;  // above 100% needs the next start
   SaveIni(s);
-  ffxii::fps_menu::RelabelRenderScale();
   std::fprintf(stderr, "[render_scale] menu: %s%s\n", MenuLabel().c_str(),
                s > 1.0f ? " (applies at the next start)" : "");
 }
@@ -179,8 +161,6 @@ void Install() {
     std::fprintf(stderr, "[render_scale] cannot hook BeginPostEffectScene\n");
   else if (g_scale < 1.0f)
     std::fprintf(stderr, "[render_scale] scene at %.2f of screen size\n", g_scale);
-  if (!recomp::SetEntryHook(kSettingSetter, SetterHook, &g_orig_set))
-    std::fprintf(stderr, "[render_scale] cannot hook the settings setter\n");
 }
 
 }  // namespace ffxii::render_scale
