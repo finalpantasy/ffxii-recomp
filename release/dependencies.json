@@ -19,9 +19,9 @@
       "required_head": "ebaf874d9f84bf2743f25c6186fc5acde72babb5",
       "commits_after_base": 47,
       "patch_directory": "patches/swarc",
-      "patch_count": 64,
-      "last_patch": "0064-win32-RECOMP_SUPERSAMPLE-scales-guest-window-sizes-o.patch",
-      "patched_tree": "5b3cb92bd96089f516f95c021ab89d427961f00f",
+      "patch_count": 65,
+      "last_patch": "0065-win32-dxgi-g_fps_overlay_live-switches-the-frame-rat.patch",
+      "patched_tree": "b1133d1d93d92ea243a68760729d8c8438b92e6b",
       "publication_required": false
     },
     "wasmtime": {

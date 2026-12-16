@@ -1,0 +1,36 @@
+From 30e903cfe21540f4c9f790c7326eefb0fc2e0788 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 02:04:22 -0500
+Subject: [PATCH] win32 dxgi: g_fps_overlay_live switches the frame-rate
+ overlay at run time
+
+---
+ platforms/win32/src/win32/dxgi.cpp | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/platforms/win32/src/win32/dxgi.cpp b/platforms/win32/src/win32/dxgi.cpp
+index acc48e4..65caf2c 100644
+--- a/platforms/win32/src/win32/dxgi.cpp
++++ b/platforms/win32/src/win32/dxgi.cpp
+@@ -534,6 +534,9 @@ void DumpFrame(IDXGISwapChain* swap) {
+ // speed. Digits are rectangles drawn with ClearView, so no pipeline state
+ // changes.
+ double (*g_fps_overlay_extra)() = nullptr;
++// Set by the game at run time (FFXII: Config row FPS Overlay): 1 on, 0 off,
++// -1 (default) follows <ID>_FPS_OVERLAY.
++int g_fps_overlay_live = -1;
+ uint32_t (*g_dxgi_present_interval)(uint32_t interval) = nullptr;
+ namespace {
+ struct FpsOverlay {
+@@ -574,7 +577,7 @@ void FpsOverlayDraw(IDXGISwapChain* swap) {
+     const char* v = Env("FPS_OVERLAY");
+     return v && *v && *v != '0';
+   }();
+-  if (!on) return;
++  if (g_fps_overlay_live >= 0 ? !g_fps_overlay_live : !on) return;
+   FpsOverlay& o = g_fpso;
+   const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                           std::chrono::steady_clock::now().time_since_epoch()).count();
+-- 
+2.51.0.windows.1
+

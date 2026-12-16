@@ -24,6 +24,11 @@
 #include "x86/lifted.h"
 #include "x86/runtime.h"
 
+namespace recomp::hle {
+// SwARc dxgi.cpp: 1 shows the frame-rate overlay, 0 hides it, -1 follows FFXII_FPS_OVERLAY.
+extern int g_fps_overlay_live;
+}  // namespace recomp::hle
+
 namespace ffxii::config_rows {
 namespace {
 
@@ -113,6 +118,7 @@ const Row* Rows(size_t* n) {
       {2, 0x507, 0xCE9, 2, Overlay,
        [](int v) {
          g_overlay = v;
+         ::recomp::hle::g_fps_overlay_live = v;
          IniSet("FpsOverlay", v ? "1" : "0");
        },
        [](int v) { return std::string(v ? "On" : "Off"); }},
@@ -209,7 +215,7 @@ text::Replacements HelpStrings() {
   return {{"s 339", "Choose the graphics API. Takes effect at the next start."},
           {"s 304", "Draw the game at a lower or higher resolution than the window. "
                     "Above 100% takes effect at the next start."},
-          {"s 305", "Show the frame rate in the top-left corner. Takes effect at the next start."}};
+          {"s 305", "Show the frame rate in the top-left corner."}};
 }
 
 void ApplyIni() {
