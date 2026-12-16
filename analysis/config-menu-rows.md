@@ -93,3 +93,18 @@ Verified (c5470, FFXII_ADAPTERS_ALL=1): the row cycled through 3 GPUs per API, a
 menu wrote DeviceID 140 and the basic driver's LUID to GameSetting.ini. At the next boot (c5471)
 the game replaced that choice with the 4090, so a GPU the game does not accept cannot stick.
 Not verified: a real two-GPU PC (none here).
+
+## GPU cost of Ultra shadows and sharpening (12-16)
+
+`tools/storyrun/gpucost.sh` (save 029 field, 1920x1080 window, render scale 1.5 so 2880x1620 inside, Shadows High, 60 fps cap) samples the game process's own SM share with `nvidia-smi pmon` for 30-40 s. Machine CPU load was about 3%; GPU-wide utilization was not usable because another program also drew on the GPU (two identical runs read 57% and 37%).
+
+| run | shadow scale | sharpen | game SM % |
+|---|---|---|---|
+| c6655 | 1 | 0 | 24.4 |
+| c6658 | 1 | 0 | 25.6 |
+| c6656 | 2 (Ultra) | 0 | 25.5 |
+| c6659 | 2 (Ultra) | 0 | 23.2 |
+| c6657 | 1 | 0.5 | 24.4 |
+| c6660 | 1 | 0.5 | 20.7 |
+
+Each run swings 4-39% second by second with the scene, and the averages spread about 3 points between identical runs. Neither option moves the average beyond that, so on this card both cost under about 3% of the GPU at 60 fps. 0 FATAL in all runs. Not measured: a low-end GPU, where a 6144x2048 shadow atlas may matter more; there the Lowest choice exists.
