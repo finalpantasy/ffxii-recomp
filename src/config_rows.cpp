@@ -470,11 +470,11 @@ void Text(Ctx& c) {
 // The Graphics page has no free slot left, so further rows go on the main page. Its rows
 // come from records: a table of 45 record pointers at 0x1E0BF60, each record
 // [type u8, cursor slot u8, count u16, entries of 6 bytes {id, 0, label u16, help u16}],
-// at most 28 entries. Record 0 is the field page and record 2 the same without the last
-// three rows. Row id 0x1B has a record (type 0x0C, no entries) but sits in no list and has
+// at most 28 entries. Record 0 is the field page, record 1 the title-screen page and record 2
+// the field page without the last three rows. Row id 0x1B has a record (type 0x0C, no entries) but sits in no list and has
 // no get/set case, so it becomes an option row: its record gets the choices (Off/On labels
 // 1058/1057, as row 0x1C uses), and it is inserted after Speed Mode Multiplier (0x0E) in
-// records 0 and 2. Get 0x2403F0 and set 0x2407F0 (ecx = id, rdx = int*) are keyed by id.
+// records 0, 1 and 2. Get 0x2403F0 and set 0x2407F0 (ecx = id, rdx = int*) are keyed by id.
 constexpr uint64_t kMainTable = 0x1E0BF60, kMainGet = 0x2403F0, kMainSet = 0x2407F0;
 constexpr uint8_t kInterpRow = 0x1B, kInsertAfter = 0x0E;
 constexpr uint16_t kInterpLabel = 1240, kInterpHelp = 3306;  // "s 240", "s 306": empty in retail
@@ -615,15 +615,15 @@ bool PatchMainRecords() {
     std::memcpy(&n, Guest(r + 2), 2);
     return n;
   };
-  const uint64_t row = rec(kInterpRow), fov = rec(kFovRow), lists[] = {rec(0), rec(2)};
+  const uint64_t row = rec(kInterpRow), fov = rec(kFovRow), lists[] = {rec(0), rec(1), rec(2)};
   if (!row || Guest(row)[0] != 0x0C || count(row) != 0) return false;
   if (!fov || Guest(fov)[0] != 0x08) return false;
-  int at[2];
-  for (int i = 0; i < 2; i++) {
+  int at[3];
+  for (int i = 0; i < 3; i++) {
     const uint64_t r = lists[i];
     const uint16_t n = r ? count(r) : 28;
     at[i] = -1;
-    if (n > (i == 0 ? 27 : 26)) return false;  // record 2 grows in place
+    if (n > (i == 0 ? 27 : 26)) return false;  // records 1 and 2 grow in place
     for (int k = 0; k < n; k++) {
       const uint8_t id = Guest(r + 4 + 6 * k)[0];
       if (id == kInterpRow || id == kFovRow) return false;
@@ -635,7 +635,7 @@ bool PatchMainRecords() {
   if (!big) return false;
   std::memcpy(Guest(big), Guest(lists[0]), 4 + 6u * count(lists[0]));
   std::memcpy(Guest(kMainTable), &big, 8);
-  const uint64_t dst[] = {big, lists[1]};
+  const uint64_t dst[] = {big, lists[1], lists[2]};
   Guest(row)[0] = 2;  // option row; byte +1 (cursor slot) is already its own id
   const uint16_t two = 2;
   std::memcpy(Guest(row + 2), &two, 2);
@@ -645,7 +645,7 @@ bool PatchMainRecords() {
   const uint16_t nf = kFovCount;
   std::memcpy(Guest(fov + 2), &nf, 2);
   for (int i = 0; i < kFovCount; i++) PutEntry(Guest(fov + 4 + 6 * i), 0x3F, kFovChoiceLabel[i], kFovHelp);
-  for (int i = 0; i < 2; i++) {
+  for (int i = 0; i < 3; i++) {
     const uint64_t r = dst[i];
     const uint16_t n = count(r);
     uint8_t* base = Guest(r + 4);

@@ -56,8 +56,11 @@ left alone; the scene and the HUD follow the fov values.
 - At 150% (four-choice build, 800x600): the field with the battle menu open on map 0xFD (c6631;
   the foes were pinned out of reach, so no foe markers were checked), a dungeon floor on map 0x45B
   (c6632) and an event message screen with its event camera on map 0x121, story 100 (c6634) all
-  drew correctly, with the party's HP bars over the characters. No FATAL in any run. Not checked:
-  a full in-engine cutscene with moving event cameras, foe target markers in an engaged battle,
-  and the title-screen Config variant (record 1, unchanged).
+  drew correctly, with the party's HP bars over the characters. No FATAL in any run.
+- Trial Mode (c6642, stage 1, an engaged fight): the row is on the Trial Mode Config page too
+  (record 0); switching to 150% mid-fight applied at once and the fight drew correctly with the
+  HP bars in place. Record 1 (23 rows, starting with ids 0x18, 0x1A, 0x19) also gets both rows;
+  it is not the title screen (which has no Config) and was not seen in game. Not checked: a full
+  in-engine cutscene with moving event cameras.
 - The wider view draws more of each set; event cameras framed for the original angle may show
   set edges at 150%. 100% stays exactly the original.
