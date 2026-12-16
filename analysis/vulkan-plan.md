@@ -306,3 +306,11 @@ The title frame has 38 passes and 221 draws. The field frame has 98 passes and 9
 Render scale (step 5) targets are the 800x450 scene, AO and post targets and the shadow atlas. The
 HUD strips (150x60 and so on) and the back buffer stay at output size. Names are first guesses from
 sizes and draw counts. Confirm them with `FFXII_DUMP_TARGETS` at the same time stamp.
+
+Two more frames from the same build:
+
+- **Battle stance** (c5497, save 029, flags 41, no foe engaged): 98 passes and 914 draws, the same
+  structure as the field frame. A frame with a foe engaged and spell effects is not logged yet.
+- **Opening movie** (c5498, 1024x768 window, 1024x576 picture): 25 passes and 36 draws. Each pass
+  has 1-4 draws on 1024x576 targets, and the PPFX chain and bloom pyramid do not run. The
+  3072x1024 shadow atlas is cleared but nothing is drawn into it.
