@@ -320,3 +320,10 @@ Two more frames from the same build:
   boss start grm_a04 0x13A at story 225 entrance 8 (c6516, c6517; battle menu shows "No Available
   Targets", as in the boss sweep). That dungeon frame in battle stance logged 109 passes and 974
   draws (c6517). Next try: a save that stands next to wildlife, or `dev.spawn` if one is added.
+- **Engaged battle, logged (12-16):** Trial Mode stage 1 starts a fight with foes in range about
+  25 s after the title (`coverage-run/trialpass.sh <run> <port>`, pass log at `PL` seconds; Load
+  sits on the cursor, so one dpdown picks Trial Mode, then B on the save and through the load
+  prompts). c6645 at 1024x768 logged two frames: 132 passes and 935 draws (the stage-start blur)
+  and 98 passes and 1558 draws in the fight (foes engaged, combat log shown). The fight frame has the
+  field structure with about 70% more draws; the extra passes are 150x60 HUD strips and 480x270,
+  960x540 and 120x68 post targets. The other two requested times logged nothing (not looked into).

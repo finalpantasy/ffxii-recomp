@@ -61,6 +61,7 @@ left alone; the scene and the HUD follow the fov values.
   (record 0); switching to 150% mid-fight applied at once and the fight drew correctly with the
   HP bars in place. Record 1 (23 rows, starting with ids 0x18, 0x1A, 0x19) also gets both rows;
   it is not the title screen (which has no Config) and was not seen in game. Not checked: a full
-  in-engine cutscene with moving event cameras.
+  in-engine cutscene with moving event cameras. A warp into a late story stage (c6643, 150%) played a
+  pre-rendered movie, which the option does not touch.
 - The wider view draws more of each set; event cameras framed for the original angle may show
   set edges at 150%. 100% stays exactly the original.
