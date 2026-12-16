@@ -55,7 +55,7 @@ void Usage() {
                "                    the game updates N times a second at unchanged speed;\n"
                "                    needs FrameLimit 60 in the game's settings\n"
                "         [--render-scale S]\n"
-               "  --render-scale S  3D scene at S (0.5 to 1.0) of the screen size; HUD stays full size\n"
+               "  --render-scale S  3D scene at S (0.5 to 2.0) of the screen size; above 1.0 supersamples (needs a restart); HUD stays full size\n"
                "         [--set Name=Value]...\n"
                "  --set Name=Value  override a game setting (repeatable; last one wins)\n"
                "                    examples: Anisotropic=16, Shadow=High, DepthofField=Off,\n"
@@ -115,10 +115,10 @@ int main(int argc, char** argv) {
     } else if (arg == "--settings-list") {
       settings_list = true;
     } else if (arg == "--render-scale" && i + 1 < argc) {
-      // src/render_scale.cpp: scene resolution, 0.5 to 1.0 of the screen.
+      // src/render_scale.cpp: scene resolution, 0.5 to 2.0 of the screen.
       const double s = std::atof(argv[++i]);
-      if (!(s >= 0.5 && s <= 1.0)) {
-        std::cerr << "--render-scale takes 0.5 to 1.0\n";
+      if (!(s >= 0.5 && s <= 2.0)) {
+        std::cerr << "--render-scale takes 0.5 to 2.0\n";
         return 2;
       }
       SetSwitch("FFXII_RENDER_SCALE", std::to_string(s));
@@ -238,6 +238,7 @@ int main(int argc, char** argv) {
   game.file_closed = &ffxii::save::FileClosed;
   game.file_sync = &ffxii::save::FileClosed;
   game.before_entry = [] {
+    ffxii::render_scale::ResolveSupersample();
     ffxii::luau::SetSettingsHandlers(&ffxii::settings::Read, &ffxii::settings::Write);
     if (!ffxii::settings::Install()) std::exit(1);
     ffxii::save::Install();

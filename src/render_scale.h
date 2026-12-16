@@ -8,5 +8,6 @@ namespace ffxii::render_scale {
 // ffxii_recomp.ini. Hooks BeginPostEffectScene only when the scale is
 // below 1.0; at 1.0 (the default) nothing is installed.
 void Install();
+void ResolveSupersample();
 
 }  // namespace ffxii::render_scale

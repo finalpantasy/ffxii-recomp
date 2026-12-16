@@ -1,0 +1,63 @@
+From 6cef4b663558b6390bf0a6c656a3d0249247d0ca Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 00:45:26 -0500
+Subject: [PATCH] win32: RECOMP_SUPERSAMPLE scales guest window sizes over the
+ host window
+
+The guest sees windows k times larger than the SDL host window, so its
+swap chain is supersampled and the system scales it down. Also removes
+OpenDesktop/CloseDesktop/SwitchDesktop duplicates from user32_input.cpp
+(registered in user32_desktop.cpp).
+---
+ platforms/win32/src/win32/user32_input.cpp  |  6 ------
+ platforms/win32/src/win32/user32_window.cpp | 14 ++++++++++++++
+ 2 files changed, 14 insertions(+), 6 deletions(-)
+
+diff --git a/platforms/win32/src/win32/user32_input.cpp b/platforms/win32/src/win32/user32_input.cpp
+index b3da634..0ab7484 100644
+--- a/platforms/win32/src/win32/user32_input.cpp
++++ b/platforms/win32/src/win32/user32_input.cpp
+@@ -440,12 +440,6 @@ HLE64("user32.dll", MessageBoxA, 4) {
+   return ShowMessageBox(Arg(c, 0), GStr(Arg(c, 1)), GStr(Arg(c, 2)), Arg(c, 3));
+ }
+ 
+-// Desktop probes (secure-desktop / lock-screen detection): the game only
+-// checks for non-NULL / TRUE, so report one always-active desktop.
+-constexpr uint64_t kFakeDesktop = 0xDE5C0001;
+-HLE64("user32.dll", OpenDesktopA, 4) { return kFakeDesktop; }
+-HLE64("user32.dll", CloseDesktop, 1) { return 1; }
+-HLE64("user32.dll", SwitchDesktop, 1) { return 1; }
+ 
+ HLE64("user32.dll", MessageBoxW, 4) {
+   return ShowMessageBox(Arg(c, 0), Narrow(GWStr(Arg(c, 1))),
+diff --git a/platforms/win32/src/win32/user32_window.cpp b/platforms/win32/src/win32/user32_window.cpp
+index da0190b..48217cb 100644
+--- a/platforms/win32/src/win32/user32_window.cpp
++++ b/platforms/win32/src/win32/user32_window.cpp
+@@ -723,9 +723,23 @@ win32::GameConfig::Fullscreen FullscreenPolicy() {
+ // windows in points, which differ on a scaled desktop. Windows are
+ // created with high pixel density, so a client of w x h pixels is a host
+ // window of w x h pixels at w / d x h / d points.
++// RECOMP_SUPERSAMPLE=k (1..4): the game sees windows and screens k times
++// larger than the host windows. Its swap chain is k times the host window
++// and the system presents it scaled down (supersampling); mouse input
++// already maps through the fitted client rectangle.
++float SupersampleFactor() {
++  static const float k = [] {
++    const char* e = std::getenv("RECOMP_SUPERSAMPLE");
++    float v = e ? float(std::atof(e)) : 1.0f;
++    return v >= 1.0f && v <= 4.0f ? v : 1.0f;
++  }();
++  return k;
++}
++
+ int ToPoints(SDL_Window* sdl, int px) {
+   float d = sdl ? SDL_GetWindowPixelDensity(sdl) : g_desktop_density;
+   if (!(d > 0)) d = 1;
++  d *= SupersampleFactor();
+   return std::max(int(std::lround(float(px) / d)), 1);
+ }
+ 
+-- 
+2.51.0.windows.1
+

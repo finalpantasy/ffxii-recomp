@@ -19,9 +19,9 @@
       "required_head": "ebaf874d9f84bf2743f25c6186fc5acde72babb5",
       "commits_after_base": 47,
       "patch_directory": "patches/swarc",
-      "patch_count": 63,
-      "last_patch": "0063-Win32-D3D11-texture-replacement-by-content-hash.patch",
-      "patched_tree": "45dcb88456999ef1f02250335ceb48ebf9049778",
+      "patch_count": 64,
+      "last_patch": "0064-win32-RECOMP_SUPERSAMPLE-scales-guest-window-sizes-o.patch",
+      "patched_tree": "5b3cb92bd96089f516f95c021ab89d427961f00f",
       "publication_required": false
     },
     "wasmtime": {

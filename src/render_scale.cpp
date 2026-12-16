@@ -77,14 +77,26 @@ std::string IniValue() {
 
 }  // namespace
 
+void ResolveSupersample() {
+  std::string v;
+  if (const char* e = std::getenv("FFXII_RENDER_SCALE"); e && *e) v = e;
+  else v = IniValue();
+  const float s = float(std::atof(v.c_str()));
+  if (s > 1.0f && s <= 2.0f) _putenv_s("RECOMP_SUPERSAMPLE", std::to_string(s).c_str());
+}
+
 void Install() {
   std::string v;
   if (const char* e = std::getenv("FFXII_RENDER_SCALE"); e && *e) v = e;
   else v = IniValue();
   if (v.empty()) return;
   const float s = float(std::atof(v.c_str()));
+  if (s > 1.0f && s <= 2.0f) {
+    std::fprintf(stderr, "[render_scale] supersampling x%.2f (host window stays at base size)\n", s);
+    return;
+  }
   if (!(s >= 0.5f && s <= 1.0f)) {
-    std::fprintf(stderr, "[render_scale] ignoring %s (accepted 0.5 to 1.0)\n", v.c_str());
+    std::fprintf(stderr, "[render_scale] ignoring %s (accepted 0.5 to 2.0)\n", v.c_str());
     return;
   }
   if (s == 1.0f) return;
