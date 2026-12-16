@@ -121,18 +121,46 @@ Not verified: a real two-GPU PC (none here).
 
 Each run swings 4-39% second by second with the scene, and the averages spread about 3 points between identical runs. Neither option moves the average beyond that, so on this card both cost under about 3% of the GPU at 60 fps. 0 FATAL in all runs. Not measured: a low-end GPU, where a 6144x2048 shadow atlas may matter more; there the Lowest choice exists.
 
-## Where shadow softness comes from (research, 12-16)
-Ultra looks close to Medium because the game softens shadows heavily, so more atlas texels add
-little. Findings so far, for the planned Shadow Sharpness / Shadow Distance rows:
-- Not a screen-space blur of a shadow mask. The 1920x1080 target and the three 976x544 targets
-  drawn before the scene (render-target dump c6674, rt-001 and rt-003..005) are depth packed into
-  green/blue, not shadow.
-- Not the texel-size constants of the receiving buffer (0x540/0x554/0x558, see "Missing shadow at
-  x2"): scaling them by 0.25 and by 4 at High x2 (test switch, c6688/c6689, since reverted) left
-  the shadow edges unchanged.
-- Next: read the DXBC of the shadow-receiving pixel shader (the draw that binds the atlas and the
-  1520-byte buffer) for its filter, and check whether the RGBA8 atlas color target (format 28, next
-  to the depth target) holds a pre-filtered map; other values in the same buffer (0x548 = 0.1,
-  0x54C = 0.0002, 0x550 = 1/3, 0x55C = 10) are candidates for bias, cascade width and fade.
-- Shadow Distance: the three cascade matrices are at the start of the same buffer; the cascade
-  split distances are not identified yet.
+## Where shadow softness comes from, and Shadow Sharpness (12-16)
+Ultra looked close to Medium because the scaled atlas never narrowed the filter of the ground
+shadows. Findings:
+- The shaders are a modified Microsoft CascadedShadowMaps11 sample. `FFXII_D3D_DUMP_SHADERS=1`
+  (SwARc 0072) writes every created shader blob as `sh-<stage>-<hash>.dxbc` in the run folder; the
+  system `d3dcompiler_47.dll` `D3DDisassemble` reads them, names included (c6691: 207 shaders).
+  All 30 pixel shaders that read `g_txShadow` take `SceneWideParameterConstantBuffer` as cb1, the
+  1520-byte block. Named fields: 0x520 `mShadowColor`, 0x540 `m_fShadowMinBorderPadding`, 0x544
+  `MaxBorderPadding`, 0x548 `m_fShadowCascadeBlendArea` (0.1), 0x54C `m_fShadowBiasFromGUI`
+  (0.0002), 0x550 `m_fShadowPartitionSize` (1/3), 0x554 `m_fShadowTexelSize`, 0x558
+  `m_fShadowNativeTexelSizeInX`, 0x55C `mShadowDecayDistance` (10), 0x560 `mShadowEnableDecay`,
+  0x564 `shadowLevel` (int, 4 at High), 0x568 `iShadowCascade_selection`, 0x56C
+  `iShadowBlend_between_cascade`, 0x5A8-0x5B4 `m_i{Map,Chr}PCFBlurForLoop{Start,End}` (-1, 4),
+  0x5B8 `mMapEnableHeightFade`, 0x5C0 `mMapShadowValueLerpMin` (0.65, how light a shadow is),
+  0x5D0-0x5DC fade speeds and ranges.
+- Filter: Poisson-disk taps, offsets from the shader's immediate table times (0x558, 0x554). The
+  tap count is the table entry at `shadowLevel * 3 + clamp(PCFEnd - cascade, 2, 4) - 2`: 4, 7 or 13
+  taps (1 at level 0 on the nearest cascade), with an early out when the first 4 agree. 0x554 and
+  0x558 are used for nothing else; `shadowLevel` only picks the table row. `g_txChrAlpha` (the RGBA8
+  atlas target) adds a blocker-height fade on top.
+- The block is uploaded four times a frame: once with the atlas size at 0x168 (shadow casting)
+  and three times with the screen size (1920,1080) there, which are the passes that draw the ground
+  shadows. The 0071 fix only matched the first, so at x2 the ground kept 1/1024 texel spacing and
+  the same blur in world units. Overrides on the first copy (c6693-c6699) changed nothing visible;
+  on all copies (c6700) they did.
+- SwARc 0072 finds the atlas height in the screen-size copies from 0x554 = 1/h and 0x558 = 1/3h
+  and scales them too, using the scale the newest atlas was created with. Ultra is now visibly
+  sharper than High (c6701 against c6702). The texel-constant test of c6688/c6689 hit only the
+  casting copy, which is why it showed no change.
+- **Shadow Sharpness** (main Config page, borrowed id 0x26, `ShadowSharpness` in
+  `ffxii_recomp.ini`, `--shadow-sharpness 0|1|2`, `FFXII_D3D_SHADOW_SHARP`): Original; Sharp halves
+  0x554/0x558; Sharpest also sets `shadowLevel` to 0. Applies at once through
+  `g_shadow_sharp_live`. Shots at High: c6702 (Original), c6704 (Sharp, before Sharpest also
+  halved the radius), c6705 (Sharpest), c6706 (Ultra + Sharp). Sharp and Sharpest at Ultra show
+  some stair-stepping on the edges. Menu: c6709 shows the row, its help line and choices, and
+  stepping it logged sharpness 1 and 2 and wrote the ini. c6710 loaded Sharpest
+  (half radius plus one tap) from the ini at start: crisp edges without the stair-stepping. Not
+  shot: the live change in the field after leaving the menu (the same `Sharp()` read per upload
+  as the start path).
+- `FFXII_D3D_SHADOW_POKE="1380i0,1472f0"` (research only) overwrites fields of every copy by
+  decimal offset, `i` int or `f` float; it acts only while the atlas is scaled or Sharpness is on.
+- Shadow Distance, still open: the cascade matrices are at the start of the block and 0x548 is
+  the cascade blend width; the split distances are not found yet.

@@ -145,3 +145,14 @@ repointed, 29 rows), and record 2 grows in place to 26. Because the wrappers 0x2
 apply byte-map case 2 to id 0x1C, the row is served by entry hooks on those wrappers. Verified
 in c6630: the row renders with its labels, the cursor reaches it and wraps past the 29th row, and
 steps apply at once. Details in `camera-fov.md`.
+
+## Third row: Shadow Sharpness (2026-12-16)
+Id 0x26 (type 8 record, get/set case 0x17E210, in no list) is the third borrowed id, handled
+like 0x1C: its record becomes a type-2 row with three choices (`[0x3F, label 1232-1234, help
+3322]`), label 1242, inserted after Field of View, and it is served at the wrappers 0x240330 and
+0x240750. Record 0 (heap copy) now holds 30 entries, record 1 26 and record 2 27; records 1 and 2
+grow in place only from 25 entries or fewer. The labels and help (`s 232`-`s 234`, `s 242`,
+`s 322`) are empty in retail `menu_command.bin` and `help_menu.bin`. Verified in c6709: the row
+renders under Field of View with its help line, stepping it to Sharp and Sharpest logs each
+change, and `ShadowSharpness = 2` is written to `ffxii_recomp.ini`. Effect and shots in
+`config-menu-rows.md`, "Where shadow softness comes from, and Shadow Sharpness".

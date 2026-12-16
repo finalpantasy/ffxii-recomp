@@ -19,9 +19,9 @@
       "required_head": "ebaf874d9f84bf2743f25c6186fc5acde72babb5",
       "commits_after_base": 47,
       "patch_directory": "patches/swarc",
-      "patch_count": 71,
-      "last_patch": "0071-win32-d3d11-scale-the-shadow-atlas-size-and-texel-co.patch",
-      "patched_tree": "af73298db249529f8e04617a24687a3827f8e16b",
+      "patch_count": 72,
+      "last_patch": "0072-win32-d3d11-shadow-sharpness-ground-pass-atlas-scali.patch",
+      "patched_tree": "02c92da72279f3fd886bf125e8d6d27b5e75dd01",
       "publication_required": false
     },
     "wasmtime": {

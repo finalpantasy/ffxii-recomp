@@ -49,6 +49,8 @@ extern int g_fps_overlay_live;
 extern std::atomic<float> g_shadow_scale_live;
 // SwARc dxgi.cpp: sharpening strength 0-1 from now on; -1 follows FFXII_SHARPEN.
 extern std::atomic<float> g_sharpen_live;
+// SwARc d3d11.cpp: shadow edge sharpness 0-2 from now on; -1 follows FFXII_D3D_SHADOW_SHARP.
+extern std::atomic<int> g_shadow_sharp_live;
 // SwARc xinput.cpp: filters each fresh pad button word before the game sees it.
 extern uint16_t (*g_pad_buttons_filter)(uint16_t buttons);
 }  // namespace recomp::hle
@@ -665,20 +667,52 @@ void FovFrame(Ctx& c) {
   ApplyFov();
 }
 
-// 0x240330 and 0x240750 turn some ids' values around (0x1C's among them), so the row is
+// ---- Shadow Sharpness row (borrowed main-page id 0x26) ----
+// Id 0x26 has a type-8 record and get/set cases (settings getter 0x17E210) but is in no
+// list, like 0x1C. SwARc d3d11.cpp applies the choice at once to the shadow-receiving
+// constant buffer: 0 the game's Poisson filter, 1 half its radius, 2 one filtered sample
+// (analysis/config-menu-rows.md, "Shadow Sharpness").
+constexpr uint8_t kSharpRow = 0x26;
+constexpr uint16_t kSharpLabel = 1242, kSharpHelp = 3322;  // "s 242", help "s 322": empty in retail
+constexpr uint16_t kSharpChoiceLabel[] = {1232, 1233, 1234};  // "s 232".."s 234"
+constexpr int kSharpCount = 3;
+int g_shadow_sharp = -1;
+
+int ShadowSharp() {
+  if (g_shadow_sharp < 0) {
+    const char* e = Env("FFXII_D3D_SHADOW_SHARP");
+    const std::string v = e ? std::string(e) : IniGet("ShadowSharpness");
+    g_shadow_sharp = v.empty() ? 0 : std::atoi(v.c_str());
+    if (g_shadow_sharp < 0 || g_shadow_sharp >= kSharpCount) g_shadow_sharp = 0;
+  }
+  return g_shadow_sharp;
+}
+
+void SetShadowSharp(int v) {
+  if (v < 0 || v >= kSharpCount || v == ShadowSharp()) return;
+  g_shadow_sharp = v;
+  ::recomp::hle::g_shadow_sharp_live.store(v);
+  IniSet("ShadowSharpness", std::to_string(v));
+  std::fprintf(stderr, "[config_rows] shadow sharpness %d\n", v);
+}
+
+// 0x240330 and 0x240750 turn some ids' values around (0x1C's among them), so the rows are
 // served at those wrappers, the only callers of get and set.
 void GetWrap(Ctx& c) {
-  if (uint32_t(c.ecx) != kFovRow) return g_get_wrap(c);
-  const int32_t v = FovIndex();
+  const uint32_t id = uint32_t(c.ecx);
+  if (id != kFovRow && id != kSharpRow) return g_get_wrap(c);
+  const int32_t v = id == kFovRow ? FovIndex() : ShadowSharp();
   std::memcpy(recomp::g_guest_base + c.rdx, &v, 4);
   c.rsp += 8;
 }
 
 void SetWrap(Ctx& c) {
-  if (uint32_t(c.ecx) != kFovRow) return g_set_wrap(c);
+  const uint32_t id = uint32_t(c.ecx);
+  if (id != kFovRow && id != kSharpRow) return g_set_wrap(c);
   int32_t v;
   std::memcpy(&v, recomp::g_guest_base + c.rdx, 4);
-  if (v != FovIndex()) SetFov(v);
+  if (id == kSharpRow) SetShadowSharp(v);
+  else if (v != FovIndex()) SetFov(v);
   c.rsp += 8;
 }
 
@@ -704,18 +738,20 @@ bool PatchMainRecords() {
     std::memcpy(&n, Guest(r + 2), 2);
     return n;
   };
-  const uint64_t row = rec(kInterpRow), fov = rec(kFovRow), lists[] = {rec(0), rec(1), rec(2)};
+  const uint64_t row = rec(kInterpRow), fov = rec(kFovRow), sharp = rec(kSharpRow),
+                 lists[] = {rec(0), rec(1), rec(2)};
   if (!row || Guest(row)[0] != 0x0C || count(row) != 0) return false;
   if (!fov || Guest(fov)[0] != 0x08) return false;
+  if (!sharp || Guest(sharp)[0] != 0x08) return false;
   int at[3];
   for (int i = 0; i < 3; i++) {
     const uint64_t r = lists[i];
     const uint16_t n = r ? count(r) : 28;
     at[i] = -1;
-    if (n > (i == 0 ? 27 : 26)) return false;  // records 1 and 2 grow in place
+    if (n > (i == 0 ? 27 : 25)) return false;  // records 1 and 2 grow in place
     for (int k = 0; k < n; k++) {
       const uint8_t id = Guest(r + 4 + 6 * k)[0];
-      if (id == kInterpRow || id == kFovRow) return false;
+      if (id == kInterpRow || id == kFovRow || id == kSharpRow) return false;
       if (id == kInsertAfter) at[i] = k + 1;
     }
     if (at[i] < 0) return false;
@@ -734,14 +770,20 @@ bool PatchMainRecords() {
   const uint16_t nf = kFovCount;
   std::memcpy(Guest(fov + 2), &nf, 2);
   for (int i = 0; i < kFovCount; i++) PutEntry(Guest(fov + 4 + 6 * i), 0x3F, kFovChoiceLabel[i], kFovHelp);
+  Guest(sharp)[0] = 2;
+  const uint16_t ns = kSharpCount;
+  std::memcpy(Guest(sharp + 2), &ns, 2);
+  for (int i = 0; i < kSharpCount; i++)
+    PutEntry(Guest(sharp + 4 + 6 * i), 0x3F, kSharpChoiceLabel[i], kSharpHelp);
   for (int i = 0; i < 3; i++) {
     const uint64_t r = dst[i];
     const uint16_t n = count(r);
     uint8_t* base = Guest(r + 4);
-    std::memmove(base + 6 * (at[i] + 2), base + 6 * at[i], 6u * (n - at[i]));
+    std::memmove(base + 6 * (at[i] + 3), base + 6 * at[i], 6u * (n - at[i]));
     PutEntry(base + 6 * at[i], kInterpRow, kInterpLabel, kInterpHelp);
     PutEntry(base + 6 * (at[i] + 1), kFovRow, kFovLabel, kFovHelp);
-    const uint16_t n2 = uint16_t(n + 2);
+    PutEntry(base + 6 * (at[i] + 2), kSharpRow, kSharpLabel, kSharpHelp);
+    const uint16_t n2 = uint16_t(n + 3);
     std::memcpy(Guest(r + 2), &n2, 2);
   }
   return true;
@@ -770,15 +812,24 @@ void MainSet(Ctx& c) {
 text::Replacements MenuStrings(const std::string& lang) {
   text::Replacements r = {{"s 286", "Render Scale"}, {"s 287", "FPS Overlay"}, {"s 292", "Renderer"},
                           {"s 240", "Frame Interpolation"}, {"s 241", "Field of View"},
-                          {"s 235", "100%"}, {"s 236", "115%"}, {"s 237", "130%"}, {"s 238", "150%"}};
+                          {"s 235", "100%"}, {"s 236", "115%"}, {"s 237", "130%"}, {"s 238", "150%"},
+                          {"s 242", "Shadow Sharpness"}, {"s 232", "Original"}, {"s 233", "Sharp"},
+                          {"s 234", "Sharpest"}};
   // Row labels stay within about 21 characters, the width of "Speed Mode Multiplier".
   // Only accented letters the game's font is known to have (analysis/formats/text.md).
-  struct L { const char* lang; const char *scale, *overlay, *renderer, *interp, *fov; };
+  struct L {
+    const char* lang;
+    const char *scale, *overlay, *renderer, *interp, *fov, *sharp, *orig, *sharp1, *sharp2;
+  };
   static const L kL[] = {
-      {"fr", "Échelle de rendu", "Affichage des FPS", "Moteur de rendu", "Interpolation images", "Champ de vision"},
-      {"de", "Renderskalierung", "FPS-Anzeige", "Renderer", "Bildinterpolation", "Sichtfeld"},
-      {"es", "Escala de renderizado", "Mostrar FPS", "Renderizador", "Interpolar fotogramas", "Campo de visión"},
-      {"it", "Scala di rendering", "Mostra FPS", "Renderer", "Interpolazione frame", "Campo visivo"}};
+      {"fr", "Échelle de rendu", "Affichage des FPS", "Moteur de rendu", "Interpolation images", "Champ de vision",
+       "Netteté des ombres", "Original", "Net", "Très net"},
+      {"de", "Renderskalierung", "FPS-Anzeige", "Renderer", "Bildinterpolation", "Sichtfeld",
+       "Schattenschärfe", "Original", "Scharf", "Sehr scharf"},
+      {"es", "Escala de renderizado", "Mostrar FPS", "Renderizador", "Interpolar fotogramas", "Campo de visión",
+       "Nitidez de sombras", "Original", "Nítido", "Muy nítido"},
+      {"it", "Scala di rendering", "Mostra FPS", "Renderer", "Interpolazione frame", "Campo visivo",
+       "Nitidezza ombre", "Originale", "Nitido", "Molto nitido"}};
   for (const L& l : kL)
     if (lang == l.lang) {
       r["s 286"] = l.scale;
@@ -786,12 +837,16 @@ text::Replacements MenuStrings(const std::string& lang) {
       r["s 292"] = l.renderer;
       r["s 240"] = l.interp;
       r["s 241"] = l.fov;
+      r["s 242"] = l.sharp;
+      r["s 232"] = l.orig;
+      r["s 233"] = l.sharp1;
+      r["s 234"] = l.sharp2;
     }
   return r;
 }
 
 text::Replacements HelpStrings(const std::string& lang) {
-  struct L { const char *lang, *renderer, *scale, *overlay, *interp, *fov; };
+  struct L { const char *lang, *renderer, *scale, *overlay, *interp, *fov, *sharp; };
   static const L kL[] = {
       {"us", "Choose the graphics API, and the GPU on PCs with more than one. "
              "Takes effect at the next start.",
@@ -800,7 +855,8 @@ text::Replacements HelpStrings(const std::string& lang) {
        "Show the frame rate in the top-left corner.",
        "Show a blended frame between each two frames, doubling the frame rate "
        "shown at a Frame Rate Limit of 60 or less. Takes effect at the next start.",
-       "Widen the camera's view. 100% is the original game."},
+       "Widen the camera's view. 100% is the original game.",
+       "Make shadow edges crisper. Original is the game's soft edge."},
       {"fr", "Choisissez l'API graphique, et le GPU sur les PC qui en ont plusieurs. "
              "Prend effet au prochain démarrage.",
        "Affiche le jeu à une résolution plus basse ou plus haute que la fenêtre. "
@@ -808,33 +864,37 @@ text::Replacements HelpStrings(const std::string& lang) {
        "Affiche la fréquence d'images en haut à gauche.",
        "Affiche une image mélangée entre deux images, ce qui double la fréquence d'images "
        "avec une limite de 60 ou moins. Prend effet au prochain démarrage.",
-       "Élargit le champ de la caméra. 100 % correspond au jeu d'origine."},
+       "Élargit le champ de la caméra. 100 % correspond au jeu d'origine.",
+       "Rend les bords des ombres plus nets. Original correspond au bord doux du jeu."},
       {"de", "Wählen Sie die Grafik-API und, bei mehreren, die GPU. Wirkt ab dem nächsten Start.",
        "Zeichnet das Spiel in niedrigerer oder höherer Auflösung als das Fenster. "
        "Werte über 100 % wirken ab dem nächsten Start.",
        "Zeigt die Bildrate oben links an.",
        "Zeigt zwischen je zwei Bildern ein gemischtes Bild und verdoppelt so die Bildrate "
        "bei einer Bildratenbegrenzung von 60 oder weniger. Wirkt ab dem nächsten Start.",
-       "Erweitert das Sichtfeld der Kamera. 100 % entspricht dem Originalspiel."},
+       "Erweitert das Sichtfeld der Kamera. 100 % entspricht dem Originalspiel.",
+       "Macht Schattenkanten schärfer. Original ist die weiche Kante des Spiels."},
       {"es", "Elige la API gráfica y, en PC con varias, la GPU. Se aplica al volver a iniciar.",
        "Dibuja el juego a una resolución menor o mayor que la ventana. "
        "Por encima del 100 %, se aplica al volver a iniciar.",
        "Muestra la tasa de fotogramas en la esquina superior izquierda.",
        "Muestra un fotograma mezclado entre cada dos, lo que duplica la tasa de fotogramas "
        "con un límite de 60 o menos. Se aplica al volver a iniciar.",
-       "Amplía la vista de la cámara. 100 % es el juego original."},
+       "Amplía la vista de la cámara. 100 % es el juego original.",
+       "Hace más nítidos los bordes de las sombras. Original es el borde suave del juego."},
       {"it", "Scegli l'API grafica e, sui PC con più GPU, la GPU. Ha effetto al prossimo avvio.",
        "Disegna il gioco a una risoluzione più bassa o più alta della finestra. "
        "Sopra il 100% ha effetto al prossimo avvio.",
        "Mostra la frequenza dei fotogrammi in alto a sinistra.",
        "Mostra un fotogramma fuso tra ogni coppia, raddoppiando la frequenza "
        "con un limite di 60 o meno. Ha effetto al prossimo avvio.",
-       "Allarga la visuale della telecamera. 100% è il gioco originale."}};
+       "Allarga la visuale della telecamera. 100% è il gioco originale.",
+       "Rende più netti i bordi delle ombre. Originale è il bordo morbido del gioco."}};
   const L* l = &kL[0];
   for (const L& x : kL)
     if (lang == x.lang) l = &x;
   return {{"s 339", l->renderer}, {"s 304", l->scale}, {"s 305", l->overlay}, {"s 306", l->interp},
-          {"s 319", l->fov}};
+          {"s 319", l->fov}, {"s 322", l->sharp}};
 }
 
 bool DxvkPresent() {
@@ -879,6 +939,10 @@ void ApplyIni() {
     const std::string s = IniGet("Sharpen");
     if (!s.empty() && s != "0") put("FFXII_SHARPEN", s);
   }
+  if (!Env("FFXII_D3D_SHADOW_SHARP")) {
+    const std::string v = IniGet("ShadowSharpness");
+    if (v == "1" || v == "2") put("FFXII_D3D_SHADOW_SHARP", v);
+  }
   if (!Env("FFXII_D3D_SHADOW_SCALE")) {
     const std::string k = IniGet("ShadowScale");
     if (!k.empty() && k != "1") put("FFXII_D3D_SHADOW_SCALE", k);
@@ -910,7 +974,7 @@ void Install() {
   if (fov) recomp::hle::g_pad_buttons_filter = &FovPadFilter;
   if (FovScale() != 1.0f) std::fprintf(stderr, "[config_rows] field of view %g\n", FovScale());
   std::fprintf(stderr, "[config_rows] %s\n", ok ? "Renderer, Render Scale, FPS Overlay rows" : "not installed");
-  std::fprintf(stderr, "[config_rows] main page: %s\n", main ? "Frame Interpolation and Field of View rows" : "records not as expected, rows not added");
+  std::fprintf(stderr, "[config_rows] main page: %s\n", main ? "Frame Interpolation, Field of View and Shadow Sharpness rows" : "records not as expected, rows not added");
   if (!fov) std::fprintf(stderr, "[config_rows] field of view hook not installed\n");
 }
 

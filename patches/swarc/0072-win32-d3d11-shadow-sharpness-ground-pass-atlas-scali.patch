@@ -1,0 +1,177 @@
+From a0f6642116a0695ec54bdd1b4ecc433a158903d4 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 09:57:30 -0500
+Subject: [PATCH] win32 d3d11: shadow sharpness, ground-pass atlas scaling,
+ shader dump
+
+The shadow-receiving constant block is also uploaded by the scene passes
+with the screen size at 0x168; find the atlas from the texel sizes there
+too, so a scaled atlas narrows the ground shadows' filter (Ultra was as
+soft as High). Use the scale the atlas was created with.
+
+<ID>_D3D_SHADOW_SHARP / g_shadow_sharp_live: 1 halves the Poisson tap
+spread (0x554/0x558), 2 also sets shadowLevel (0x564) to 0, one filtered
+tap on the near cascade. Research switches: <ID>_D3D_DUMP_SHADERS=1 writes
+each shader blob, <ID>_D3D_SHADOW_POKE overwrites fields of the block.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ platforms/win32/src/win32/d3d11.cpp | 103 ++++++++++++++++++++++++----
+ 1 file changed, 89 insertions(+), 14 deletions(-)
+
+diff --git a/platforms/win32/src/win32/d3d11.cpp b/platforms/win32/src/win32/d3d11.cpp
+index 7ff5e60..3f757de 100644
+--- a/platforms/win32/src/win32/d3d11.cpp
++++ b/platforms/win32/src/win32/d3d11.cpp
+@@ -36,6 +36,9 @@ namespace recomp::hle {
+ // Shadow-atlas scale set at run time (the game's Config menu); 0 follows
+ // <ID>_D3D_SHADOW_SCALE. Read when an atlas is created.
+ std::atomic<float> g_shadow_scale_live{0.0f};
++// Shadow edge sharpness set at run time (0 the game's filter, 1 half its
++// radius, 2 also one filtered sample on the near cascade); -1 follows <ID>_D3D_SHADOW_SHARP.
++std::atomic<int> g_shadow_sharp_live{-1};
+ BufferUploadHook g_buffer_upload_hook = nullptr;
+ namespace {
+ 
+@@ -936,6 +939,18 @@ struct CtxState {
+ std::unordered_map<gaddr, CtxState> g_ctx;
+ 
+ bool Active() { return g_any.load(std::memory_order_relaxed); }
++std::atomic<float> g_atlas_k{1.0f};  // scale of the newest atlas
++int Sharp() {
++  static const int env = [] {
++    const char* v = Env("D3D_SHADOW_SHARP");
++    const int s = v ? std::atoi(v) : 0;
++    return s >= 0 && s <= 2 ? s : 0;
++  }();
++  const int live = g_shadow_sharp_live.load(std::memory_order_relaxed);
++  return live >= 0 && live <= 2 ? live : env;
++}
++// Whether constant buffers need PatchConstants.
++bool Wanted() { return Active() || Sharp() != 0; }
+ // The scale for a new texture, or 1 when it is not an atlas.
+ float ForTexture(const D3D11_TEXTURE2D_DESC& d) {
+   const bool atlas = (d.BindFlags & (D3D11_BIND_RENDER_TARGET | D3D11_BIND_DEPTH_STENCIL)) &&
+@@ -945,6 +960,7 @@ float ForTexture(const D3D11_TEXTURE2D_DESC& d) {
+   if (!atlas) return 1.0f;
+   float k = Requested();
+   k = std::min(k, float(D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) / float(d.Width));
++  g_atlas_k.store(k, std::memory_order_relaxed);
+   return k;
+ }
+ void OnTexture(void* host, float k) {
+@@ -1018,23 +1034,67 @@ void OnTargets(gaddr ctx, uint32_t n, ID3D11RenderTargetView* const* rtvs,
+ // size in pixels at 0x168 and texel sizes at 0x540 (1/h), 0x544 (1 - 1/h),
+ // 0x554 (1/h) and 0x558 (1/w). Rewrite them for the scaled atlas.
+ void PatchConstants(uint8_t* p, size_t n, uint32_t width) {
+-  if (width != 1520 || n < 0x55C || !Active()) return;
++  if (width != 1520 || n < 0x568 || !Wanted()) return;
+   float f[2];
+   std::memcpy(f, p + 0x168, 8);
+-  if (!(f[0] == 3 * f[1] && (f[1] == 512 || f[1] == 768 || f[1] == 1024 || f[1] == 2048)))
+-    return;
+-  // The same scale ForTexture gives an atlas of this size.
+-  const float k = std::min(Requested(), float(D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) / f[0]);
+-  if (k == 1.0f) return;
+-  const float w = f[0] * k, h = f[1] * k;
++  // Research switch <ID>_D3D_SHADOW_POKE="1380i0,1472f0": overwrite fields of the block.
++  static const std::string poke = [] {
++    const char* e = Env("D3D_SHADOW_POKE");
++    return std::string(e ? e : "");
++  }();
++  if (!poke.empty()) {
++    for (const char* s = poke.c_str(); *s;) {
++      char* e = nullptr;
++      const long off = std::strtol(s, &e, 10);
++      if (e == s || (*e != 'i' && *e != 'f') || off < 0 || size_t(off) + 4 > n) break;
++      const char t = *e++;
++      if (t == 'i') {
++        const int32_t v = int32_t(std::strtol(e, &e, 10));
++        std::memcpy(p + off, &v, 4);
++      } else {
++        const float v = std::strtof(e, &e);
++        std::memcpy(p + off, &v, 4);
++      }
++      s = *e == ',' ? e + 1 : e;
++    }
++  }
+   auto put = [&](size_t off, float v) { std::memcpy(p + off, &v, 4); };
+   auto get = [&](size_t off) { float v; std::memcpy(&v, p + off, 4); return v; };
+-  put(0x168, w);
+-  put(0x16C, h);
+-  if (get(0x540) == 1.0f / f[1]) put(0x540, 1.0f / h);
+-  if (get(0x544) == 1.0f - 1.0f / f[1]) put(0x544, 1.0f - 1.0f / h);
+-  if (get(0x554) == 1.0f / f[1]) put(0x554, 1.0f / h);
+-  if (get(0x558) == 1.0f / f[0]) put(0x558, 1.0f / w);
++  // Shadow-casting passes carry the atlas size at 0x168; the scene passes
++  // that receive shadows on the ground carry the screen size there instead,
++  // so find the atlas height from the texel sizes 0x554 (1/h), 0x558 (1/3h).
++  const bool pair = f[0] == 3 * f[1];
++  float ah = 0;
++  for (float c : {512.0f, 768.0f, 1024.0f, 2048.0f})
++    if (pair ? f[1] == c : (get(0x554) == 1.0f / c && get(0x558) == 1.0f / (3 * c))) ah = c;
++  if (ah == 0) return;
++  const float aw = 3 * ah;
++  // The scale the atlas was created with (a menu change applies to new atlases).
++  const float k = Active() ? g_atlas_k.load(std::memory_order_relaxed) : 1.0f;
++  const float w = aw * k, h = ah * k;
++  if (k != 1.0f) {
++    if (pair) {
++      put(0x168, w);
++      put(0x16C, h);
++    }
++    if (get(0x540) == 1.0f / ah) put(0x540, 1.0f / h);
++    if (get(0x544) == 1.0f - 1.0f / ah) put(0x544, 1.0f - 1.0f / h);
++    if (get(0x554) == 1.0f / ah) put(0x554, 1.0f / h);
++    if (get(0x558) == 1.0f / aw) put(0x558, 1.0f / w);
++  }
++  // Sharpness. The receiving shaders spread their Poisson taps by 0x554 (y) and
++  // 0x558 (x) and use them for nothing else; the int at 0x564 (shadowLevel,
++  // 0-4 from the Shadows setting) picks 4, 7 or 13 taps per cascade, and level 0
++  // takes one tap, filtered 2x2 by the comparison sampler.
++  const int sharp = Sharp();
++  if (sharp >= 1) {
++    put(0x554, get(0x554) * 0.5f);
++    put(0x558, get(0x558) * 0.5f);
++  }
++  if (sharp == 2) {
++    const int32_t zero = 0;
++    std::memcpy(p + 0x564, &zero, 4);
++  }
+ }
+ }  // namespace shadowscale
+ uint32_t CreateTexture2D(Ctx& c) {
+@@ -1114,6 +1174,21 @@ uint32_t CreateShader(Ctx& c, uint32_t stage) {
+     iid = __uuidof(ID3D11PixelShader);
+   }
+   if (SUCCEEDED(hr)) passlog::OnShader(host, code, size);
++  // <ID>_D3D_DUMP_SHADERS=1: write each new shader blob to sh-<stage>-<hash>.dxbc.
++  static const bool dump = [] {
++    const char* e = Env("D3D_DUMP_SHADERS");
++    return e && *e == '1';
++  }();
++  if (dump && SUCCEEDED(hr) && size >= 20) {
++    uint64_t h;
++    std::memcpy(&h, static_cast<const uint8_t*>(code) + 4, 8);
++    char name[64];
++    std::snprintf(name, sizeof name, "sh-%d-%016llx.dxbc", stage, (unsigned long long)h);
++    if (FILE* f = std::fopen(name, "wb")) {
++      std::fwrite(code, 1, size, f);
++      std::fclose(f);
++    }
++  }
+   Wr64(out, SUCCEEDED(hr) ? WrapDxvkKnown(host, iid) : 0);
+   return uint32_t(hr);
+ }
+@@ -1444,7 +1519,7 @@ uint32_t Unmap(Ctx& c) {
+       CountUnmapBytes(n, mapping.size);
+       if (n) std::memcpy(mapping.host_data, GPtr(mapping.guest_data), n);
+       D3D11_BUFFER_DESC cdesc{};
+-      if (n && shadowscale::Active() && BufferDesc(resource, &cdesc) &&
++      if (n && shadowscale::Wanted() && BufferDesc(resource, &cdesc) &&
+           (cdesc.BindFlags & D3D11_BIND_CONSTANT_BUFFER))
+         shadowscale::PatchConstants(static_cast<uint8_t*>(mapping.host_data), n,
+                                     cdesc.ByteWidth);
+-- 
+2.51.0.windows.1
+
