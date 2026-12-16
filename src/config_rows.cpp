@@ -223,6 +223,25 @@ int Overlay() {
   return g_overlay;
 }
 
+// Value labels the recomp writes itself, in the game's text language. The language comes
+// from Steam's language string, which SwARc steam.cpp takes from FFXII_LANGUAGE (english
+// when unset), so the same switch picks these.
+struct ValueWords { const char *lang, *on, *off, *sharpen, *lowest, *ultra; };
+const ValueWords& Words() {
+  static const ValueWords kW[] = {{"english", "On", "Off", "Sharpen", "Lowest", "Ultra"},
+                                  {"french", "Oui", "Non", "Netteté", "Minimale", "Ultra"},
+                                  {"german", "an", "aus", "Schärfe", "Minimal", "Ultra"},
+                                  {"spanish", "Sí", "No", "Nitidez", "Mínima", "Ultra"},
+                                  {"italian", "On", "Off", "Nitidezza", "Minima", "Ultra"}};
+  static const ValueWords* w = [] {
+    const char* l = std::getenv("FFXII_LANGUAGE");
+    for (const ValueWords& x : kW)
+      if (l && std::string(l) == x.lang) return &x;
+    return &kW[0];
+  }();
+  return *w;
+}
+
 const Row* Rows(size_t* n) {
   static const Row rows[] = {
       {2, 0x507, 0xCE9, 2, Overlay,
@@ -231,7 +250,7 @@ const Row* Rows(size_t* n) {
          ::recomp::hle::g_fps_overlay_live = v;
          IniSet("FpsOverlay", v ? "1" : "0");
        },
-       [](int v) { return std::string(v ? "On" : "Off"); }},
+       [](int v) { return std::string(v ? Words().on : Words().off); }},
       {3, 0x506, 0xCE8, 6, render_scale::Choice, render_scale::SetChoice,
        [](int) { return render_scale::MenuLabel(); }},
       // value = renderer * GpuCount() + GPU index (one GPU: 0 D3D11, 1 Vulkan)
@@ -441,11 +460,11 @@ void Text(Ctx& c) {
       c.rdx = uint32_t(d - 1);
       return g_text(c);
     }
-    label = d == 0 ? "Lowest (256 x 256)" : "Ultra (4096 x 4096)";
+    label = std::string(d == 0 ? Words().lowest : Words().ultra) + (d == 0 ? " (256 x 256)" : " (4096 x 4096)");
   } else if (uint32_t(c.ecx) == kAaRow) {
     const int d = int(c.edx);
     if (d >= 0 && d <= 1) return g_text(c);
-    label = d == 2 ? "FXAA + Sharpen" : "SMAA 1x + Sharpen";
+    label = std::string(d == 2 ? "FXAA + " : "SMAA 1x + ") + Words().sharpen;
   } else if (!r) {
     return g_text(c);
   } else {

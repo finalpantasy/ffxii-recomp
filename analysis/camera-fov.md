@@ -60,8 +60,10 @@ left alone; the scene and the HUD follow the fov values.
 - Trial Mode (c6642, stage 1, an engaged fight): the row is on the Trial Mode Config page too
   (record 0); switching to 150% mid-fight applied at once and the fight drew correctly with the
   HP bars in place. Record 1 (23 rows, starting with ids 0x18, 0x1A, 0x19) also gets both rows;
-  it is not the title screen (which has no Config) and was not seen in game. Not checked: a full
-  in-engine cutscene with moving event cameras. A warp into a late story stage (c6643, 150%) played a
-  pre-rendered movie, which the option does not touch.
+  it is not the title screen (which has no Config) and was not seen in game. A warp into a late
+  story stage (c6643, 150%) played a pre-rendered movie, which the option does not touch.
+- In-engine cutscenes (c6646 map 0x2BF story 105, c6647 map 0x121 story 100, both 150%, B tapped
+  through the dialog): event cameras with subtitles drew correctly and wider, no set gaps seen in the
+  frames checked, event flags ran 12DF9603 to 139603 to 400 (back in the field), 0 FATAL.
 - The wider view draws more of each set; event cameras framed for the original angle may show
   set edges at 150%. 100% stays exactly the original.
