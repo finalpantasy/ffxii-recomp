@@ -19,7 +19,15 @@
 | 111-116 | Numpad / * - + Enter . |
 | 117-123 | Left Ctrl, Left Shift, Left Alt, Right Ctrl, Right Shift, Right Alt, ` |
 
-Codes 88-123 follow the order of the `Key_*` name strings at file offset 0x1BB7298-0x1BB7770 read backwards; 117 (R2) and 118 (WalkMode) are Left Ctrl and Left Shift by that order, not checked in game.
+124-129 are Caps Lock, Left Win, Num Lock, Scroll Lock, Pause and Print Screen. All of these are confirmed by the game's code-to-DirectInput-scan-code table at VA 0x1F3D0B0 (file offset 0x1E1C0B0, one byte per code: 28 -> 0x1E DIK_A, 91 -> 0xCB DIK_LEFT, 121 -> 0x36 DIK_RSHIFT ...).
+
+## Validation
+
+After reading `keymap.ini` (reader 0x198000 into the live table 0x1F80F90, 3 sets x 28 dwords, called from 0x1950BA), 0x196550 rejects the whole keymap when a nonzero code appears twice or a code is on the refused list at 0x1DF13E0: 2 (middle click), 81 -, 82 =, 84 ], 85 \, 88-90 , . /, 119 Left Alt, 122 Right Alt, 123 `, 125 Left Win, 130-152. 0x1965E0 then needs one fully bound set. A rejected keymap silently falls back to the retail defaults; a first layout with `\` as the main-menu key was dropped that way.
+
+## Recomp layout
+
+`WriteDefaultKeymap` (`src/config_rows.cpp`, from `config_rows::Install` before the entry point) writes the recomp layout when `keymap.ini` is missing or still exactly the retail defaults; a changed keymap stays. Left hand: WASD move, Left Shift walk, Q/E camera turn, R/F tilt, Space confirm, C cancel, Tab main menu, G Square, 1/2 L1/R1, 3/4 L2/R2, Z/X L3/R3, M map, Esc pause, F1-F3 speed. Right hand: arrows D-pad, Enter confirm, Backspace cancel, Right Ctrl main menu, Right Shift Square, Page Up/Down L1/R1, Home/End L2/R2, numpad 8 4 6 2 D-pad. Mouse: left click confirm, right click cancel. Checked in game (`lanes/coverage-run/kk6`): the live table holds the new codes, Tab opened the main menu, Down moved its cursor, Backspace closed it. `FFXII_RETAIL_KEYS=1` keeps the retail keymap.
 
 Retail defaults: move WASD, walk Left Shift, camera arrows, Circle Space/Enter/left click, Cross C/Backspace/right click, Triangle R, Square F, Select M/Numpad +/Z, Start Esc, D-pad IJKL/numpad 8 4 6 2/Q E (left and right), L1 1, L2 2, R1 3, R2 Left Ctrl, L3 Tab, R3 H/Numpad 0/X, Speed1-3 F1-F3.
 

@@ -11,6 +11,8 @@
 #include "config_rows.h"
 
 #include <algorithm>
+#include <array>
+#include <filesystem>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -676,7 +678,8 @@ std::string KeyName(int code) {
       "Left", "Right", "Up", "Down", "Home", "End", "Page Up", "Page Down", "Insert", "Delete"};
   static const char* const kHigh[] = {"Num /", "Num *", "Num -", "Num +", "Num Enter", "Num .",
                                       "Left Ctrl", "Left Shift", "Left Alt", "Right Ctrl",
-                                      "Right Shift", "Right Alt", "`"};
+                                      "Right Shift", "Right Alt", "`", "Caps Lock", "Left Win",
+                                      "Num Lock", "Scroll Lock", "Pause", "Print Screen"};
   if (code == 1) return "Left click";
   if (code == 2) return "Middle click";
   if (code == 3) return "Right click";
@@ -686,7 +689,7 @@ std::string KeyName(int code) {
   if (code >= 64 && code <= 100) return kOther[code - 64];
   if (code >= 101 && code <= 109) return "Num " + std::string(1, char('1' + code - 101));
   if (code == 110) return "Num 0";
-  if (code >= 111 && code <= 123) return kHigh[code - 111];
+  if (code >= 111 && code <= 129) return kHigh[code - 111];
   return code ? "key " + std::to_string(code) : "";
 }
 
@@ -695,7 +698,72 @@ std::string KeymapPath() {
          "/drive_c/Documents and Settings/Player/My Documents/My Games/FINAL FANTASY XII THE ZODIAC AGE/0/keymap.ini";
 }
 
-// keys[set][name] from keymap.ini, or the retail defaults when the file is missing.
+// The game's keymap.ini, three sets of these names in this order (key codes: KeyName).
+constexpr const char* kKeyNames[] = {"Select", "L3", "R3", "Start", "Up", "Right", "Down", "Left",
+                                     "L2", "R2", "L1", "R1", "Triangle", "Circle", "Cross", "Square",
+                                     "RX_P", "RX_N", "RY_P", "RY_N", "LX_P", "LX_N", "LY_P", "LY_N",
+                                     "Speed1", "Speed2", "Speed3", "WalkMode"};
+constexpr int kKeyCount = 28;
+using KeySets = std::array<std::array<int, kKeyCount>, 3>;
+// Retail defaults (what the game writes when keymap.ini is missing).
+constexpr KeySets kRetailKeys = {{
+    {40, 79, 35, 64, 36, 39, 38, 37, 55, 117, 54, 56, 45, 80, 30, 33, 92, 91, 94, 93, 31, 28, 46, 50, 65, 66, 67, 118},
+    {114, 0, 110, 0, 108, 106, 102, 104, 0, 0, 0, 0, 0, 77, 78, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+    {53, 0, 51, 0, 0, 32, 0, 44, 0, 0, 0, 0, 0, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}}};
+// Recomp defaults: left hand on WASD (move, Q/E and R/F camera, Space confirm, C cancel,
+// Tab main menu, 1-4 shoulders, Z/X sticks, Left Shift walk), right hand on the arrows
+// (menu cursor, Enter confirm, Backspace cancel, Right Shift Square, Right Ctrl main menu,
+// Page Up/Down L1/R1, Home/End L2/R2), mouse buttons confirm and cancel.
+constexpr KeySets kRecompKeys = {{
+    // Select M, L3 Z, R3 X, Start Esc, D-pad arrows, L2 3, R2 4, L1 1, R1 2, Triangle Tab,
+    // Circle Enter, Cross Backspace, Square Right Shift, camera E/Q/F/R, move D/A/S/W.
+    {40, 53, 51, 64, 93, 92, 94, 91, 56, 57, 54, 55, 79, 77, 78, 121, 32, 44, 33, 45, 31, 28, 46, 50, 65, 66, 67, 118},
+    // Triangle Right Ctrl, Circle Space, Cross C, L2 Home, R2 End, L1 Page Up, R1 Page Down,
+    // Square G, Select Num +, D-pad numpad 8 6 2 4.
+    {114, 0, 0, 0, 108, 106, 102, 104, 95, 96, 97, 98, 120, 80, 30, 34, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+    // Mouse: left click confirms, right click cancels.
+    {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}}};
+
+bool ReadKeymap(KeySets& k) {
+  std::ifstream in(KeymapPath());
+  if (!in) return false;
+  for (auto& set : k) set.fill(0);
+  int set = -1;
+  std::string line;
+  while (std::getline(in, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line.rfind("[Keyboard", 0) == 0) {
+      set = line.size() > 9 ? line[9] - '1' : -1;
+      continue;
+    }
+    const size_t eq = line.find('=');
+    if (set < 0 || set > 2 || eq == std::string::npos) continue;
+    for (int i = 0; i < kKeyCount; i++)
+      if (line.compare(0, eq, kKeyNames[i]) == 0) k[set][i] = std::atoi(line.c_str() + eq + 1);
+  }
+  return true;
+}
+
+// A missing keymap.ini, or one still holding the retail defaults, gets the recomp layout.
+// The game drops a whole keymap for its defaults when a code repeats or is on its list of
+// refused keys at 0x1DF13E0 (middle click, - = ] backslash , . / grave, Alt, Win, codes 130 up;
+// checks 0x196550 and 0x1965E0).
+// A keymap the player changed is left alone. FFXII_RETAIL_KEYS=1 keeps the retail one.
+void WriteDefaultKeymap() {
+  if (Env("FFXII_RETAIL_KEYS")) return;
+  KeySets now{};
+  if (ReadKeymap(now) && now != kRetailKeys) return;
+  std::error_code ec;
+  std::filesystem::create_directories(std::filesystem::u8path(KeymapPath()).parent_path(), ec);
+  std::ofstream out(std::filesystem::u8path(KeymapPath()), std::ios::binary);
+  for (int s = 0; s < 3; s++) {
+    out << "[Keyboard" << s + 1 << "]\r\n";
+    for (int i = 0; i < kKeyCount; i++) out << kKeyNames[i] << '=' << kRecompKeys[s][i] << "\r\n";
+  }
+  if (out.good()) std::fprintf(stderr, "[keys] keymap.ini: recomp layout (WASD move, arrows menus, Enter/Backspace)\n");
+}
+
+// keys[set][name] from keymap.ini, or the recomp defaults when the file is missing.
 std::string ControlsText() {
   std::vector<std::pair<std::string, std::vector<int>>> keys;
   auto add = [&](const std::string& name, int code) {
@@ -710,16 +778,10 @@ std::string ControlsText() {
     const size_t eq = line.find('=');
     if (eq != std::string::npos) add(line.substr(0, eq), std::atoi(line.c_str() + eq + 1));
   }
-  if (keys.empty()) {
-    const std::pair<const char*, int> def[] = {
-        {"LY_N", 50}, {"LX_N", 28}, {"LY_P", 46}, {"LX_P", 31}, {"WalkMode", 118},
-        {"RY_N", 93}, {"RX_N", 91}, {"RY_P", 94}, {"RX_P", 92}, {"Circle", 80}, {"Circle", 77},
-        {"Cross", 30}, {"Cross", 78}, {"Triangle", 45}, {"Square", 33}, {"Select", 40},
-        {"Start", 64}, {"Up", 36}, {"Left", 37}, {"Down", 38}, {"Right", 39}, {"L1", 54},
-        {"L2", 55}, {"R1", 56}, {"R2", 117}, {"L3", 79}, {"R3", 35}, {"Speed1", 65},
-        {"Speed2", 66}, {"Speed3", 67}};
-    for (const auto& d : def) add(d.first, d.second);
-  }
+  if (keys.empty())
+    for (const auto& set : kRecompKeys)
+      for (int n = 0; n < kKeyCount; n++)
+        if (set[n]) add(kKeyNames[n], set[n]);
   auto list = [&](std::initializer_list<const char*> names, const char* sep) {
     std::string out;
     std::vector<std::string> seen;
@@ -751,7 +813,7 @@ std::string ControlsText() {
   std::string t = "Keyboard controls                      F4 hides this\n\n";
   t += row("Move", list({"LY_N", "LX_N", "LY_P", "LX_P"}, " ")) ;
   t += row("Walk (hold)", list({"WalkMode"}, " / "));
-  t += row("Camera", list({"RY_N", "RX_N", "RY_P", "RX_P"}, " ") + ", or the mouse");
+  t += row("Camera", list({"RX_N", "RX_P"}, " ") + " turn, " + list({"RY_N", "RY_P"}, " ") + " tilt, or the mouse");
   t += row("Confirm, talk, battle menu", list({ok}, " / "));
   t += row("Cancel, back", list({back}, " / "));
   t += row("Main menu (Triangle)", list({"Triangle"}, " / "));
@@ -1122,6 +1184,7 @@ void ApplyIni() {
 }
 
 void Install() {
+  WriteDefaultKeymap();
   const bool ok = recomp::SetEntryHook(kBuildPage, BuildPage, &g_build) &&
                   recomp::SetEntryHook(kStep, Step, &g_step) &&
                   recomp::SetEntryHook(kGet, Get, &g_get) &&

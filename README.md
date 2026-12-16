@@ -55,23 +55,25 @@ The first start opens borderless at your desktop's resolution at 60 fps; after t
 
 ### Keyboard
 
-Press **F4** in the field for a card that lists every key (it also opens once by itself the first time). The defaults:
+Left hand on WASD, right hand on the arrows. Press **F4** in the field for a card that lists every key (it also opens once by itself the first time).
 
-| Action | Keys |
-|---|---|
-| Move / walk | W A S D / hold Left Shift |
-| Camera | Arrow keys, or the mouse |
-| Confirm, talk, open the battle menu | Space or Enter |
-| Cancel, back | C or Backspace |
-| Main menu (Triangle) | R |
-| Map (Select) / pause (Start) | M / Esc |
-| Square | F |
-| Menu cursor (D-pad) | I J K L |
-| L1 / R1, L2 / R2, L3 / R3 | 1 / 3, 2 / Left Ctrl, Tab / H |
-| Game speed modes | F1, F2, F3 |
-| Field of view | F9 narrower, F10 wider |
+| Action | Left hand | Right hand |
+|---|---|---|
+| Move (hold Left Shift to walk) | W A S D | |
+| Camera turn / tilt | Q E / R F, or the mouse | |
+| Menu cursor (D-pad) | | Arrow keys |
+| Confirm, talk, open the battle menu | Space | Enter, or left click |
+| Cancel, back | C | Backspace, or right click |
+| Main menu (Triangle) | Tab | Right Ctrl |
+| Square | G | Right Shift |
+| L1 / R1 (switch character in menus) | 1 / 2 | Page Up / Page Down |
+| L2 / R2 | 3 / 4 | Home / End |
+| L3 / R3 | Z / X | |
+| Map (Select) / pause (Start) | M / Esc | |
+| Game speed modes | F1, F2, F3 | |
+| Field of view | | F9 narrower, F10 wider |
 
-The game's prompts name pad buttons; the card shows which key each one is. Keys can be changed in `keymap.ini` next to the saves.
+The game's prompts name pad buttons; the card shows which key each one is. Keys can be changed in `keymap.ini` next to the saves; a keymap you changed is kept, and one still on the original game's defaults gets this layout (`FFXII_RETAIL_KEYS=1` keeps the original).
 
 ## Features
 
