@@ -267,7 +267,11 @@ Scale range and its costs:
 
 1. Done here: `--renderer vulkan`, Windows DXVK build, parity harness and first diff report.
 2. Embed the DXVK DLLs in the exe (portable single file) and run `--interp` and `--fps 120` on
-   DXVK once each.
+   DXVK once each. Done 2026-12-16 (one-exe folder, `Renderer = vulkan`, GameSetting
+   FrameLimit=60, field from save 029, 20 s samples, another game instance running): FrameRate 120
+   held about 112 fps at 58 ticks/s (c5474); `FFXII_D3D_RECORD=1 FFXII_D3D_INTERP=1` ran 60 game
+   frames/s, paced at 8.36 ms half intervals with 1 late frame in 7,800, blended field frames
+   correct (c5475). No FATAL in either.
 3. Pass inventory tool (one frame's render-target sets, shader hashes, draw counts) and
    `FFXII_D3D_RTLOG` numbers for title, field, battle and a movie.
 4. Own presenter through `IDXGIVkSwapChain`, with output scaling and a spatial upscaler.
