@@ -26,6 +26,14 @@ recomp fault, in order of value:
    by the travel system, so a bare warp leaves it waiting in 139203.
    Unconfirmed live: needs a flight started from an airship terminal.
 
+Dead end for remote talks (c4840, 2026-12-15): a Luau hook forcing the
+talk-target query 0x2647D0 to return 0x10001D (an NPC upstairs in the Clan
+Hall 0x12E) did not start a talk on B; flags stayed 400, 0 FATAL
+(`coverage-run/agent-heap/ftalk.sh`, `ftalk-4840.txt`). The B path does not
+read that query; the next place to look is the search 0x25BAD0 and its
+caller 0x25BC76. Also, a Luau hook on 0x2647D0 bypasses probe.cpp's
+`g_talk_target` store, so `npcs` shows a stale target while it is hooked.
+
 Everything else is harness reach (story triggers that are talks or touch
 regions rather than map loads, bosses not walked to, hunts and loot not
 completed, static-only decodes). Story-gated maps that look hung after a late
