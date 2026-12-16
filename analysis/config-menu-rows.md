@@ -120,3 +120,19 @@ Not verified: a real two-GPU PC (none here).
 | c6660 | 1 | 0.5 | 20.7 |
 
 Each run swings 4-39% second by second with the scene, and the averages spread about 3 points between identical runs. Neither option moves the average beyond that, so on this card both cost under about 3% of the GPU at 60 fps. 0 FATAL in all runs. Not measured: a low-end GPU, where a 6144x2048 shadow atlas may matter more; there the Lowest choice exists.
+
+## Where shadow softness comes from (research, 12-16)
+Ultra looks close to Medium because the game softens shadows heavily, so more atlas texels add
+little. Findings so far, for the planned Shadow Sharpness / Shadow Distance rows:
+- Not a screen-space blur of a shadow mask. The 1920x1080 target and the three 976x544 targets
+  drawn before the scene (render-target dump c6674, rt-001 and rt-003..005) are depth packed into
+  green/blue, not shadow.
+- Not the texel-size constants of the receiving buffer (0x540/0x554/0x558, see "Missing shadow at
+  x2"): scaling them by 0.25 and by 4 at High x2 (test switch, c6688/c6689, since reverted) left
+  the shadow edges unchanged.
+- Next: read the DXBC of the shadow-receiving pixel shader (the draw that binds the atlas and the
+  1520-byte buffer) for its filter, and check whether the RGBA8 atlas color target (format 28, next
+  to the depth target) holds a pre-filtered map; other values in the same buffer (0x548 = 0.1,
+  0x54C = 0.0002, 0x550 = 1/3, 0x55C = 10) are candidates for bias, cascade width and fade.
+- Shadow Distance: the three cascade matrices are at the start of the same buffer; the cascade
+  split distances are not identified yet.
