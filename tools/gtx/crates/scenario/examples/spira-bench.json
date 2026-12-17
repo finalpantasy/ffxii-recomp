@@ -1,0 +1,13 @@
+{
+  "name": "spira-bench",
+  "driver": "command",
+  "secs": 540,
+  "launch": {
+    "cmd": ["A:/dev/spira/engine/bin/spira-tool.exe", "heavy", "-n", "gtx-bench", "-t", "540", "--cpu", "--", "A:/dev/spira/engine/bin/spira-tool.exe", "bench", "--suite", "all", "--vs", "BASELINE.json", "--json"],
+    "cwd": "F:/AI/Spira Engine"
+  },
+  "checks": [
+    { "type": "exit_code", "expect": 0 },
+    { "type": "log_absent", "text": "regression" }
+  ]
+}
