@@ -1,0 +1,10 @@
+{
+  "name": "ffxii",
+  "shader_names": {
+    "A8E24818145574A7": "2D UI pixel shader (cinema-bars.md)",
+    "FC8DBDDC3FA2F656": "2D UI vertex shader (cinema-bars.md)",
+    "A247C1A2C9A7EB55": "scene-pass strip shader (cinema-bars.md)"
+  },
+  "target_roles": { "3072x1024": "shadow atlas" },
+  "cb_sizes": { "928": "per-draw block with view at 0x50 / 0x110 (cbscan)", "8864": "per-draw block with view at 0x1F80 (cbscan)" }
+}

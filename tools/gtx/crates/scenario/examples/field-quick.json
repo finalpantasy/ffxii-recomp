@@ -1,0 +1,14 @@
+{
+  "name": "field-quick",
+  "driver": "ffxii",
+  "secs": 75,
+  "ffxii": { "port": 7790, "quick": true },
+  "checks": [
+    { "type": "no_fatal" },
+    { "type": "field_reached", "within": 60 },
+    { "type": "frames_min", "min": 300 },
+    { "type": "fps_floor", "min": 5, "window": 10, "after": 40 },
+    { "type": "probe", "id": "ping-lua", "lua": "return 1+1", "equals": "2" },
+    { "type": "frame_hash" }
+  ]
+}

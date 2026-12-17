@@ -1,0 +1,9 @@
+{
+  "name": "ffxii",
+  "scenario": {
+    "exe": "A:/AI/ffxii-win/gtx-scenario/ffxii_recomp.exe",
+    "game_dir": "E:/SteamLibrary/steamapps/common/FINAL FANTASY XII THE ZODIAC AGE",
+    "data": "A:/AI/ffxii-win/gtx-scenario/data",
+    "dev_tool": "A:/AI/ffxii-win/gtx-scenario/ffxii-dev.exe"
+  }
+}
