@@ -175,3 +175,14 @@ Finding a point: `ffxii-dev hooks search <text>` (names, addresses, notes; best 
 Entry or probe: a function entry needs nothing added; hook it with `SetEntryHook`, a native module `hook`, or Luau. Note that an entry hook on an XMM-clean function turns the XMM-clean call fast path off everywhere. A point in the middle of a function needs a probe: a `hook <VA> <name>` line in `lifter.manifest`, which splits the function at that instruction, followed by a relift.
 
 Adding a probe: `ffxii-dev hooks add <VA> <name> [--why text] [--dry-run] [--relift]`. It refuses an address that is outside functions.tsv, is not an instruction start (the generated code has no `{ // <VA> ` site comment there), is a function entry, or already has a probe, or a name that is already used. Otherwise it appends `# why` and `hook <VA> <name>` to the manifest (keeping its line endings) and prints `bash tools/relift.sh`; `--relift` runs it. In the MCP tool, `add` needs `confirm=true` (or `dry_run=true`).
+
+## Installed hooks at runtime (2026-12-17)
+
+`src/hook_registry.{h,cpp}` records every hook as it is installed: the VA, the owner (engine file stem, or the mod id), `via` (engine, native, luau, wasm; the dev port's Luau reports as luau with owner `dev`), `how` (entry: the lifted entry check, so direct calls are caught too; direct: a project `replace` wrapper from `direct_hooks.h`; dispatch: dispatcher only, so direct calls are missed) and the install order (later hooks on one VA run outermost). Records are never removed.
+
+- Engine code installs through `ffxii::hooks::Install(va, fn, &orig, "<file>")` instead of `recomp::SetEntryHook`.
+- C ABI (appended to `ffxii_api`, check `size`): `hook_from(api, via, va, fn, &orig)` records the hook under `api->mod_id`; plain `hook()` records under the mod whose `ffxii_mod_init` is running on that thread. `hooks_list(out, capacity)` fills `ffxii_hook_info` records and returns the total.
+- Luau: `ffxii.hooks.list([va])` returns `{ va, owner, via, how, order }` tables; `ffxii.hooks.covers_direct(va)`.
+- Dev port: `hooks [va]` prints `VA order via owner how` lines.
+
+Verified in run hreg (Golmore with `examples/luau-gambits-plus`): 27 hooks listed from Luau through the dev port, engine ones from save_runtime, overrides, vp8_host, quickstart, render_scale, config_rows and frame_rate, plus `305CC0 luau gambitsplus entry` and `248030 luau gambitsplus direct`; `covers_direct(0x22A770)` true; no FATAL. Native DLL hooks go through the same function but were not run.

@@ -14,6 +14,7 @@
 //                             chunk printed and the values it returned
 //   read <va> <len>           guest bytes as hex (va hex, len decimal)
 //   write <va> <hex>          writes guest bytes (game thread)
+//   hooks [va]                installed hooks: VA, install order, via, owner, how
 //   pad <buttons> <lx> <ly> <rx> <ry> <lt> <rt>
 //                             virtual pad state (buttons hex, XINPUT bits;
 //                             sticks -32768..32767; triggers 0..255)
@@ -372,6 +373,21 @@ bool Handle(Reader& r, const std::string& line) {
     });
     if (!ran) return Reply(s, false, "game thread reached no frame in 15 s\n");
     return Reply(s, true, out.empty() ? "no hits\n" : out);
+  }
+  if (c == "hooks") {
+    // hooks [va hex]: installed hooks, one per line: VA order via owner how.
+    unsigned long long want = 0;
+    const bool one = std::sscanf(args, "%llx", &want) == 1;
+    std::vector<ffxii_hook_info> all(g_api->hooks_list ? g_api->hooks_list(nullptr, 0) : 0);
+    if (!all.empty()) all.resize(std::min<size_t>(all.size(), g_api->hooks_list(all.data(), uint32_t(all.size()))));
+    std::string out;
+    char line[256];
+    for (const ffxii_hook_info& h : all) {
+      if (one && h.va != want) continue;
+      std::snprintf(line, sizeof line, "%08llX %u %s %s %s\n", (unsigned long long)h.va, h.order, h.via, h.owner, h.how);
+      out += line;
+    }
+    return Reply(s, true, out.empty() ? "no hooks\n" : out);
   }
   if (c == "lua") {
     const size_t n = std::strtoull(args, nullptr, 10);

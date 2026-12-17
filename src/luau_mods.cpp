@@ -4,7 +4,9 @@
 
 #include "save_state.h"
 
+#include <algorithm>
 #include <array>
+#include <vector>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -224,7 +226,10 @@ int Hook(lua_State* L) {
   }
   lua_xpush(L, m->L, 2);
   s.fn_idx = ++m->fixed;
-  if (m->api->hook(va, kThunks[i], &s.original) != 0) {
+  const ffxii_api* api = m->api;
+  const int rc = api->hook_from ? api->hook_from(api, "luau", va, kThunks[i], &s.original)
+                                : api->hook(va, kThunks[i], &s.original);
+  if (rc != 0) {
     lua_pop(m->L, 1);
     m->fixed--;
     s.mod.store(nullptr);
@@ -599,6 +604,42 @@ int ModSetSettingFn(lua_State* L) {
   return 1;
 }
 
+// ffxii.hooks.list([va]): every installed hook (or those on one function) as
+// { va, owner, via, how, order } tables, in install order.
+int HooksList(lua_State* L) {
+  const ffxii_api* api = ModOf(L)->api;
+  const bool one = !lua_isnoneornil(L, 1);
+  const uint64_t want = one ? ToU64(luaL_checknumber(L, 1)) : 0;
+  lua_newtable(L);
+  if (!api->hooks_list) return 1;
+  std::vector<ffxii_hook_info> all(api->hooks_list(nullptr, 0));
+  all.resize(std::min<size_t>(all.size(), api->hooks_list(all.data(), uint32_t(all.size()))));
+  int n = 0;
+  for (const ffxii_hook_info& h : all) {
+    if (one && h.va != want) continue;
+    lua_createtable(L, 0, 5);
+    lua_pushnumber(L, double(h.va));
+    lua_setfield(L, -2, "va");
+    lua_pushstring(L, h.owner ? h.owner : "");
+    lua_setfield(L, -2, "owner");
+    lua_pushstring(L, h.via ? h.via : "");
+    lua_setfield(L, -2, "via");
+    lua_pushstring(L, h.how ? h.how : "");
+    lua_setfield(L, -2, "how");
+    lua_pushnumber(L, double(h.order));
+    lua_setfield(L, -2, "order");
+    lua_rawseti(L, -2, ++n);
+  }
+  return 1;
+}
+
+// ffxii.hooks.covers_direct(va): true when a hook there also catches direct calls.
+int HooksCovers(lua_State* L) {
+  const ffxii_api* api = ModOf(L)->api;
+  lua_pushboolean(L, api->hook_covers_direct && api->hook_covers_direct(ToU64(luaL_checknumber(L, 1))) == 1);
+  return 1;
+}
+
 int NoticeLua(lua_State* L) {
   const std::string text = luaL_checkstring(L, 1);
   if (g_notice) g_notice(text);
@@ -668,6 +709,12 @@ void OpenApi(lua_State* L, Mod* m) {
   lua_pushcfunction(L, NoticeLua, "ui.notice");
   lua_setfield(L, -2, "notice");
   lua_setfield(L, -2, "ui");
+  lua_newtable(L);
+  lua_pushcfunction(L, HooksList, "hooks.list");
+  lua_setfield(L, -2, "list");
+  lua_pushcfunction(L, HooksCovers, "hooks.covers_direct");
+  lua_setfield(L, -2, "covers_direct");
+  lua_setfield(L, -2, "hooks");
   lua_setglobal(L, "ffxii");
   lua_pushcfunction(L, LogFn, "print");
   lua_setglobal(L, "print");

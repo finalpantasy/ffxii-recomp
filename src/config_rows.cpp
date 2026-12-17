@@ -8,6 +8,7 @@
 // before the page is built. The row handlers (step 0x17DB90, get 0x17E070, set
 // 0x17E540, value text 0x23B530) are keyed by the row id, so hooks at their
 // entries serve the new ids and pass every other id to the original.
+#include "hook_registry.h"
 #include "config_rows.h"
 
 #include <algorithm>
@@ -1515,19 +1516,19 @@ void ApplyIni() {
 
 void Install() {
   WriteDefaultKeymap();
-  const bool ok = recomp::SetEntryHook(kBuildPage, BuildPage, &g_build) &&
-                  recomp::SetEntryHook(kStep, Step, &g_step) &&
-                  recomp::SetEntryHook(kGet, Get, &g_get) &&
-                  recomp::SetEntryHook(kSet, Set, &g_set) &&
-                  recomp::SetEntryHook(kText, Text, &g_text);
-  if (!recomp::SetEntryHook(kDofSetup, DofSetup, &g_dof_setup))
+  const bool ok = ::ffxii::hooks::Install(kBuildPage, BuildPage, &g_build, "config_rows") &&
+                  ::ffxii::hooks::Install(kStep, Step, &g_step, "config_rows") &&
+                  ::ffxii::hooks::Install(kGet, Get, &g_get, "config_rows") &&
+                  ::ffxii::hooks::Install(kSet, Set, &g_set, "config_rows") &&
+                  ::ffxii::hooks::Install(kText, Text, &g_text, "config_rows");
+  if (!::ffxii::hooks::Install(kDofSetup, DofSetup, &g_dof_setup, "config_rows"))
     std::fprintf(stderr, "[config_rows] cannot hook the depth of field setup\n");
-  const bool main = PatchMainRecords() && recomp::SetEntryHook(kMainGet, MainGet, &g_main_get) &&
-                    recomp::SetEntryHook(kMainSet, MainSet, &g_main_set) &&
-                    recomp::SetEntryHook(kMainGetWrap, GetWrap, &g_get_wrap) &&
-                    recomp::SetEntryHook(kMainSetWrap, SetWrap, &g_set_wrap);
+  const bool main = PatchMainRecords() && ::ffxii::hooks::Install(kMainGet, MainGet, &g_main_get, "config_rows") &&
+                    ::ffxii::hooks::Install(kMainSet, MainSet, &g_main_set, "config_rows") &&
+                    ::ffxii::hooks::Install(kMainGetWrap, GetWrap, &g_get_wrap, "config_rows") &&
+                    ::ffxii::hooks::Install(kMainSetWrap, SetWrap, &g_set_wrap, "config_rows");
   ApplyCharPbr();
-  const bool fov = recomp::SetEntryHook(kFovFrame, FovFrame, &g_fov_frame);
+  const bool fov = ::ffxii::hooks::Install(kFovFrame, FovFrame, &g_fov_frame, "config_rows");
   if (fov) recomp::hle::g_pad_buttons_filter = &FovPadFilter, recomp::hle::g_text_panel = &CardText;
   if (FovScale() != 1.0f) std::fprintf(stderr, "[config_rows] field of view %g\n", FovScale());
   std::fprintf(stderr, "[config_rows] %s\n", ok ? "Renderer, Render Scale, FPS Overlay rows" : "not installed");

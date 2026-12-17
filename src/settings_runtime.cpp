@@ -1,3 +1,4 @@
+#include "hook_registry.h"
 #include "settings.h"
 
 #include "guest_globals.h"
@@ -152,8 +153,8 @@ bool Install() {
     if (!std::getenv("FFXII_NO_FIRST_RUN_DISPLAY")) DetectFirstRun();
   }
   if (Overrides()->empty() && !std::getenv("RECOMP_SUPERSAMPLE")) return true;
-  if (!recomp::SetEntryHook(0x1DF340, &SetterHook, &g_set_original) || !g_set_original ||
-      !recomp::SetEntryHook(0x1DF350, &LoadHook, &g_load_original) || !g_load_original) {
+  if (!::ffxii::hooks::Install(0x1DF340, &SetterHook, &g_set_original, "settings_runtime") || !g_set_original ||
+      !::ffxii::hooks::Install(0x1DF350, &LoadHook, &g_load_original, "settings_runtime") || !g_load_original) {
     std::fprintf(stderr, "[settings] setter/load hooks 1DF340/1DF350 not installed\n");
     return false;
   }

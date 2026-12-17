@@ -236,7 +236,10 @@ HOST(HostHook) {
       }
   }
   if (i == kSlots) return Trap("too many wasm hooks");
-  if (m->api->hook(va, kThunks[i], &g_slots[i].original) != 0) {
+  const ffxii_api* api = m->api;
+  const int rc = api->hook_from ? api->hook_from(api, "wasm", va, kThunks[i], &g_slots[i].original)
+                                : api->hook(va, kThunks[i], &g_slots[i].original);
+  if (rc != 0) {
     g_slots[i].mod.store(nullptr);
     std::snprintf(line, sizeof line, "hook %08llX refused (not a lifted function entry)", (unsigned long long)va);
     m->Log(line);

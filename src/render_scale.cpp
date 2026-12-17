@@ -7,6 +7,7 @@
 // BeginPostEffectScene (0x70B780) itself, before that function sets its
 // in-scene byte. A refused call (nested Begin) changes nothing.
 
+#include "hook_registry.h"
 #include "render_scale.h"
 
 #include <cmath>
@@ -157,7 +158,7 @@ void Install() {
   g_choice = NearestChoice(s);
   g_scale = s < 1.0f ? s : 1.0f;
   // Always hooked: the Config row can change the scale at any time.
-  if (!recomp::SetEntryHook(kBeginScene, BeginScene, &g_orig_begin))
+  if (!::ffxii::hooks::Install(kBeginScene, BeginScene, &g_orig_begin, "render_scale"))
     std::fprintf(stderr, "[render_scale] cannot hook BeginPostEffectScene\n");
   else if (g_scale < 1.0f)
     std::fprintf(stderr, "[render_scale] scene at %.2f of screen size\n", g_scale);

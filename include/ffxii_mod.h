@@ -82,6 +82,15 @@ enum ffxii_reg {
 };
 
 typedef struct ffxii_api ffxii_api;
+
+/* One installed hook (ffxii_api::hooks_list). Strings live for the whole process. */
+typedef struct ffxii_hook_info {
+  uint64_t va;
+  const char* owner; /* engine file or mod id */
+  const char* via;   /* "engine", "native", "luau", "wasm" or "dev" */
+  const char* how;   /* "entry" (catches direct calls), "direct" (project wrapper) or "dispatch" (indirect calls only) */
+  uint32_t order;    /* install order; later hooks on one function run outermost */
+} ffxii_hook_info;
 typedef void (*ffxii_save_event_fn)(const ffxii_api* api, uint32_t stored_version);
 
 struct ffxii_api {
@@ -128,6 +137,12 @@ struct ffxii_api {
   void (*on_new_game)(const ffxii_api* api, ffxii_save_event_fn callback);
   void (*on_load)(const ffxii_api* api, ffxii_save_event_fn callback);
   void (*on_save)(const ffxii_api* api, ffxii_save_event_fn callback);
+
+  /* Appended 2026-12-17 (check size). hook() recorded under this mod, with `via` naming the
+   * runtime ("native", "luau", "wasm"); hook() itself records via "native". */
+  int (*hook_from)(const ffxii_api* api, const char* via, uint64_t va, ffxii_fn fn, ffxii_fn* original);
+  /* Copies up to capacity installed hooks to out (out may be NULL) and returns the total. */
+  uint32_t (*hooks_list)(ffxii_hook_info* out, uint32_t capacity);
 };
 
 /* The one export the recomp looks for. */

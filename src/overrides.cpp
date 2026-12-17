@@ -10,6 +10,7 @@
 //   a hook on an XMM-clean function turns the XMM-clean call fast path
 //   off for the whole game (SwARc lifted_table.cpp).
 
+#include "hook_registry.h"
 #include "overrides.h"
 #include "vp8_host.h"
 
@@ -305,9 +306,9 @@ void FadeQuad(Ctx& c) {
 
 int Install() {
   if (const char* e = std::getenv("FFXII_ASPECT"); !(e && std::strcmp(e, "retail") == 0)) {
-    if (recomp::SetEntryHook(0x1DD120, DisplayAspect, &g_orig_aspect))
+    if (::ffxii::hooks::Install(0x1DD120, DisplayAspect, &g_orig_aspect, "overrides"))
       std::fprintf(stderr, "[aspect] display aspect follows the screen mode\n");
-    if (recomp::SetEntryHook(0x1D8B20, FadeQuad, &g_orig_fade_quad))
+    if (::ffxii::hooks::Install(0x1D8B20, FadeQuad, &g_orig_fade_quad, "overrides"))
       std::fprintf(stderr, "[aspect] full-width screen fades\n");
   }
   if (const char* e = std::getenv("FFXII_NO_OVERRIDES"); e && *e && *e != '0') {
@@ -324,7 +325,7 @@ int Install() {
     if (!o.fn) continue;
     recomp::GuestFn orig = nullptr;
     g_vname[i] = o.what;
-    if (recomp::SetEntryHook(o.va, o.fn, &orig)) {
+    if (::ffxii::hooks::Install(o.va, o.fn, &orig, "overrides")) {
       g_orig[i] = orig;
       n++;
     } else {

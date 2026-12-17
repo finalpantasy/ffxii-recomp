@@ -1,3 +1,4 @@
+#include "hook_registry.h"
 #include "save_runtime.h"
 
 #include "guest_globals.h"
@@ -196,9 +197,9 @@ void Install() {
   static bool installed = false;
   if (installed) return;
   installed = true;
-  if (!recomp::SetEntryHook(0x233C10, &LoadHook, &g_load_original) || !g_load_original)
+  if (!::ffxii::hooks::Install(0x233C10, &LoadHook, &g_load_original, "save_runtime") || !g_load_original)
     std::fprintf(stderr, "[save] post-load hook 233C10 not installed\n");
-  if (!recomp::SetEntryHook(0x2EF5F0, &NewGameHook, &g_new_game_original) || !g_new_game_original)
+  if (!::ffxii::hooks::Install(0x2EF5F0, &NewGameHook, &g_new_game_original, "save_runtime") || !g_new_game_original)
     std::fprintf(stderr, "[save] new-game hook 2EF5F0 not installed\n");
 }
 

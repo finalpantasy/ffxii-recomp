@@ -17,6 +17,7 @@
 // On by default (FFXII_VP8_HOST=0 turns it off); FFXII_VP8_HOST=verify also runs the guest
 // decoder and compares every frame byte for byte (the guest frame is used).
 
+#include "hook_registry.h"
 #include "vp8_host.h"
 
 #include <cstdint>
@@ -277,9 +278,9 @@ int Install() {
   if (e && (std::strcmp(e, "0") == 0 || std::strcmp(e, "off") == 0)) return 0;
   g_verify = e && std::strcmp(e, "verify") == 0;
   int n = 0;
-  n += recomp::SetEntryHook(kDecode, Decode, &g_orig_decode);
-  n += recomp::SetEntryHook(kGetFrame, GetFrame, &g_orig_get_frame);
-  n += recomp::SetEntryHook(kDestroy, Destroy, &g_orig_destroy);
+  n += ::ffxii::hooks::Install(kDecode, Decode, &g_orig_decode, "vp8_host");
+  n += ::ffxii::hooks::Install(kGetFrame, GetFrame, &g_orig_get_frame, "vp8_host");
+  n += ::ffxii::hooks::Install(kDestroy, Destroy, &g_orig_destroy, "vp8_host");
   (void)kInit;
   std::fprintf(stderr, "[vp8host] %d of 3 hooks installed%s (host %s)\n", n, g_verify ? ", verify mode" : "",
                vpx_codec_version_str());

@@ -21,6 +21,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "hook_registry.h"
 #include "x86/lifted.h"
 
 namespace recomp {
@@ -82,7 +83,7 @@ void Install() {
     char* end = nullptr;
     g_map = static_cast<uint32_t>(std::strtoul(m, &end, 16));
     if (end && *end == ':') g_ent = static_cast<uint32_t>(std::strtoul(end + 1, nullptr, 10));
-    g_warp = recomp::SetEntryHook(0x233C10, LoadHook, &g_orig_load);
+    g_warp = ::ffxii::hooks::Install(0x233C10, LoadHook, &g_orig_load, "quickstart");
     if (!g_warp) std::fprintf(stderr, "[quick] could not hook 0x233C10; --map ignored\n");
   }
   std::fprintf(stderr, "[quick] on%s\n", g_warp ? " (map override armed)" : "");

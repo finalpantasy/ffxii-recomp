@@ -194,6 +194,7 @@ The hook gets `cpu`, `original` and the first four integer arguments (the values
 | `ffxii.write_u8` ... `write_f64` | write guest memory |
 | `ffxii.log(text)`, `print(...)` | write to the game log as `[mod <id>]` |
 | `ffxii.settings.get(name)`, `ffxii.settings.set(name, value)` | read/write a named game setting; enum labels or indices are accepted |
+| `ffxii.hooks.list([va])`, `ffxii.hooks.covers_direct(va)` | installed hooks (engine and mods) with owner, runtime, how they reach the function and install order (`analysis/hook-points.md`, "Installed hooks at runtime") |
 | `ffxii.save.get(key)`, `ffxii.save.set(key, value)` | read/write typed values in this mod's save namespace |
 | `ffxii.save.on_new_game(fn)`, `on_load(fn)`, `on_save(fn)` | register save-lifecycle callbacks while the script loads |
 

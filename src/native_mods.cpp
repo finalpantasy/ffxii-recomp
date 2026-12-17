@@ -7,6 +7,7 @@
 #include "native_mods.h"
 
 #include "direct_hooks.h"
+#include "hook_registry.h"
 
 #include <algorithm>
 #include <type_traits>
@@ -86,7 +87,11 @@ void ApiSetXmm(ffxii_cpu* cpu, int i, const void* in) {
 }
 void* ApiGuestPtr(uint64_t va) { return recomp::g_guest_base + va; }
 
-int ApiHook(uint64_t va, ffxii_fn fn, ffxii_fn* original) {
+// The mod whose ffxii_mod_init runs on this thread: plain hook() calls are recorded under it.
+thread_local const char* g_init_owner = nullptr;
+
+int HookImpl(uint64_t va, ffxii_fn fn, ffxii_fn* original, const char* owner, const char* via) {
+  const char* how = "entry";
   GuestFn hook = reinterpret_cast<GuestFn>(fn);
   GuestFn prev = nullptr;
   if (ffxii::direct::Covers(va)) {
@@ -94,17 +99,33 @@ int ApiHook(uint64_t va, ffxii_fn fn, ffxii_fn* original) {
     prev = recomp::ReplaceDispatch(va, hook);
     if (!prev) return -1;
     prev = ffxii::direct::Install(va, hook, prev);
+    how = "direct";
   } else if (!recomp::SetEntryHook(va, hook, &prev)) {
     // No entry hook (not a lifted entry, or the lift has none): the
     // dispatcher alone, which misses direct calls.
     prev = recomp::ReplaceDispatch(va, hook);
     if (!prev) return -1;
+    how = "dispatch";
   }
   // An entry hook needs no dispatcher change: dispatched calls reach the
   // lifted function, whose entry runs the hook.
   if (original) *original = reinterpret_cast<ffxii_fn>(prev);
-  std::fprintf(stderr, "[native] hook %08llX\n", static_cast<unsigned long long>(va));
+  ffxii::hooks::Note(va, owner ? owner : "?", via ? via : "native", how);
+  std::fprintf(stderr, "[%s] hook %08llX (%s, %s)\n", via ? via : "native", static_cast<unsigned long long>(va),
+               owner ? owner : "?", how);
   return 0;
+}
+int ApiHook(uint64_t va, ffxii_fn fn, ffxii_fn* original) {
+  return HookImpl(va, fn, original, g_init_owner, "native");
+}
+int ApiHookFrom(const ffxii_api* api, const char* via, uint64_t va, ffxii_fn fn, ffxii_fn* original) {
+  return HookImpl(va, fn, original, api && api->mod_id ? api->mod_id : nullptr, via);
+}
+uint32_t ApiHooksList(ffxii_hook_info* out, uint32_t capacity) {
+  const auto all = ffxii::hooks::List();
+  for (uint32_t i = 0; out && i < capacity && i < all.size(); i++)
+    out[i] = {all[i].va, all[i].owner, all[i].via, all[i].how, all[i].order};
+  return uint32_t(all.size());
 }
 int ApiCoversDirect(uint64_t va) {
   if (ffxii::direct::Covers(va)) return 1;
@@ -283,6 +304,8 @@ const ffxii_api* ApiFor(const mods::ModInfo& m) {
   a.on_new_game = [](const ffxii_api* api, ffxii_save_event_fn fn) { ApiSaveEvent(api, fn, "new_game"); };
   a.on_load = [](const ffxii_api* api, ffxii_save_event_fn fn) { ApiSaveEvent(api, fn, "load"); };
   a.on_save = [](const ffxii_api* api, ffxii_save_event_fn fn) { ApiSaveEvent(api, fn, "save"); };
+  a.hook_from = ApiHookFrom;
+  a.hooks_list = ApiHooksList;
   return &a;
 }
 
@@ -333,7 +356,9 @@ void LoadNativeModules() {
         continue;
       }
       if (!api) api = ApiFor(m);
+      g_init_owner = api->mod_id;
       const int rc = init(api);
+      g_init_owner = nullptr;
       // A failed module stays loaded: hooks it installed may point into it.
       std::fprintf(stderr, "[native] %s: %s init -> %d%s\n", m.id.c_str(), rel.c_str(), rc,
                    rc ? " (failed)" : "");
