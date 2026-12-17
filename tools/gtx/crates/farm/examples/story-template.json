@@ -1,0 +1,12 @@
+{
+  "name": "template",
+  "driver": "ffxii",
+  "secs": 60,
+  "ffxii": { "port": 7790, "quick": true },
+  "checks": [
+    { "type": "no_fatal" },
+    { "type": "frames_min", "min": 300 },
+    { "type": "fps_floor", "min": 5, "window": 10, "after": 30 },
+    { "type": "frame_hash" }
+  ]
+}

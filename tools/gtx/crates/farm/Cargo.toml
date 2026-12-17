@@ -1,0 +1,10 @@
+[package]
+name = "gtx-farm"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+gtx-core = { path = "../core" }
+gtx-perfdiff = { path = "../perfdiff" }
+serde_json = "1"
