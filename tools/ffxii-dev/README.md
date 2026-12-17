@@ -337,3 +337,21 @@ regenerated chain differs slightly from the game's own tool for the rest.
 - `scenario --preset party|field|late|zoom|face` fills in map, story, FOV and camera turn (your other flags override; `--base` defaults to `FFXII_SCEN_BASE` or the coverage-run save 029 copy). `--orbit S` holds the right stick S seconds after the warp. `--orbit-deg D` turns the camera D degrees in a closed loop on the camera yaw (world matrix at 0x20975A0), after a 9 s settle because the camera ignores the stick right after a warp; `face` uses 180 for a front view of the party.
 - `ffxii-dev texdiff <name> --mods <mods root> --preset party --shots 4 --gap 5` runs the scenario twice (empty mods folder, then yours with `FFXII_TEX_LOG=1`) and writes amplified per-shot diffs to `<root>/<name>-diff/`. The first shots after a warp show a fade and glow, so use a gap of 5 s or more.
 - texpack now uses texconv's DirectCompute path (`--cpu` forces the CPU encoder) and runs `--jobs N` (3) texconv processes at once. On a 2048x4096 master the CPU encoder took 110 s and the GPU 1.7 s, both about 52.9 dB PSNR against the source; 20 masters pack in 9 s.
+
+## datadiff: whole-file data mods to patch lines
+
+`ffxii-dev datadiff <original> <modded> [-o patch.txt] [--verify]` diffs one text/record file (EBP2 script,
+st2e table, word table, pack such as `battle_pack.bin`) and writes the recomp's patch format: changed strings
+as `key = text`, changed record fields as `p 13 r 1 0x1A u8 = 5` (u8/u16/u32 guessed from aligned changes),
+and `remove p 13 r 556` for records dropped from the end of a table.
+
+`ffxii-dev datadiff --dir <original root | .vbf> <mod root> -o OUT [--verify]` walks a mod's tree (the part
+after `ff12data/` is the archive path), reads each original straight from `FFXII_TZA.vbf` (default: the Steam
+install; `--vbf` overrides), understands External File Loader section files (`X.dir/section_NNN.bin`, nested
+`section_061.bin.dir/section_MMM.bin`, EBP2 sections numbered by header slot 0x10+4k) and writes
+`OUT/patch/<archive path>.txt` plus `OUT/datadiff-report.txt` (one line per input: status, patch lines, path).
+Files that hold no text or records (images, script code, `.ard` sections) are listed as copies.
+`--verify` reads every patch back, applies it to the original with a Rust port of the recomp's rebuild
+(`src/textfmt.rs`) and reports each input as `exact` (same bytes), `padding` (same up to trailing zeros),
+`units` (same strings/records, different layout) or `FAIL`. `datadiff --cat <archive path> -o file` extracts a
+file from the archive. Output is game-derived: keep it local.

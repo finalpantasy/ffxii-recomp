@@ -6,6 +6,7 @@ description = "Live dev tools for the FFXII recomp: drive a running game through
 license = "MIT"
 
 [dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 serde_json = "1"
 png = "0.17"
 

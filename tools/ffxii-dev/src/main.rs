@@ -10,6 +10,9 @@ mod logtl;
 mod phyre;
 mod texmap;
 mod texcheck;
+mod datadiff;
+mod textfmt;
+mod vbf;
 mod texpack;
 mod recap;
 mod scenario;
@@ -55,6 +58,7 @@ Frame capture (offline, no game needed):
   texmap <root> [--dump DIR] [--out texmap.tsv]  engine texture hash of every .dds.phyre (texmap --help)
   texmap coverage <root> --base DATA --dump DIR [--runs MAP@STORY,..]  scenario runs with a texture dump, coverage per character
   texcheck <mod dir> --map texmap.tsv [--log game.log]  validate a mod's textures (hash, format, mips, applied in a run)
+  datadiff <orig> <mod> [-o patch.txt] [--verify] | --dir <orig root|vbf> <mod root> -o OUT  turn whole-file data mods into patch lines
   texdiff <name> --mods DIR [scenario flags]  run a scenario without and with a mods folder, diff the shots
   texpack <png> <orig.dds.phyre> --mod DIR | --masters DIR --orig DIR --mod DIR  pack a texture mod (texpack --help)
   regress <baseline dir> <new dir> [--max-changed 1.0] [--min-psnr 35] [--out r.png] [--bless]
@@ -671,6 +675,7 @@ fn main() {
         "texpack" => texpack::run(&args),
         "texmap" => texmap::run_p(port, &args),
         "texcheck" => texcheck::run(&args),
+        "datadiff" => datadiff::run(&args),
         "texdiff" => texcheck::texdiff(port, &args),
         "phyre" => phyre::run(&args),
         "timeline" => logtl::run(&args),
