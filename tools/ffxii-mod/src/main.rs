@@ -9,11 +9,13 @@ mod textfmt;
 #[allow(dead_code)]
 #[path = "../../ffxii-story/src/codec.rs"]
 mod codec;
+mod board;
 mod chests;
 mod gamedata;
 mod gambits;
 mod equip;
 mod gui;
+mod gui_board;
 mod gui_equip;
 mod gui_save;
 mod save;
@@ -196,8 +198,19 @@ fn run(ctx: &mut ops::Ctx, mut a: Vec<String>, json_out: bool) -> Result<String,
                 "gambits" => for g in &d.gambits { o += &format!("{:04X} {:?} {:04X?} {} gil {}\n", g.id, g.targets, g.conds, g.cost, g.name); },
                 "abilities" => for x in &d.abilities { o += &format!("{:04X} t={:02X} b8={} {}\n", x.id, x.target, x.mp, x.name); },
                 "gear" => { let s = ctx.game_mut()?.pack()?[13].clone(); for i in 0..557usize { let r = &s[0x20 + i * 0x34..0x20 + i * 0x34 + 0x34]; o += &format!("{:04X} c{:02x} s{:02x} b6={:02x} 18={:02x?} 24={:02x?} 28={:04x} 2c={:02x?} {}\n", 0x1000 + i, r[4], r[7], r[6], &r[0x18..0x20], &r[0x24..0x28], u16::from_le_bytes([r[0x28], r[0x29]]), &r[0x2C..0x30], d.words.get(1).and_then(|w| w.get(i)).cloned().unwrap_or_default()); } }
-                "licenses" => for l in &d.licenses { o += &format!("{:3} cost {:3} {:02x?} {:04X?} {}\n", l.index, l.cost, l.raw, l.contents, l.name); },
+                "boards" => for n in 1..=12usize { let b = board::Board::parse(&ctx.game_mut()?.read(&board::path("in", n))?)?; let mut names: Vec<String> = b.cells.iter().filter(|&&c| c != board::EMPTY).map(|&c| d.licenses.get(c as usize).map(|l| l.name.clone()).unwrap_or_default()).collect(); names.sort(); names.dedup(); o += &format!("board {n}: {} cells, islands {}: {}\n", b.cells.iter().filter(|&&c| c != board::EMPTY).count(), b.islands().len(), names.join(", ")); },
+                "licenses" => for l in &d.licenses { o += &format!("{:3} cost {:3} {:02x?} {:04X?} {}\n", l.index, l.cost, l.raw, l.contents, l.name); o += &format!("    {}\n", l.desc); },
                 w => { let t: usize = w.parse().map_err(|_| "what")?; for (i, s) in d.words.get(t).cloned().unwrap_or_default().iter().enumerate() { o += &format!("{i:3} {s}\n"); } }
+            }
+            return Ok(o);
+        }
+        "file-hex" => {
+            let s = ctx.game_mut()?.read(&pos(&a, 0, "<archive path>")?)?;
+            let off = a.get(1).and_then(|x| items::parse_int(x)).unwrap_or(0) as usize;
+            let len = a.get(2).and_then(|x| items::parse_int(x)).unwrap_or(s.len() as i64) as usize;
+            let mut o = format!("{} bytes\n", s.len());
+            for r in (off..(off + len).min(s.len())).step_by(16) {
+                o += &format!("{r:06X}: {}\n", s[r..(r + 16).min(s.len())].iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" "));
             }
             return Ok(o);
         }

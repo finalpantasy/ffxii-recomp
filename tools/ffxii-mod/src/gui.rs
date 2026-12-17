@@ -49,7 +49,7 @@ pub struct Studio {
     status_bad: bool,
     mods: Vec<Value>,
     mods_root: String,
-    mod_id: String,
+    pub(crate) mod_id: String,
     new_mod: String,
     // Items
     item_find: String,
@@ -71,6 +71,7 @@ pub struct Studio {
     // Gambits (save)
     pub(crate) gam: crate::gui_save::SaveUi,
     pub(crate) eq: crate::gui_equip::EquipUi,
+    pub(crate) lb: crate::gui_board::BoardUi,
     shot: Option<(String, u32)>,
     shot_img: Arc<Mutex<Option<Arc<egui::ColorImage>>>>,
     started: bool,
@@ -243,6 +244,7 @@ impl Studio {
             rando_result: None,
             gam: crate::gui_save::SaveUi::default(),
             eq: crate::gui_equip::EquipUi::default(),
+            lb: crate::gui_board::BoardUi::default(),
             shot,
             shot_img: Arc::new(Mutex::new(None)),
             started: false,
@@ -331,6 +333,7 @@ impl Studio {
                 self.rando_result = Some(v);
                 self.run_op("mods", "mods_list", json!({}));
             }
+            "board_show" | "board_edit" | "license_cost" => crate::gui_board::finish(self, &tag, v),
             t if t.starts_with("save_eq") => crate::gui_equip::finish(self, t, v),
             t if t.starts_with("save") => crate::gui_save::finish(self, t, v),
             _ => {}
@@ -619,6 +622,7 @@ impl eframe::App for Studio {
                 }
                 Tab::Gambits => crate::gui_save::on_start(self),
                 Tab::Equipment => crate::gui_equip::on_start(self),
+                Tab::Licenses => crate::gui_board::on_start(self),
                 _ => {}
             }
             self.started = true;
@@ -685,6 +689,7 @@ impl eframe::App for Studio {
                     match tab {
                         Tab::Gambits => crate::gui_save::on_start(self),
                 Tab::Equipment => crate::gui_equip::on_start(self),
+                Tab::Licenses => crate::gui_board::on_start(self),
                         _ => {}
                     }
                 }
@@ -696,7 +701,7 @@ impl eframe::App for Studio {
             Tab::Randomizer => self.rando_tab(ui),
             Tab::Gambits => { egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| crate::gui_save::gambits_tab(self, ui)); }
             Tab::Equipment => { egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| crate::gui_equip::equip_tab(self, ui)); }
-            Tab::Licenses => self.later_tab(ui, "License Board", "Drag licenses on a visual board and change their costs."),
+            Tab::Licenses => crate::gui_board::board_tab(self, ui),
             Tab::Balancer => self.later_tab(ui, "Balancer", "Global sliders for enemy HP and damage, XP, LP, gil, drops and prices."),
             Tab::Placement => self.later_tab(ui, "Placement", "Put any chest or item anywhere on a map."),
         });

@@ -67,6 +67,10 @@ pub fn catalog() -> Vec<(&'static str, &'static str, Value)> {
         ("gambit_auto", "Build gambit sets from what each character has unlocked. Presets: balanced, cover, healer, damage, items. Preview unless write=true (backs the save up first).", s(json!({"save": str_("save path"), "preset": str_("balanced, cover, healer, damage or items"), "characters": arr("characters (default: all six)"), "set": json!({"type": "integer"}), "write": json!({"type": "boolean"})}), &["save"])),
         ("equip_options", "Gear one character can equip from a save: owned, licensed and free, per slot, with stats and effects.", s(json!({"save": str_("save path"), "character": str_("0-5 or a name")}), &["save", "character"])),
         ("equip_optimize", "Equip characters from their inventory and licenses for a goal (damage, balanced, defense, magick, evade, hp, speed), meeting needs {immune:[statuses], resist:[elements], boost:[elements]} first. Damage uses the game's formula per weapon type against foe_defense/foe_magick_resist. Preview unless write=true (backs the save up first).", s(json!({"save": str_("save path"), "goal": str_("damage, balanced, defense, magick, evade, hp or speed"), "characters": arr("characters (default: the party)"), "needs": json!({"type": "object"}), "foe_defense": json!({"type": "number"}), "foe_magick_resist": json!({"type": "number"}), "write": json!({"type": "boolean"})}), &["save"])),
+        ("boards_list", "The twelve license boards (one per job) with how many licenses each holds.", s(json!({"mod": str_("mod id (optional: show its edited boards)")}), &[])),
+        ("board_show", "One license board as cells {x, y, license, name, cost} on a 24x24 grid, from the mod if it edits the board, else from the game.", s(json!({"board": json!({"type": "integer", "description": "1-12 or a job name"}), "mod": str_("mod id (optional)")}), &["board"])),
+        ("board_edit", "Edit a license board in a mod: moves [{from:[x,y], to:[x,y]}] swap two cells (an empty target is a move), set [{x, y, license}] places a license (id, name or null to clear). Writes the whole board file; reports licenses cut off from the rest.", s(json!({"mod": str_("mod id"), "board": json!({"type": "integer"}), "moves": json!({"type": "array"}), "set": json!({"type": "array"})}), &["mod", "board"])),
+        ("license_cost", "Set the LP cost of licenses in a mod: costs [{license, cost}] (license id or name, cost 0-255). Operation patches, so they merge with other mods.", s(json!({"mod": str_("mod id"), "costs": json!({"type": "array"})}), &["mod", "costs"])),
         ("equip_set", "Equip one character by hand: weapon, offhand, head, body, accessory (name, hex id, or \"none\"; omitted slots stay). Checks stock, licenses, shields and ammunition, then writes (backs the save up first).", s(json!({"save": str_("save path"), "character": str_("0-5 or a name"), "weapon": str_("item"), "offhand": str_("item"), "head": str_("item"), "body": str_("item"), "accessory": str_("item")}), &["save", "character"])),
         ("archive_find", "Search the archive for a byte pattern (research: where does the game keep this data?). Returns file and offset of each hit.", s(json!({"hex": str_("bytes as hex, spaces allowed"), "glob": str_("archive path glob (default ps2data/image/ff12/*)"), "limit": json!({"type": "integer"})}), &["hex"])),
     ]
@@ -435,6 +439,7 @@ pub fn call(ctx: &mut Ctx, op: &str, a: &Value) -> Result<Value, String> {
             }
             Ok(r)
         }
+        "boards_list" | "board_show" | "board_edit" | "license_cost" => board_op(ctx, op, a),
         "equip_set" => {
             let mut s = crate::save::SaveFile::open(std::path::Path::new(&need("save")?))?;
             let c = character(a.get("character"))?;
@@ -663,4 +668,118 @@ fn character(v: Option<&Value>) -> Result<usize, String> {
         return Err("character is 0-5 (Vaan, Ashe, Fran, Balthier, Basch, Penelo)".into());
     }
     Ok(c)
+}
+
+fn board_number(v: Option<&Value>) -> Result<usize, String> {
+    let v = v.ok_or("board: give 1-12 or a job name")?;
+    if let Some(n) = v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())) {
+        return if (1..=12).contains(&n) { Ok(n as usize) } else { Err("board: 1-12".into()) };
+    }
+    let s = v.as_str().unwrap_or("");
+    crate::board::JOBS.iter().position(|j| j.eq_ignore_ascii_case(s)).map(|i| i + 1).ok_or(format!("board: no job named '{s}'"))
+}
+
+/// A board as a mod has it (its own file) or as the game ships it; also the original bytes.
+fn load_board(ctx: &mut Ctx, m: Option<&str>, n: usize) -> Result<(crate::board::Board, Vec<u8>, bool), String> {
+    let p = crate::board::path("in", n);
+    let orig = ctx.game()?.read(&p)?;
+    if let Some(m) = m {
+        if let Ok(d) = ctx.mods()?.dir(m) {
+            if let Ok(b) = std::fs::read(d.join("files").join(&p)) {
+                return Ok((crate::board::Board::parse(&b)?, orig, true));
+            }
+        }
+    }
+    Ok((crate::board::Board::parse(&orig)?, orig, false))
+}
+
+fn board_op(ctx: &mut Ctx, op: &str, a: &Value) -> Result<Value, String> {
+    use crate::board::{self, EMPTY, H, W};
+    let lic = ctx.data()?.licenses.clone();
+    let m = a.get("mod").and_then(Value::as_str).map(str::to_string);
+    let costs = match &m {
+        Some(m) => {
+            let t = crate::items::pack_targets(ctx.game()?);
+            let lines = t.first().map(|t| ctx.mods().map(|x| x.read_patch_lines(m, t)).unwrap_or_default()).unwrap_or_default();
+            board::mod_costs(&lines)
+        }
+        None => Default::default(),
+    };
+    let pos = |v: &Value, what: &str| -> Result<(usize, usize), String> {
+        let (x, y) = match v {
+            Value::Array(p) if p.len() == 2 => (p[0].as_u64(), p[1].as_u64()),
+            _ => (v["x"].as_u64(), v["y"].as_u64()),
+        };
+        match (x, y) {
+            (Some(x), Some(y)) if (x as usize) < W && (y as usize) < H => Ok((x as usize, y as usize)),
+            _ => Err(format!("{what}: a cell is [x, y] with 0-23")),
+        }
+    };
+    match op {
+        "boards_list" => {
+            let mut v = vec![];
+            for n in 1..=12 {
+                let (b, _, edited) = load_board(ctx, m.as_deref(), n)?;
+                v.push(json!({"board": n, "job": board::JOBS[n - 1], "licenses": b.cells.iter().filter(|&&c| c != EMPTY).count(), "edited": edited}));
+            }
+            Ok(Value::Array(v))
+        }
+        "board_show" => {
+            let n = board_number(a.get("board"))?;
+            let (b, _, edited) = load_board(ctx, m.as_deref(), n)?;
+            let isl: Vec<Value> = b.islands().into_iter().map(|(x, y)| json!([x, y])).collect();
+            Ok(json!({"board": n, "job": board::JOBS[n - 1], "width": W, "height": H, "edited": edited, "cells": board::cells_json(&lic, &b, &costs), "cut_off": isl}))
+        }
+        "board_edit" => {
+            let m = m.ok_or("board_edit: 'mod' is required")?;
+            let n = board_number(a.get("board"))?;
+            let (mut b, orig, _) = load_board(ctx, Some(&m), n)?;
+            let before = b.clone();
+            for mv in a.get("moves").and_then(Value::as_array).cloned().unwrap_or_default() {
+                let (f, t) = (pos(&mv["from"], "moves.from")?, pos(&mv["to"], "moves.to")?);
+                let (x, y) = (b.get(f.0, f.1), b.get(t.0, t.1));
+                b.set(t.0, t.1, x);
+                b.set(f.0, f.1, y);
+            }
+            for s in a.get("set").and_then(Value::as_array).cloned().unwrap_or_default() {
+                let (x, y) = pos(&s, "set")?;
+                b.set(x, y, board::resolve(&lic, &s["license"])?);
+            }
+            let mods = ctx.mods()?;
+            mods.ensure(&m, None, Some("gameplay"), None)?;
+            let mut files = vec![];
+            if b != before {
+                let bytes = b.bytes(&orig);
+                for lang in board::LANGS {
+                    files.push(mods.write_game_file(&m, &board::path(lang, n), &bytes)?.display().to_string());
+                }
+            }
+            let isl: Vec<Value> = b.islands().into_iter().map(|(x, y)| json!({"x": x, "y": y, "name": lic.get(b.get(x, y) as usize).map(|l| l.name.clone()).unwrap_or_default()})).collect();
+            Ok(json!({"mod": m, "board": n, "job": board::JOBS[n - 1], "changed": b != before, "files": files, "cut_off": isl,
+                "note": "Licenses cut off from the rest of the board cannot be reached. Characters keep licenses they already hold."}))
+        }
+        _ => {
+            let m = m.ok_or("license_cost: 'mod' is required")?;
+            let mut lines = vec![];
+            for c in a.get("costs").and_then(Value::as_array).cloned().unwrap_or_default() {
+                let id = board::resolve(&lic, &c["license"])?;
+                if id == EMPTY {
+                    return Err("license_cost: name a license".into());
+                }
+                let cost = c["cost"].as_u64().filter(|&x| x <= 255).ok_or("license_cost: cost is 0-255")?;
+                lines.push(board::cost_line(id as usize, cost as u8));
+            }
+            if lines.is_empty() {
+                return Err("license_cost: give costs [{license, cost}]".into());
+            }
+            let targets = crate::items::pack_targets(ctx.game()?);
+            let mods = ctx.mods()?;
+            mods.ensure(&m, None, Some("gameplay"), None)?;
+            let mut files = vec![];
+            for t in &targets {
+                files.push(mods.set_patch_lines(&m, t, &lines)?.display().to_string());
+            }
+            Ok(json!({"mod": m, "lines": lines, "files": files}))
+        }
+    }
 }

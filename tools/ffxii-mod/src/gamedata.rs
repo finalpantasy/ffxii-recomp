@@ -24,6 +24,7 @@ pub struct Ability {
 pub struct License {
     pub index: usize,
     pub name: String,
+    pub desc: String,
     pub cost: u8,
     pub raw: [u8; 8],
     pub contents: Vec<u16>,
@@ -91,7 +92,7 @@ impl Data {
             for i in 0..n {
                 let r = st + i * sz;
                 let contents = (0..8).map(|k| rd16(s12, r + 8 + 2 * k)).filter(|&v| v != 0xFFFF).collect();
-                licenses.push(License { index: i, name: w(10, i), cost: s12[r + 4], raw: s12[r..r + 8].try_into().unwrap(), contents });
+                licenses.push(License { index: i, name: w(3, i), desc: w(10, i), cost: s12[r + 4], raw: s12[r..r + 8].try_into().unwrap(), contents });
             }
         }
         let gear = crate::equip::parse(&secs[13], words.get(1).map(|v| v.as_slice()).unwrap_or(&[]));
