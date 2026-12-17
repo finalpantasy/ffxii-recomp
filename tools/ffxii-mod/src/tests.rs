@@ -216,9 +216,14 @@ fn a_custom_job_takes_a_slot_and_gives_it_back() {
     // A second job on the same slot moves the first one out, but keeps it.
     let v = run("job_new", json!({"mod": "m", "name": "Dark Knight", "from": "blank", "replaces": 1})).unwrap();
     assert_eq!(v["moved_out"], json!("spellblade"));
+    // Moved out, it is added beside the 12 jobs as game job 12, with its own board file.
+    let extra = |n: u8| root.join(format!("m/jobs/extra/{n}"));
+    assert_eq!(std::fs::read_to_string(extra(12).with_extension("txt")).unwrap(), "Spellblade\nLine one.\nLine two.\n");
+    assert_eq!(board::Board::parse(&std::fs::read(extra(12).with_extension("bin")).unwrap()).unwrap().cells, copied.cells);
     assert_eq!(names(), "s 5 = Dark Knight\n");
     run("job_set", json!({"mod": "m", "job": "spellblade", "replaces": "Shikari"})).unwrap();
     assert!(names().contains("s 16 = Spellblade"));
+    assert!(!extra(12).with_extension("txt").exists() && !extra(12).with_extension("bin").exists());
 
     // Out of the game: the original's board and name come back; the job's own record stays.
     run("job_set", json!({"mod": "m", "job": "spellblade", "replaces": null})).unwrap();
@@ -227,6 +232,14 @@ fn a_custom_job_takes_a_slot_and_gives_it_back() {
     let l = run("jobs_list", json!({"mod": "m"})).unwrap();
     assert_eq!(l["jobs"].as_array().unwrap().len(), 1);
     assert_eq!(l["jobs"][0]["licenses"], json!(143));
+    assert_eq!(l["jobs"][0]["game_id"], json!(12));
+    assert!(extra(12).with_extension("txt").exists());
+    // Another mod's new job takes the next free id; deleting a job drops its files.
+    let v = run("job_new", json!({"mod": "n", "name": "Ninja", "from": "Monk"})).unwrap();
+    assert_eq!((v["game_id"].clone(), v["wheel_page"].clone()), (json!(13), json!(2)));
+    assert!(std::fs::read_to_string(root.join("n/jobs/extra/13.txt")).unwrap().starts_with("Ninja\n"));
+    run("job_delete", json!({"mod": "n", "job": "ninja"})).unwrap();
+    assert!(!root.join("n/jobs/extra/13.txt").exists() && !root.join("n/jobs/extra/13.bin").exists());
     assert!(run("job_new", json!({"mod": "m", "name": "A name that is far too long"})).is_err());
     assert!(run("job_new", json!({"mod": "m", "name": "Spellblade"})).is_err());
     let _ = std::fs::remove_dir_all(&root);

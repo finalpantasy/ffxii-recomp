@@ -148,16 +148,9 @@ Closed on 2026-12-17 (hidden, muted runs; evidence in `A:/AI/ffxii-win/modkit/li
 - Checked in game (hidden run): the name in the party menu, board header and job wheel, the new description, and picking the job (job byte 0, no fatal).
 - Other languages (kr, ch, cn, in) keep the old name and description.
 
-### More than 12 jobs (not built)
+### More than 12 jobs
 
-The job record already has room: a party record stores each job as a whole byte (+0x1C3 first, +0x1C4 second, 0xFF none), and custom jobs do not depend on a slot. The limit is in the code and the menu:
-
-1. Job setters 0x323740 (first) and 0x3236F0 (second) refuse ids above 0xB; so does the board lookup 0x3FC900, and 0x237632.
-2. The 12 loaded boards are pointers at 0x2EBF1A0 (index = job byte). The next global, 0x2EBF200, is in use, so a longer list needs its own table. The loader loop is 0x2369F6-0x236A24; the other readers are 0x233E0D, 0x238319-0x2385BA, 0x3289B2, 0x55B46C, 0x55E306, 0x55E735, 0x55F8B3, 0x55F9F2, 0x5600D3 and 0x560769.
-3. Names and descriptions come from fixed string numbers (5-16 and 104-115), so extra jobs need their own text lookup.
-4. The job wheel draws 12 signs, so extra jobs need a second page or a list.
-
-Plan: an engine extension with entry hooks on those functions that reads `jobs/*.json` without a slot and gives them ids from 12 up. A save that uses such an id must fall back safely when the mod is off (treat an unknown id as no job, and keep the choice in the mod save state).
+Built (2026-12-17); see `analysis/extra-jobs.md`. A custom job with no `replaces` slot is added beside the 12 jobs as game job 12-119 (`jobs/extra/<id>.txt` and `.bin`), shown on later job wheel pages (D-pad up/down). The engine maps it to a borrowed board slot while a character holds it, saves keep the real id, and a save whose job no enabled mod provides falls back to none. The Studio's "replaces" choice now offers "Nothing: add it as a new job", which is the default for new jobs.
 
 ## Next slices
 

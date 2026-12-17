@@ -14,6 +14,7 @@
 #include "overrides.h"
 #include "quickstart.h"
 #include "config_rows.h"
+#include "extra_jobs.h"
 #include "mods_menu.h"
 #include "launcher.h"
 #include "render_scale.h"
@@ -393,6 +394,7 @@ int main(int argc, char** argv) {
     ffxii::quickstart::Install();
     ffxii::render_scale::Install();
     ffxii::config_rows::Install();
+    ffxii::extra_jobs::Install();
 #if defined(_WIN32)
     ffxii::mods_menu::Install();
 #endif

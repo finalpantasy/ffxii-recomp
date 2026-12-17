@@ -399,7 +399,7 @@ fn open_board(s: &mut Studio, n: usize, job: Option<String>) {
 }
 
 fn slot_combo(ui: &mut egui::Ui, id: &str, cur: usize, names: &[String]) -> Option<usize> {
-    let text = |n: usize| if n == 0 { "Nothing (keep for later)".to_string() } else { names[n - 1].clone() };
+    let text = |n: usize| if n == 0 { "Nothing: add it as a new job".to_string() } else { names[n - 1].clone() };
     let mut pick = None;
     egui::ComboBox::from_id_salt(id).selected_text(text(cur)).width(ui.available_width() - 8.0).show_ui(ui, |ui| {
         for n in (1..=12).chain([0]) {
@@ -446,7 +446,7 @@ fn job_card(s: &mut Studio, ui: &mut egui::Ui) {
             }
             close |= ui.button("Cancel").clicked();
         });
-        ui.label(RichText::new("The game has 12 job slots, so a new job takes the place of one. The job it replaces comes back when you change this or turn the mod off.").small().color(crate::theme::TEXT_FAINT));
+        ui.label(RichText::new("A new job is added beside the 12 jobs; the job wheel shows it on a later page (D-pad up/down). Or pick a job for it to replace: that job comes back when you change this or turn the mod off.").small().color(crate::theme::TEXT_FAINT));
         if !close {
             s.lb.new = Some(f);
         }
@@ -490,7 +490,7 @@ fn job_card(s: &mut Studio, ui: &mut egui::Ui) {
     } else {
         ui.label(RichText::new(slot_name(s, s.lb.board)).strong().size(14.0));
         if ui.button("Make a new job from this").clicked() {
-            s.lb.new = Some(NewJob { name: String::new(), about: String::new(), from: s.lb.board.to_string(), slot: s.lb.board });
+            s.lb.new = Some(NewJob { name: String::new(), about: String::new(), from: s.lb.board.to_string(), slot: 0 });
         }
     }
     ui.add_space(4.0);
@@ -539,7 +539,7 @@ pub fn outline(s: &mut Studio, ui: &mut egui::Ui, q: &str) {
             open_board(s, n, None);
         }
         s.lb.sel = None;
-        s.lb.new = Some(NewJob { name: String::new(), about: String::new(), from: n.to_string(), slot: n });
+        s.lb.new = Some(NewJob { name: String::new(), about: String::new(), from: n.to_string(), slot: 0 });
     }
     let here = s.surface == crate::gui::Surface::Board;
     for (i, j) in crate::board::JOBS.iter().enumerate() {
@@ -556,7 +556,7 @@ pub fn outline(s: &mut Studio, ui: &mut egui::Ui, q: &str) {
     }
     let later: Vec<(String, String)> = kept(s).filter(|j| j["replaces"].is_null()).map(|j| (j["job"].as_str().unwrap_or("").to_string(), j["name"].as_str().unwrap_or("").to_string())).collect();
     if !later.is_empty() {
-        crate::theme::section(ui, "Not in the game");
+        crate::theme::section(ui, "Added jobs");
         for (id, name) in later {
             if !q.is_empty() && !name.to_lowercase().contains(q) {
                 continue;
