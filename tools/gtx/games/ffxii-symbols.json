@@ -1,0 +1,8 @@
+{"name": "ffxii", "root": "A:/dev/worktree/final-fantasy-xii/gtx-symbols-caeae1",
+ "symbols": [
+  {"kind": "functions", "path": "analysis/maps/functions.tsv"},
+  {"kind": "hookpoints", "path": "analysis/maps/hookpoints.tsv"},
+  {"kind": "globals", "path": "src/guest_globals.h"},
+  {"kind": "trace", "path": "analysis/maps/dispatch-targets-load2.tsv"},
+  {"kind": "docs", "path": "analysis"}
+ ]}
