@@ -682,6 +682,12 @@ fn main() {
         "texcheck" => texcheck::run(&args),
         "datadiff" => datadiff::run(&args),
         "classic" => classic::run(&args),
+        "vbf-extract" if args.len() >= 2 => {
+            let v = args.get(2).map(|s| s.as_str()).unwrap_or(datadiff::DEFAULT_VBF);
+            let r = vbf::Vbf::open(v).and_then(|mut x| x.read(&args[0])).and_then(|b| std::fs::write(&args[1], b).map_err(|e| e.to_string()));
+            match r { Ok(()) => println!("wrote {}", args[1]), Err(e) => { eprintln!("{e}"); std::process::exit(1) } }
+            Ok(String::new())
+        }
         "texdiff" => texcheck::texdiff(port, &args),
         "phyre" => phyre::run(&args),
         "timeline" => logtl::run(&args),

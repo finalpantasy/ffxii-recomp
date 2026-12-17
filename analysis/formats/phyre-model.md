@@ -23,3 +23,31 @@ Read-only exporter: `tools/phyre-model` (Rust, std only). `phyre-model info <fil
 
 ## Writing models back would need
 Rebuilding the fixup tables and pointer arrays, the arrays areas (names, remaps, matrix arrays), list sizes and header totals, index and vertex buffer offsets and sizes (and the header size fields), segment index and vertex block descriptors, and the material to texture pointers. Easiest path: keep the original file and patch vertex and index data in place for same-count edits; changed counts need the full rebuild.
+
+## Import (write-back), 2026-12-17
+
+`phyre-model import <orig.dae.phyre> <edited.glb> <out.dae.phyre>` rewrites the cluster: the front part is the original
+with descriptor fields patched, then IB and VB rebuilt. Per segment the glTF primitive is matched by `_segN_` in the
+material name (else by order). A vertex whose position, normal, UV and tangent equal the original keeps every original
+byte (including binormal, colour, weights, joints), so export then import unchanged is byte-identical (checked on
+`chr/chara/c10/c1004/mws/c1004.dae.phyre`, 568,758 bytes, and `chr/high/.../hc1004_02.dae.phyre`). Changed or new
+vertices are encoded afresh: binormal = cross(n, t) with the original handedness, joints are glTF skeleton indices mapped
+back through the segment's skin remap (a bone missing from the segment's remap is an error: a segment can only use the
+bones it lists), weights renormalized. Vertex counts may change per segment (max 65,535): PDataBlock elems (+4), offset
+(+19), size (+23), the segment index block min/max/count/offset/size and header +0x48/+0x4C are patched, and original gap
+bytes between blocks are kept. Triangle lists only.
+
+Verified: unchanged round trip identical; x-scaled copy (106 vertices of the first segment changed) re-parses and
+re-exports; 10 triangles removed gives a re-parseable model with a 60-byte smaller IB; the scaled field model served
+from a mod's `files/` loaded in game (field at 17.9 s, 0 FATAL, size line in the mods log). Not verified: growing the
+vertex count (same layout code as trimming indices; no in-game run), and visual correctness of an edit by eye.
+
+The field party model is `chr/chara/c10/cNNNN/mws/cNNNN.dae.phyre` (also `chr_shadow/...`); `chr/high/...` is a separate
+set (not opened in the Golmore field). `phyre-model mutate in.glb out.glb scale|trim` is a test helper;
+`ffxii-dev vbf-extract <archive path> <out> [vbf]` pulls one file from the archive.
+
+Material-to-texture binding (partial): the cluster lists its textures in PAssetReferenceImport, in order
+(`tex_0_clut_0_..`, `tex_1_..face`, `tex_2_..hair`, `tex_3_..` for c1004), followed by the shader variants
+(`PhyreChrShader.fx#<hash>`, four for c1004); segments carry a PMaterial index (25 segments, 76 PMaterial entries of
+8 bytes, one PParameterBuffer of 2008 bytes each). The per-segment parameter values that name a texture slot are not
+decoded yet.

@@ -16,7 +16,7 @@ datadiff --dir <original root | archive.vbf> <mod root> -o <out dir> [--verify] 
   --verify applies each generated patch to the original and compares with the modded bytes (exact bytes,
   bytes up to trailing zero padding, or the same units).";
 
-const DEFAULT_VBF: &str = "E:/SteamLibrary/steamapps/common/FINAL FANTASY XII THE ZODIAC AGE/FFXII_TZA.vbf";
+pub const DEFAULT_VBF: &str = "E:/SteamLibrary/steamapps/common/FINAL FANTASY XII THE ZODIAC AGE/FFXII_TZA.vbf";
 
 // --- diff ------------------------------------------------------------------------------------
 
