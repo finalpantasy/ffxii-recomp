@@ -1,0 +1,159 @@
+//! `texpack`: master PNG + original phyre path -> `<mod>/textures/<hash>_<base>.dds`.
+//!
+//! The hash comes from the original phyre (see texmap.rs). Encoding is done by Microsoft
+//! texconv (DirectXTex, MIT; A:/AI/ffxii-win/deps/texconv/texconv.exe, FFXII_TEXCONV overrides):
+//! BC7_UNORM for color and spec, BC5_UNORM for normals, full mip chain, any size. The engine pairs
+//! the replacement's typeless format with the guest view's sRGB-ness, so the PNG bytes are
+//! encoded unchanged (no colorspace conversion) unless --srgb asks for sRGB-aware mip filtering.
+
+use crate::texmap::phyre_hash;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const DEFAULT_TEXCONV: &str = "A:/AI/ffxii-win/deps/texconv/texconv.exe";
+
+pub const HELP: &str = "texpack <master.png> <original.dds.phyre> --mod <mod dir> [--kind color|normal|spec] [--srgb] [--bc7-normal]
+  Writes <mod>/textures/<hash>_<phyre base name>.dds (kind defaults from the name: _n is normal,
+  _spec is spec, else color). BC7 for color and spec, BC5 for normals (--bc7-normal for BC7), full mips.
+texpack --masters <dir> --orig <original root> --mod <mod dir> [--srgb] [--bc7-normal]
+  Whole-folder mode: <masters>/<cNNNN>/<base>/legacy_color.png (and normal.png, spec.png) are packed for
+  <orig>/**/<cNNNN>/tex/<base>.dds.phyre (and <base>_n / <base>_spec). Existing outputs newer than their
+  PNG are skipped.
+Options: --init-mod <id> writes <mod>/mod.ini (id, name, version, priority 10, enabled 1) if missing.
+FFXII_TEXCONV overrides the texconv.exe path.";
+
+fn find_phyre(orig: &Path, chr: &str, name: &str) -> Option<PathBuf> {
+    fn walk(dir: &Path, chr: &str, name: &str) -> Option<PathBuf> {
+        for e in std::fs::read_dir(dir).ok()?.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if let Some(f) = walk(&p, chr, name) {
+                    return Some(f);
+                }
+            } else if p.file_name().map_or(false, |n| n.to_string_lossy() == name) && p.to_string_lossy().replace('\\', "/").contains(&format!("/{chr}/")) {
+                return Some(p);
+            }
+        }
+        None
+    }
+    walk(orig, chr, name)
+}
+
+struct Opts {
+    srgb: bool,
+    bc7_normal: bool,
+}
+
+fn pack_one(png: &Path, phyre: &Path, modroot: &Path, kind: Option<&str>, o: &Opts) -> Result<String, String> {
+    let d = std::fs::read(phyre).map_err(|e| format!("{}: {e}", phyre.display()))?;
+    let (hash, meta, _) = phyre_hash(&d)?;
+    let fname = phyre.file_name().unwrap().to_string_lossy().into_owned();
+    let base = fname.trim_end_matches(".dds.phyre");
+    let kind = kind.map(String::from).unwrap_or_else(|| {
+        if base.ends_with("_n") { "normal" } else if base.ends_with("_spec") { "spec" } else { "color" }.into()
+    });
+    let fmt = match (kind.as_str(), o.bc7_normal) {
+        ("normal", false) => "BC5_UNORM",
+        _ => "BC7_UNORM",
+    };
+    let outdir = modroot.join("textures");
+    std::fs::create_dir_all(&outdir).map_err(|e| e.to_string())?;
+    let stem = format!("{hash:016X}_{base}");
+    let tmp = std::env::temp_dir().join(format!("ffxii-dev-texpack-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+    let tmp_png = tmp.join(format!("{stem}.png"));
+    std::fs::copy(png, &tmp_png).map_err(|e| format!("{}: {e}", png.display()))?;
+    let exe = std::env::var("FFXII_TEXCONV").unwrap_or_else(|_| DEFAULT_TEXCONV.into());
+    let mut c = Command::new(&exe);
+    c.args(["-nologo", "-y", "-m", "0", "-f", fmt, "-nogpu", "-dx10", "-o"]).arg(&outdir);
+    if o.srgb {
+        c.arg("-srgbi");
+    }
+    c.arg(&tmp_png);
+    let out = c.output().map_err(|e| format!("{exe}: {e}"))?;
+    std::fs::remove_dir_all(&tmp).ok();
+    let dds = outdir.join(format!("{stem}.dds"));
+    if !out.status.success() || !dds.exists() {
+        return Err(format!("texconv failed for {}: {}{}", png.display(), String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)));
+    }
+    Ok(format!("{} ({kind}, {fmt}; replaces {hash:016X} {}x{} {})\n", dds.display(), meta.w, meta.h, meta.fmt))
+}
+
+pub fn run(args: &[String]) -> Result<String, String> {
+    if args.is_empty() || args[0] == "--help" {
+        return Ok(format!("{HELP}\n"));
+    }
+    let (mut modroot, mut kind, mut masters, mut orig, mut init) = (None::<String>, None::<String>, None::<String>, None::<String>, None::<String>);
+    let mut o = Opts { srgb: false, bc7_normal: false };
+    let mut pos = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let v = args.get(i + 1).cloned();
+        match args[i].as_str() {
+            "--mod" => { modroot = v; i += 1 }
+            "--kind" => { kind = v; i += 1 }
+            "--masters" => { masters = v; i += 1 }
+            "--orig" => { orig = v; i += 1 }
+            "--init-mod" => { init = v; i += 1 }
+            "--srgb" => o.srgb = true,
+            "--bc7-normal" => o.bc7_normal = true,
+            a => pos.push(a.to_string()),
+        }
+        i += 1;
+    }
+    let modroot = PathBuf::from(modroot.ok_or("texpack: --mod <mod dir> is required")?);
+    let mut out = String::new();
+    if let Some(id) = init {
+        let ini = modroot.join("mod.ini");
+        if !ini.exists() {
+            std::fs::create_dir_all(&modroot).map_err(|e| e.to_string())?;
+            std::fs::write(&ini, format!("id = {id}\nname = {id}\nversion = 0.1\npriority = 10\nenabled = 1\n")).map_err(|e| e.to_string())?;
+            out.push_str(&format!("wrote {}\n", ini.display()));
+        }
+    }
+    if let Some(m) = masters {
+        let orig = PathBuf::from(orig.ok_or("texpack: --orig <original root> is required with --masters")?);
+        let (mut done, mut skipped, mut missing) = (0, 0, Vec::new());
+        let mut chars: Vec<_> = std::fs::read_dir(&m).map_err(|e| format!("{m}: {e}"))?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+        chars.sort();
+        for cdir in chars {
+            let chr = cdir.file_name().unwrap().to_string_lossy().into_owned();
+            let mut bases: Vec<_> = std::fs::read_dir(&cdir).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+            bases.sort();
+            for bdir in bases {
+                let base = bdir.file_name().unwrap().to_string_lossy().into_owned();
+                for (png, suffix, k) in [("legacy_color.png", "", "color"), ("normal.png", "_n", "normal"), ("spec.png", "_spec", "spec")] {
+                    let src = bdir.join(png);
+                    if !src.exists() {
+                        continue;
+                    }
+                    let want = format!("{base}{suffix}.dds.phyre");
+                    let Some(ph) = find_phyre(&orig, &chr, &want) else {
+                        missing.push(format!("{chr}/{want}"));
+                        continue;
+                    };
+                    let (hash, _, _) = phyre_hash(&std::fs::read(&ph).map_err(|e| e.to_string())?)?;
+                    let dds = modroot.join("textures").join(format!("{hash:016X}_{base}{suffix}.dds"));
+                    let fresh = match (std::fs::metadata(&dds).and_then(|m| m.modified()), std::fs::metadata(&src).and_then(|m| m.modified())) {
+                        (Ok(d), Ok(s)) => d > s,
+                        _ => false,
+                    };
+                    if fresh {
+                        skipped += 1;
+                        continue;
+                    }
+                    pack_one(&src, &ph, &modroot, Some(k), &o)?;
+                    done += 1;
+                }
+            }
+        }
+        out.push_str(&format!("{done} textures packed, {skipped} up to date, {} without an original\n", missing.len()));
+        for m in missing.iter().take(8) {
+            out.push_str(&format!("  no original for {m}\n"));
+        }
+        return Ok(out);
+    }
+    let [png, phyre] = &pos[..] else { return Err("texpack: <master.png> <original.dds.phyre> --mod <dir>".into()) };
+    out.push_str(&pack_one(Path::new(png), Path::new(phyre), &modroot, kind.as_deref(), &o)?);
+    Ok(out)
+}

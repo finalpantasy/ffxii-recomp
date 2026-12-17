@@ -324,3 +324,10 @@ rebuilds every mip with a 2x2 box filter (ARGB8 exact, BC5 re-encoded from X and
 `A:/AI/ffxii-win/retex/original`: 464 of 464 round trips byte-identical, all lengths match their header.
 Only 180 of 310 ARGB8 files have an original mip chain equal to a box-filter regeneration of mip 0, so a
 regenerated chain differs slightly from the game's own tool for the rest.
+
+## texmap and texpack (character retexture pipeline)
+
+- `ffxii-dev texmap <phyre root> [--dump DIR] [--out texmap.tsv]` computes the engine's texture-override hash (XXH64 of the mip-0 rows, DXGI format, size) for every `.dds.phyre` and, with a `FFXII_TEX_DUMP` folder, marks which were seen in game. `texmap hash <file>` hashes one file.
+- `ffxii-dev texpack <png> <orig.dds.phyre> --mod DIR [--kind color|normal|spec] [--srgb] [--bc7-normal] [--init-mod ID]` writes `<mod>/textures/<HASH>_<base>.dds` through texconv (BC7 color, BC5 normal, full mip chain). `texpack --masters DIR --orig ROOT --mod DIR` packs a whole `cNNNN/<base>/legacy_color.png|normal.png|spec.png` tree and skips up-to-date outputs.
+- texconv (DirectXTex, MIT) lives in `A:/AI/ffxii-win/deps/texconv/` (override with `FFXII_TEXCONV`).
+- Check in game: run a scenario with `--env FFXII_TEX_LOG=1 --env FFXII_MODS_DIR=<mods root>` and look for `[tex] <hash> WxH -> <file>` in the log.
