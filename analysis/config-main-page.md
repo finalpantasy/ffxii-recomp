@@ -180,3 +180,16 @@ Help lines beyond the table's size come from the heap only for keys in the `orde
 `PatchHelp` (`src/fps_menu.cpp`); a missing key there made the rebuild fail and drop every custom
 help line, so add each new help key to it. Verified in game: Off logs `[retail-fixes] off`, saves
 `RetailFixes = 0`, and the next start keeps it; `FFXII_RETAIL_FIXES=1` (`--retail-fixes on`) overrides.
+
+## Tenth row: Button Icons, id 0x2E, and the table move (2026-12-17)
+Slot 0x2E of the retail table would be 0x1E0C0D0, a live variable, so the manifest moves the table
+to 0x2F97800, the unused page tail after .data (.data ends at 0x2F97530, .pdata starts at
+0x2F98000), and `MoveMainTable` in `src/config_rows.cpp` copies the 45 retail entries there before
+the rows are patched. The menu code reaches the table in two ways, and both are patched: 9 `lea r,
+[rip+table]` plus two element leas and a `mov rax, [table+8]`, and 12 image-base-relative loads
+`mov r, [base + id*8 + 0x1CEBF60]` (RVA, base 0x120000; the RVA becomes 0x2E77800). The first
+build patched only the rip-relative ones: the cursor walked the new lists while the rows were drawn
+from the old ones, so none of the added rows showed. The 30 bounds are now `cmp id, 0x2f`.
+Labels: row `s 219`, choices `s 216`-`s 218` (empty in retail `menu_command.bin`); help `s 294`
+(empty in `help_menu.bin`, in the `PatchHelp` order list). Verified in game: the row shows after Bug
+Fixes, a press switches the button pictures at once and saves `ButtonIcons = nintendo`.

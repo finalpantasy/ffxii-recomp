@@ -14,6 +14,7 @@
 #include "overrides.h"
 #include "quickstart.h"
 #include "retail_fixes.h"
+#include "button_icons.h"
 #include "config_rows.h"
 #include "mods_menu.h"
 #include "launcher.h"
@@ -86,6 +87,7 @@ void Usage() {
                "  --launcher        show the launcher window (also when started with no arguments)\n"
                "  --play            start at once with the saved settings and game folder\n"
                "  --retail-fixes on|off  fixes for bugs of the original game (Config > Bug Fixes); --no-retail-fixes = off\n"
+               "  --button-icons SET  controller button pictures: xbox, playstation or nintendo (Config > Button Icons)\n"
                "  --quick           skip the boot movies and go straight from the title into the newest save\n"
                "  --map HEX[:ENT]   with --quick, load that save into map HEX at entrance ENT (e.g. 1BF:2)\n"
                "         [--fov K]\n"
@@ -272,6 +274,14 @@ int main(int argc, char** argv) {
         return 2;
       }
       SetSwitch("FFXII_RETAIL_FIXES", v == "on" || v == "1" ? "1" : "0");
+    } else if (arg == "--button-icons" && i + 1 < argc) {
+      // Config > Button Icons (src/button_icons.cpp), over the saved choice.
+      const std::string v = argv[++i];
+      if (ffxii::button_icons::FromName(v.c_str()) < 0) {
+        std::cerr << "--button-icons takes xbox, playstation or nintendo\n";
+        return 2;
+      }
+      SetSwitch("FFXII_BUTTON_ICONS", v.c_str());
     } else if (arg == "--map" && i + 1 < argc) {
       // src/quickstart.cpp: load the save into map HEX (entrance ENT); implies --quick.
       SetSwitch("FFXII_QUICK_MAP", argv[++i]);
@@ -427,6 +437,7 @@ int main(int argc, char** argv) {
     ffxii::entry_trace::Install();
     ffxii::overrides::Install();
     ffxii::retail_fixes::Install();
+    ffxii::button_icons::Install();
     ffxii::quickstart::Install();
     ffxii::render_scale::Install();
     ffxii::config_rows::Install();

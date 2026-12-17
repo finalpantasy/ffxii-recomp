@@ -415,38 +415,67 @@ hook 001D4965 fps_menu_limit
 # Six-channel WebM: correct Vorbis BR/LFE selection before the interleave load.
 hook 0067980D movie51_67980d
 
-# Config main page: raise the row-id bound of every table read (0x1E0BF60) from 0x2D to 0x2E,
-# so id 0x2D (Bug Fixes, src/config_rows.cpp) is a real row; table slot 0x2D is unused padding.
-patch 0023D514 83f92e
-patch 0023D53C 83f92e
-patch 0023D635 4183f82e
-patch 0023D658 4183f82e
-patch 0023DA29 83f92e
-patch 0023DA59 83f92e
-patch 0023DEA9 83f92e
-patch 0023DED9 83f92e
-patch 0023E47A 83f82e
-patch 0023E7D9 83f92e
-patch 0023E80E 83f82e
-patch 0023E901 83f82e
-patch 0023EB14 83f82e
-patch 0023EDB4 83f82e
-patch 0023EE17 83f82e
-patch 0023EE4D 83f82e
-patch 0023F09F 4183f92e
-patch 0023F0CD 83f92e
-patch 0023F0E8 4183f92e
-patch 0023F111 4183f92e
-patch 0023F13F 83fa2e
-patch 0023F1CF 83f82e
-patch 0023F201 83f92e
-patch 0023F214 83f92e
-patch 0023F8DE 83f82e
-patch 0023F912 83f92e
-patch 0023F934 83f92e
-patch 0023FCDC 4183f92e
-patch 0023FD04 4183f92e
-patch 002405B0 83f92e
+# Config main page: the row table 0x1E0BF60 (45 retail ids) moves to 0x2F97800, the unused page
+# tail after .data (.data ends at 0x2F97530, .pdata starts at 0x2F98000), because 0x1E0C0D0 right
+# after slot 0x2D is a live variable. src/config_rows.cpp copies the 45 entries there at start.
+# Every reference: 9 `lea r, [table]`, two element leas, one `mov rax, [table+8]` and 12
+# image-base-relative loads `mov r, [base + id*8 + 0x1CEBF60]` (the RVA moves to 0x2E77800).
+patch 0023DA22 4c8d0dd79dd502
+patch 0023DEA2 4c8d0d5799d502
+patch 0023E47F 488d0d7a93d502
+patch 0023E7D2 488d3d2790d502
+patch 0023E906 488d3df38ed502
+patch 0023EB1D 488d15dc8cd502
+patch 0023EFD6 488d352388d502
+patch 0023EFEE 488d151b88d502
+patch 0023EFF7 488d150a88d502
+patch 0023F1D4 4c8d0d2586d502
+patch 0023FFB4 488b054d78d502
+patch 002405B7 4c8d054272d502
+patch 0023D519 498b94c90078e702
+patch 0023D541 498b84c90078e702
+patch 0023D63B 4a8b8cc20078e702
+patch 0023D662 4a8b84c20078e702
+patch 0023EDB9 498b8cc40078e702
+patch 0023EE1C 498b94c40078e702
+patch 0023EE52 498b8cc40078e702
+patch 0023F8E3 498b94c70078e702
+patch 0023F917 4d8b84cf0078e702
+patch 0023F939 498b8ccf0078e702
+patch 0023FCE2 4b8b8ccf0078e702
+patch 0023FD0A 4f8b84cf0078e702
+# Raise the row-id bound of every table read from 0x2D to 0x2F, so ids 0x2D (Bug Fixes) and 0x2E
+# (Button Icons, src/config_rows.cpp) are real rows.
+patch 0023D514 83f92f
+patch 0023D53C 83f92f
+patch 0023D635 4183f82f
+patch 0023D658 4183f82f
+patch 0023DA29 83f92f
+patch 0023DA59 83f92f
+patch 0023DEA9 83f92f
+patch 0023DED9 83f92f
+patch 0023E47A 83f82f
+patch 0023E7D9 83f92f
+patch 0023E80E 83f82f
+patch 0023E901 83f82f
+patch 0023EB14 83f82f
+patch 0023EDB4 83f82f
+patch 0023EE17 83f82f
+patch 0023EE4D 83f82f
+patch 0023F09F 4183f92f
+patch 0023F0CD 83f92f
+patch 0023F0E8 4183f92f
+patch 0023F111 4183f92f
+patch 0023F13F 83fa2f
+patch 0023F1CF 83f82f
+patch 0023F201 83f92f
+patch 0023F214 83f92f
+patch 0023F8DE 83f82f
+patch 0023F912 83f92f
+patch 0023F934 83f92f
+patch 0023FCDC 4183f92f
+patch 0023FD04 4183f92f
+patch 002405B0 83f92f
 
 # Sound-file load callback 0x1D6D70 (analysis/retail-bugs.md, "Boot hang at the logos"): clear the
 # shared result pointer 0x1F82CC0 before writing the result, not after. Retail wrote first, so the

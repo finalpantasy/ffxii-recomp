@@ -34,6 +34,7 @@
 
 #include "render_scale.h"
 #include "retail_fixes.h"
+#include "button_icons.h"
 #include "dxvk_embed.h"
 #include "fps_menu.h"
 #include "settings.h"
@@ -621,14 +622,15 @@ void Text(Ctx& c) {
 
 // ---- Main Config page (analysis/config-main-page.md) ----
 // The Graphics page has no free slot left, so further rows go on the main page. Its rows
-// come from records: a table of 45 record pointers at 0x1E0BF60, each record
+// come from records: a table of 45 record pointers at 0x1E0BF60 (moved to 0x2F97800 by the
+// manifest's `patch` lines, with room for ids 0x2D and 0x2E; MoveMainTable copies it), each record
 // [type u8, cursor slot u8, count u16, entries of 6 bytes {id, 0, label u16, help u16}],
 // at most 28 entries. Record 0 is the field page, record 1 the title-screen page and record 2
 // the field page without the last three rows. Row id 0x1B has a record (type 0x0C, no entries) but sits in no list and has
 // no get/set case, so it becomes an option row: its record gets the choices (Off/On labels
 // 1058/1057, as row 0x1C uses), and it is inserted after Speed Mode Multiplier (0x0E) in
 // records 0, 1 and 2. Get 0x2403F0 and set 0x2407F0 (ecx = id, rdx = int*) are keyed by id.
-constexpr uint64_t kMainTable = 0x1E0BF60, kMainGet = 0x2403F0, kMainSet = 0x2407F0;
+constexpr uint64_t kRetailMainTable = 0x1E0BF60, kMainTable = 0x2F97800, kMainGet = 0x2403F0, kMainSet = 0x2407F0;
 constexpr uint8_t kInterpRow = 0x1B, kInsertAfter = 0x0E;
 constexpr uint16_t kInterpLabel = 1240, kInterpHelp = 3306;  // "s 240", "s 306": empty in retail
 recomp::GuestFn g_main_get = nullptr, g_main_set = nullptr;
@@ -1171,12 +1173,10 @@ void ApplyCharPbr() {
 }
 
 // ---- Bug Fixes row (main-page id 0x2D, one past the retail table) ----
-// Every id in 0x18-0x1E and 0x26 is taken, so this row uses id 0x2D: the qword after the
-// 45-entry table at 0x1E0BF60 is zero padding (no instruction addresses it; 0x1E0C0D0 is the
-// next variable), the table is read only as table[id], and get/set reach the wrappers below
-// first. Off/On switch src/retail_fixes.cpp at once; ini RetailFixes, --retail-fixes.
-// A new id past the 45 retail ones: the manifest's `patch` lines raise the menu code's
-// `cmp id, 0x2d` bounds to 0x2e, and table slot 0x2D (0x1E0C0C8) is unused zero padding.
+// Every id in 0x18-0x1E and 0x26 is taken, so this row uses id 0x2D, the first past the 45
+// retail ones: the manifest's `patch` lines move the table (kMainTable) and raise the menu code's
+// `cmp id, 0x2d` bounds to 0x2f; the table is read only as table[id], and get/set reach the
+// wrappers below first. Off/On switch src/retail_fixes.cpp at once; ini RetailFixes, --retail-fixes.
 constexpr uint8_t kFixRow = 0x2D;
 constexpr uint16_t kFixLabel = 1229, kFixHelp = 3290;  // "s 229", help "s 290": empty in retail
 
@@ -1195,6 +1195,46 @@ void ApplyFixes() {
   const bool on = e ? (*e && *e != '0') : no && *no && *no != '0' ? false : IniGet("RetailFixes") != "0";
   ::ffxii::retail_fixes::SetEnabled(on);
   std::fprintf(stderr, "[config_rows] bug fixes %s\n", on ? "on" : "off");
+}
+
+// ---- Button Icons row (main-page id 0x2E) ----
+// Xbox (the game's pictures), PlayStation, Nintendo: src/button_icons.cpp, at once.
+// ini ButtonIcons (xbox, playstation, nintendo), --button-icons.
+constexpr uint8_t kIconRow = 0x2E;
+constexpr uint16_t kIconLabel = 1219, kIconHelp = 3294;  // "s 219", help "s 294": empty in retail
+constexpr uint16_t kIconChoice[] = {1216, 1217, 1218};    // "s 216"-"s 218": empty in retail
+
+int Icons() { return ::ffxii::button_icons::Get(); }
+
+void SetIcons(int v) {
+  if (v < 0 || v >= ::ffxii::button_icons::kSetCount || v == Icons()) return;
+  ::ffxii::button_icons::Set(v);
+  IniSet("ButtonIcons", ::ffxii::button_icons::Name(v));
+}
+
+// --button-icons (FFXII_BUTTON_ICONS) over the ini.
+void ApplyIcons() {
+  const char* e = Env("FFXII_BUTTON_ICONS");
+  const std::string v = e ? std::string(e) : IniGet("ButtonIcons");
+  int set = v.empty() ? 0 : ::ffxii::button_icons::FromName(v.c_str());
+  if (set < 0) {
+    std::fprintf(stderr, "[config_rows] button icons \"%s\" unknown, using xbox\n", v.c_str());
+    set = 0;
+  }
+  ::ffxii::button_icons::Set(set);
+  std::fprintf(stderr, "[config_rows] button icons %s\n", ::ffxii::button_icons::Name(set));
+}
+
+// The manifest points every reader of the main-page table at kMainTable; fill it once from the
+// retail table. False if the new place is not the zeroed page tail the patches expect.
+bool MoveMainTable() {
+  for (int i = 0; i < 0x30; i++) {
+    uint64_t v;
+    std::memcpy(&v, Guest(kMainTable + 8ull * i), 8);
+    if (v) return i == 0;  // already moved
+  }
+  std::memcpy(Guest(kMainTable), Guest(kRetailMainTable), 45 * 8);
+  return true;
 }
 
 // ---- Subtitle rows (borrowed main-page ids 0x18, 0x19, 0x1A) ----
@@ -1246,7 +1286,8 @@ void SubConfirm(Ctx& c) {
 bool SubRow(uint32_t id) { return id == kSubSizeRow || id == kSubBgRow || id == kSubOutlineRow; }
 
 bool OurRow(uint32_t id) {
-  return id == kFovRow || id == kSharpRow || id == kBarsRow || id == kPbrRow || id == kFixRow || SubRow(id);
+  return id == kFovRow || id == kSharpRow || id == kBarsRow || id == kPbrRow || id == kFixRow || id == kIconRow ||
+         SubRow(id);
 }
 
 void GetWrap(Ctx& c) {
@@ -1255,7 +1296,8 @@ void GetWrap(Ctx& c) {
   if (!OurRow(id)) return g_get_wrap(c);
   const int32_t v = id == kSubSizeRow ? SubSize() : id == kSubBgRow ? SubBg() : id == kSubOutlineRow ? SubOutline()
                   : id == kFovRow ? FovIndex() : id == kBarsRow ? (Bars() ? 0 : 1)
-                  : id == kPbrRow ? CharPbr() : id == kFixRow ? Fixes() : SharpToMenu(ShadowSharp());
+                  : id == kPbrRow ? CharPbr() : id == kFixRow ? Fixes() : id == kIconRow ? Icons()
+                  : SharpToMenu(ShadowSharp());
   std::memcpy(recomp::g_guest_base + c.rdx, &v, 4);
   c.rsp += 8;
 }
@@ -1271,6 +1313,8 @@ void SetWrap(Ctx& c) {
     SetCharPbr(v);
   } else if (id == kFixRow) {
     SetFixes(v);
+  } else if (id == kIconRow) {
+    SetIcons(v);
   } else if (id == kBarsRow) {
     if (v == 0 || v == 1) SetBars(v == 0 ? 1 : 0);
   } else if (id == kSharpRow) {
@@ -1318,7 +1362,8 @@ bool PatchMainRecords() {
     if (n > 30) return false;  // each list moves to a heap copy with room for 40
     for (int k = 0; k < n; k++) {
       const uint8_t id = Guest(r + 4 + 6 * k)[0];
-      if (id == kInterpRow || id == kFovRow || id == kSharpRow || id == kBarsRow || id == kPbrRow || id == kFixRow)
+      if (id == kInterpRow || id == kFovRow || id == kSharpRow || id == kBarsRow || id == kPbrRow || id == kFixRow ||
+          id == kIconRow)
         return false;
       if (id == kInsertAfter) at[i] = k + 1;
     }
@@ -1387,6 +1432,16 @@ bool PatchMainRecords() {
   PutEntry(Guest(fix2 + 4), 0x3F, 1058, kFixHelp);   // Off
   PutEntry(Guest(fix2 + 10), 0x3F, 1057, kFixHelp);  // On
   std::memcpy(Guest(kMainTable + 8ull * kFixRow), &fix2, 8);
+  // Button Icons: Xbox, PlayStation, Nintendo.
+  if (rec(kIconRow)) return false;
+  const uint64_t icon3 = recomp::HeapAllocProcess(4 + 6 * 3, true);
+  if (!icon3) return false;
+  Guest(icon3)[0] = 2;
+  Guest(icon3)[1] = kIconRow;
+  const uint16_t ni = 3;
+  std::memcpy(Guest(icon3 + 2), &ni, 2);
+  for (int i = 0; i < 3; i++) PutEntry(Guest(icon3 + 4 + 6 * i), 0x3F, kIconChoice[i], kIconHelp);
+  std::memcpy(Guest(kMainTable + 8ull * kIconRow), &icon3, 8);
   // Subtitle Size 100/130/150%, Subtitle Background Off/On, Subtitle Outline Original/Strong.
   const uint8_t sub_ids[] = {kSubSizeRow, kSubBgRow, kSubOutlineRow};
   const uint16_t sub_help[] = {kSubSizeHelp, kSubBgHelp, kSubOutlineHelp};
@@ -1405,7 +1460,7 @@ bool PatchMainRecords() {
     const uint64_t r = dst[i];
     const uint16_t n = count(r);
     uint8_t* base = Guest(r + 4);
-    std::memmove(base + 6 * (at[i] + 9), base + 6 * at[i], 6u * (n - at[i]));
+    std::memmove(base + 6 * (at[i] + 10), base + 6 * at[i], 6u * (n - at[i]));
     PutEntry(base + 6 * at[i], kInterpRow, kInterpLabel, kInterpHelp);
     PutEntry(base + 6 * (at[i] + 1), kFovRow, kFovLabel, kFovHelp);
     PutEntry(base + 6 * (at[i] + 2), kSharpRow, kSharpLabel, kSharpHelp);
@@ -1415,7 +1470,8 @@ bool PatchMainRecords() {
     PutEntry(base + 6 * (at[i] + 6), kSubBgRow, kSubBgLabel, kSubBgHelp);
     PutEntry(base + 6 * (at[i] + 7), kSubOutlineRow, kSubOutlineLabel, kSubOutlineHelp);
     PutEntry(base + 6 * (at[i] + 8), kFixRow, kFixLabel, kFixHelp);
-    const uint16_t n2 = uint16_t(n + 9);
+    PutEntry(base + 6 * (at[i] + 9), kIconRow, kIconLabel, kIconHelp);
+    const uint16_t n2 = uint16_t(n + 10);
     std::memcpy(Guest(r + 2), &n2, 2);
   }
   return true;
@@ -1477,7 +1533,9 @@ text::Replacements MenuStrings(const std::string& lang) {
                           {"s 234", "Hard"}, {"s 243", "Cinematic Black Bars"},
                           {"s 239", "Character Shading"}, {"s 230", "Maximum"},
                           {"s 225", "Subtitle Size"}, {"s 226", "Subtitle Background"},
-                          {"s 227", "Subtitle Outline"}, {"s 228", "Strong"}, {"s 229", "Bug Fixes"}};
+                          {"s 227", "Subtitle Outline"}, {"s 228", "Strong"}, {"s 229", "Bug Fixes"},
+                          {"s 219", "Button Icons"}, {"s 216", "Xbox"}, {"s 217", "PlayStation"},
+                          {"s 218", "Nintendo"}};
   // Row labels stay within about 21 characters, the width of "Speed Mode Multiplier".
   // Only accented letters the game's font is known to have (analysis/formats/text.md).
   struct L {
@@ -1520,6 +1578,10 @@ text::Replacements MenuStrings(const std::string& lang) {
   static const std::pair<const char*, const char*> kMax[] = {{"fr", "Maximum"}, {"de", "Maximal"}, {"es", "Máximo"}, {"it", "Massimo"}};
   for (const auto& m : kMax)
     if (lang == m.first) r["s 230"] = m.second;
+  static const std::pair<const char*, const char*> kIcons[] = {
+      {"fr", "Style des boutons"}, {"de", "Tastensymbole"}, {"es", "Iconos de botones"}, {"it", "Icone dei tasti"}};
+  for (const auto& m : kIcons)
+    if (lang == m.first) r["s 219"] = m.second;
   return r;
 }
 
@@ -1603,9 +1665,19 @@ text::Replacements HelpStrings(const std::string& lang) {
   const L* l = &kL[0];
   for (const L& x : kL)
     if (lang == x.lang) l = &x;
+  static const std::pair<const char*, const char*> kIcons[] = {
+      {"us", "Show the button pictures of an Xbox, PlayStation or Nintendo controller."},
+      {"fr", "Affiche les boutons d'une manette Xbox, PlayStation ou Nintendo."},
+      {"de", "Zeigt die Tasten eines Xbox-, PlayStation- oder Nintendo-Controllers."},
+      {"es", "Muestra los botones de un mando de Xbox, PlayStation o Nintendo."},
+      {"it", "Mostra i tasti di un controller Xbox, PlayStation o Nintendo."}};
+  const char* icons = kIcons[0].second;
+  for (const auto& m : kIcons)
+    if (lang == m.first) icons = m.second;
   return {{"s 339", l->renderer}, {"s 304", l->scale}, {"s 305", l->overlay}, {"s 306", l->interp},
           {"s 319", l->fov}, {"s 322", l->sharp}, {"s 303", l->bars}, {"s 300", l->pbr},
-          {"s 301", l->ssize}, {"s 302", l->sbg}, {"s 307", l->sline}, {"s 290", l->fixes}};
+          {"s 301", l->ssize}, {"s 302", l->sbg}, {"s 307", l->sline}, {"s 290", l->fixes},
+          {"s 294", icons}};
 }
 
 bool DxvkPresent() {
@@ -1693,13 +1765,14 @@ void Install() {
                   ::ffxii::hooks::Install(kText, Text, &g_text, "config_rows");
   if (!::ffxii::hooks::Install(kDofSetup, DofSetup, &g_dof_setup, "config_rows"))
     std::fprintf(stderr, "[config_rows] cannot hook the depth of field setup\n");
-  const bool main = PatchMainRecords() && ::ffxii::hooks::Install(kMainGet, MainGet, &g_main_get, "config_rows") &&
+  const bool main = MoveMainTable() && PatchMainRecords() && ::ffxii::hooks::Install(kMainGet, MainGet, &g_main_get, "config_rows") &&
                     ::ffxii::hooks::Install(kMainSet, MainSet, &g_main_set, "config_rows") &&
                     ::ffxii::hooks::Install(kMainGetWrap, GetWrap, &g_get_wrap, "config_rows") &&
                     ::ffxii::hooks::Install(kMainSetWrap, SetWrap, &g_set_wrap, "config_rows") &&
                     ::ffxii::hooks::Install(kEntryLookup, SubConfirm, &g_entry_lookup, "config_rows");
   ApplyCharPbr();
   ApplyFixes();
+  ApplyIcons();
   SubSize(), SubBg(), SubOutline();
   if (SubSize() || SubBg() || SubOutline())
     std::fprintf(stderr, "[config_rows] subtitles: size %d, background %d, outline %d\n", SubSize(), SubBg(), SubOutline());
@@ -1707,7 +1780,7 @@ void Install() {
   if (fov) recomp::hle::g_pad_buttons_filter = &FovPadFilter, recomp::hle::g_text_panel = &CardText;
   if (FovScale() != 1.0f) std::fprintf(stderr, "[config_rows] field of view %g\n", FovScale());
   std::fprintf(stderr, "[config_rows] %s\n", ok ? "Renderer, Render Scale, FPS Overlay rows" : "not installed");
-  std::fprintf(stderr, "[config_rows] main page: %s\n", main ? "Frame Interpolation, Field of View, Shadow Sharpness, Black Bars, Character Shading, Subtitle and Bug Fixes rows" : "records not as expected, rows not added");
+  std::fprintf(stderr, "[config_rows] main page: %s\n", main ? "Frame Interpolation, Field of View, Shadow Sharpness, Black Bars, Character Shading, Subtitle, Bug Fixes and Button Icons rows" : "records not as expected, rows not added");
   if (!fov) std::fprintf(stderr, "[config_rows] field of view hook not installed\n");
 }
 
