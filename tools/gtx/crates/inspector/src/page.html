@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>gtx inspector</title>
+<style>
+:root{color-scheme:dark;--bg:#14161a;--p:#1d2026;--b:#2c313a;--t:#d7dbe2;--m:#8a93a3;--a:#5aa9ff;--w:#ffb454;--e:#ff6b6b;--g:#7bd88f}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--t);font:13px/1.4 Segoe UI,system-ui,sans-serif}
+header{display:flex;gap:12px;align-items:center;padding:8px 12px;background:var(--p);border-bottom:1px solid var(--b);flex-wrap:wrap}
+header b{font-size:15px}.chip{padding:2px 8px;border:1px solid var(--b);border-radius:10px;color:var(--m)}
+nav{display:flex;gap:2px;padding:6px 12px 0;border-bottom:1px solid var(--b);flex-wrap:wrap}
+nav button{background:none;border:1px solid transparent;border-bottom:none;color:var(--m);padding:6px 12px;cursor:pointer;border-radius:6px 6px 0 0}
+nav button.on{background:var(--p);border-color:var(--b);color:var(--t)}
+main{padding:12px}button,input,select{background:#242830;color:var(--t);border:1px solid var(--b);border-radius:4px;padding:3px 8px;font:inherit}
+button{cursor:pointer}button:hover{border-color:var(--a)}
+table{border-collapse:collapse;width:100%}th,td{border-bottom:1px solid var(--b);padding:3px 8px;text-align:left;vertical-align:top}
+th{color:var(--m);font-weight:600;position:sticky;top:0;background:var(--bg)}
+.mono,td.v,pre{font-family:Consolas,monospace}td.v{cursor:pointer;color:var(--a)}td.v:hover{background:#242a35}
+.row{display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap}.m{color:var(--m)}.warn{color:var(--w)}.err{color:var(--e)}.ok{color:var(--g)}
+tr.click{cursor:pointer}tr.click:hover{background:#20242c}
+#modal{position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center}
+#modal div{background:var(--p);border:1px solid var(--b);border-radius:8px;padding:16px;min-width:340px}
+img.shot{max-width:100%;border:1px solid var(--b)}pre{background:var(--p);padding:8px;overflow:auto;max-height:260px;margin:0}
+.panel{display:none}.panel.on{display:block}.mat td{text-align:right}.mat tr:last-child td{color:var(--w)}
+</style></head><body>
+<header><b>gtx inspector</b><span class="chip" id="game"></span><span class="chip" id="be"></span>
+<span class="chip" id="ping">...</span><span id="ctl"></span><span id="ro" class="warn"></span><span id="status" class="m"></span></header>
+<nav id="nav"></nav><main id="main"></main>
+<div id="modal"><div><h3 style="margin-top:0">Write to the running game?</h3><pre id="mtxt"></pre>
+<p class="m">This changes game memory immediately.</p><div class="row"><button id="myes">Write</button><button id="mno">Cancel</button></div></div></div>
+<script>
+"use strict";
+const TOKEN="__TOKEN__";
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const hex=(n,w=8)=>"0x"+Number(n).toString(16).toUpperCase().padStart(w,"0");
+async function api(p,body){
+  const o=body===undefined?{}:{method:"POST",headers:{"X-Inspector-Token":TOKEN,"Content-Type":"application/json"},body:JSON.stringify(body)};
+  const r=await fetch(p,o);let j=null;try{j=await r.json()}catch(e){}
+  if(!r.ok||(j&&j.ok===false))throw new Error((j&&j.error)||r.statusText);return j}
+function status(t,cls){const s=$("#status");s.textContent=t;s.className=cls||"m"}
+function confirmWrite(txt){return new Promise(res=>{$("#mtxt").textContent=txt;$("#modal").style.display="flex";
+  $("#myes").onclick=()=>{$("#modal").style.display="none";res(true)};$("#mno").onclick=()=>{$("#modal").style.display="none";res(false)}})}
+async function editLeaf(l,after){
+  const nv=prompt(`${l.path||l.type} @ ${hex(l.addr)}  (${l.type}${l.type==="bytes"?", hex, "+l.size+" bytes":""})\ncurrent: ${l.value}`,l.value);
+  if(nv===null||nv===l.value)return;
+  if(!await confirmWrite(`address  ${hex(l.addr)}\nfield    ${l.path||"(raw)"}  as ${l.type}\nold      ${l.value}\nnew      ${nv}`))return;
+  try{const r=await api("/api/write",{addr:l.addr,type:l.type,size:l.size,value:nv});status("wrote "+r.wrote+" at "+hex(l.addr),"ok");after&&after()}
+  catch(e){status("write failed: "+e.message,"err")}}
+let caps={},structs={structs:[],globals:[]},panels={},cur=null,timers={};
+function addTab(id,title,render,poll){
+  const b=document.createElement("button");b.textContent=title;b.onclick=()=>show(id);b.id="tab-"+id;$("#nav").appendChild(b);
+  const d=document.createElement("div");d.className="panel";d.id="p-"+id;$("#main").appendChild(d);panels[id]={render,poll,d,inited:false}}
+function show(id){cur=id;for(const k in panels){panels[k].d.classList.toggle("on",k===id);$("#tab-"+k).classList.toggle("on",k===id)}
+  const p=panels[id];if(!p.inited){p.inited=true;p.render(p.d)}else if(p.refresh)p.refresh()}
+// ---- structs / memory
+function structPanel(d){
+  d.innerHTML=`<div class="row"><label>type <select id="st-type"></select></label><label>or global <select id="st-glob"><option value="">-</option></select></label>
+  <label>address <input id="st-addr" size="12" value="0x0"></label><button id="st-go">Read</button><label><input type="checkbox" id="st-auto"> auto 500 ms</label>
+  <span class="m" id="st-info"></span></div><div id="st-out"></div><h4>Raw bytes</h4><div class="row"><label>len <input id="st-len" size="5" value="64"></label><button id="st-raw">Read raw at address</button></div><pre id="st-hex"></pre>`;
+  const ts=$("#st-type");for(const t of ["u8","u16","u32","u64","i32","f32"].concat(structs.structs.map(s=>s.name)))ts.add(new Option(t,t));
+  const gs=$("#st-glob");for(const g of structs.globals)gs.add(new Option(`${g.name} (${g.type}) ${hex(g.va,6)}`,g.name));
+  const go=async()=>{try{
+    const g=$("#st-glob").value;const q=g?`global=${encodeURIComponent(g)}`:`type=${$("#st-type").value}&addr=${encodeURIComponent($("#st-addr").value)}`;
+    const r=await api("/api/view?"+q);$("#st-info").textContent=`${r.size} bytes at ${hex(r.addr)}`;
+    $("#st-out").innerHTML="<table><tr><th>field</th><th>offset</th><th>type</th><th>value (click to edit)</th></tr>"+r.leaves.map((l,i)=>
+      `<tr><td class="mono">${esc(l.path||"(value)")}</td><td class="mono m">+0x${(l.addr-r.addr).toString(16)}</td><td class="m">${l.type==="bytes"?"bytes["+l.size+"]":l.type}</td><td class="v" data-i="${i}">${esc(l.value)}</td></tr>`).join("")+"</table>";
+    $("#st-out").querySelectorAll("td.v").forEach(td=>td.onclick=()=>editLeaf(r.leaves[td.dataset.i],go));status("")}catch(e){status(e.message,"err")}};
+  $("#st-go").onclick=go;$("#st-glob").onchange=()=>{const g=structs.globals.find(x=>x.name===$("#st-glob").value);if(g){$("#st-addr").value=hex(g.va,6);$("#st-type").value=g.type}go()};
+  $("#st-raw").onclick=async()=>{try{const r=await api(`/api/read?addr=${encodeURIComponent($("#st-addr").value)}&len=${$("#st-len").value}`);
+    let o="";for(let i=0;i<r.hex.length;i+=32){o+=hex(r.addr+i/2,8)+"  "+r.hex.slice(i,i+32).replace(/(..)/g,"$1 ")+"\n"}$("#st-hex").textContent=o}catch(e){status(e.message,"err")}};
+  clearInterval(timers.st);timers.st=setInterval(()=>{if(cur==="structs"&&$("#st-auto").checked&&($("#st-glob").value||$("#st-addr").value))go()},500);
+  panels.structs.open=(type,addr)=>{$("#st-glob").value="";$("#st-type").value=type;$("#st-addr").value=hex(addr,6);show("structs");go()};
+  if(structs.warnings.length)d.insertAdjacentHTML("afterbegin",`<p class="warn">definition warnings: ${esc(structs.warnings.join("; "))}</p>`)}
+// ---- tables
+function tablePanel(t){return d=>{
+  d.innerHTML=`<div class="row"><b>${esc(t.name)}</b><span class="m">${esc(t.struct)}</span><button id="r-${t.id}">Refresh</button><label><input type="checkbox" id="a-${t.id}"> auto 1 s</label></div><div id="o-${t.id}"></div>`;
+  const go=async()=>{try{const r=(await api("/api/table?name="+encodeURIComponent(t.name))).table;
+    $("#o-"+t.id).innerHTML="<table><tr><th>#</th><th>name</th><th>address</th>"+r.columns.map(c=>`<th>${esc(c)}</th>`).join("")+"</tr>"+
+      r.rows.map(x=>`<tr class="click" data-a="${x.addr}"><td>${x.index}</td><td>${esc(x.label)}</td><td class="mono m">${hex(x.addr,6)}</td>`+r.columns.map(c=>`<td class="mono">${esc(x.cells[c]??"")}</td>`).join("")+"</tr>").join("")+"</table>";
+    $("#o-"+t.id).querySelectorAll("tr.click").forEach(tr=>tr.onclick=()=>panels.structs.open(r.struct,Number(tr.dataset.a)));status(r.rows.length+" rows at "+hex(r.base,6))}catch(e){status(e.message,"err")}};
+  $("#r-"+t.id).onclick=go;panels["t-"+t.id].refresh=go;go();
+  clearInterval(timers["t"+t.id]);timers["t"+t.id]=setInterval(()=>{if(cur==="t-"+t.id&&$("#a-"+t.id).checked)go()},1000)}}
+// ---- watch
+function watchPanel(w){return d=>{
+  d.innerHTML=`<div class="row"><b>${esc(w.name)}</b><label><input type="checkbox" id="wa-${w.id}" checked> live 500 ms</label></div><div id="wo-${w.id}"></div>`;
+  const go=async()=>{try{let h="";for(const g of w.globals){const r=await api("/api/view?global="+g);const ls=r.leaves;
+    const mat=ls.length===16&&ls[0].path.startsWith("m[");
+    if(mat){h+=`<h4>${esc(g)} <span class="m">${hex(r.addr,6)}, row 3 = translation</span></h4><table class="mat mono">`+[0,1,2,3].map(i=>"<tr>"+[0,1,2,3].map(j=>`<td class="v" data-g="${esc(g)}" data-i="${i*4+j}">${esc(ls[i*4+j].value)}</td>`).join("")+"</tr>").join("")+"</table>"}
+    else h+=`<h4>${esc(g)}</h4><table>`+ls.map((l,i)=>`<tr><td class="mono">${esc(l.path||g)}</td><td class="v" data-g="${esc(g)}" data-i="${i}">${esc(l.value)}</td></tr>`).join("")+"</table>";
+    w._l=w._l||{};w._l[g]=ls}
+    $("#wo-"+w.id).innerHTML=h;$("#wo-"+w.id).querySelectorAll("td.v").forEach(td=>td.onclick=()=>{$("#wa-"+w.id).checked=false;editLeaf(w._l[td.dataset.g][td.dataset.i],()=>{$("#wa-"+w.id).checked=true;go()})})}catch(e){status(e.message,"err")}};
+  panels["w-"+w.id].refresh=go;go();clearInterval(timers["w"+w.id]);timers["w"+w.id]=setInterval(()=>{if(cur==="w-"+w.id&&$("#wa-"+w.id).checked)go()},500)}}
+// ---- hooks
+function hooksPanel(d){
+  d.innerHTML=`<div class="row"><b>Hook registry</b><button id="h-r">Refresh</button><input id="h-f" placeholder="filter" size="20"><span class="m" id="h-n"></span></div><div id="h-o"></div>`;
+  let all=[];const draw=()=>{const f=$("#h-f").value.toLowerCase();const hs=all.filter(h=>!f||JSON.stringify(h).toLowerCase().includes(f));
+    $("#h-n").textContent=`${hs.length} of ${all.length}`;
+    $("#h-o").innerHTML="<table><tr><th>VA</th><th>catalog name</th><th>owner</th><th>via</th><th>how</th><th>order</th><th>notes</th></tr>"+hs.map(h=>`<tr><td class="mono">${hex(h.va,6)}</td><td>${esc(h.name||h.function||"")}</td><td>${esc(h.owner)}</td><td>${esc(h.via)}</td><td>${esc(h.how)}</td><td>${h.order}</td><td>${[h.shared?'<span class="warn">shared</span>':"",h.in_catalog?"":'<span class="warn">not in catalog</span>',h.xmm_clean==="yes"?'<span class="err">XMM-clean</span>':""].filter(Boolean).join(" ")}</td></tr>`).join("")+"</table>"};
+  const go=async()=>{try{all=(await api("/api/hooks")).hooks;draw()}catch(e){status(e.message,"err")}};
+  $("#h-r").onclick=go;$("#h-f").oninput=draw;panels.hooks.refresh=go;go()}
+// ---- maps / warp
+function mapsPanel(d){
+  d.innerHTML=`<div class="row"><b>Map warp</b><input id="m-f" placeholder="filter map or region" size="22"><label>entrance <input id="m-e" size="3" value="0"></label><span class="m" id="m-n"></span></div>
+  <p class="warn">Warping asks the game for a map change from the field and changes game state. Save first if it matters.</p><p id="m-s" class="m"></p><div id="m-o"></div>`;
+  let all=[];const draw=()=>{const f=$("#m-f").value.toLowerCase();const ms=all.filter(m=>!f||(m.map+" "+m.region).includes(f)||m.id.toString(16)===f.replace("0x","")).slice(0,400);
+    $("#m-n").textContent=`${ms.length} shown of ${all.length}`;
+    $("#m-o").innerHTML="<table><tr><th>id</th><th>region</th><th>map</th><th></th></tr>"+ms.map(m=>`<tr><td class="mono">0x${m.id.toString(16).toUpperCase().padStart(3,"0")}</td><td>${esc(m.region)}</td><td>${esc(m.map)}</td><td>${caps.warp?`<button data-id="${m.id}">Warp</button>`:""}</td></tr>`).join("")+"</table>";
+    $("#m-o").querySelectorAll("button").forEach(b=>b.onclick=async()=>{const id=Number(b.dataset.id);const ent=Number($("#m-e").value)||0;
+      if(!await confirmWrite(`warp to map ${hex(id,3)} entrance ${ent}\n(the game's own map-change request; party and story stay as they are)`))return;
+      try{await api("/api/warp",{map:id,ent});status("warp requested","ok");pollWarp()}catch(e){status(e.message,"err")}})};
+  const pollWarp=async()=>{for(let i=0;i<60;i++){await new Promise(r=>setTimeout(r,1000));try{const s=(await api("/api/warp_status")).status;$("#m-s").textContent="warp status: "+s;if(!s.endsWith("pending"))break}catch(e){break}}};
+  $("#m-f").oninput=draw;(async()=>{try{all=(await api("/api/maps")).maps;draw()}catch(e){status(e.message,"err")}})()}
+// ---- screen
+function shotPanel(d){
+  d.innerHTML=`<div class="row"><button id="s-r">Capture</button><label><input type="checkbox" id="s-a"> auto 1 s</label><span class="m" id="s-i"></span></div><img class="shot" id="s-img" alt="">`;
+  let busy=false;const go=async()=>{if(busy)return;busy=true;try{const r=await fetch("/api/shot");if(!r.ok)throw new Error((await r.json()).error);
+    const u=URL.createObjectURL(await r.blob());const im=$("#s-img");const old=im.src;im.src=u;if(old.startsWith("blob:"))URL.revokeObjectURL(old);$("#s-i").textContent=new Date().toLocaleTimeString()}catch(e){status(e.message,"err")}busy=false};
+  $("#s-r").onclick=go;panels.shot.refresh=go;go();clearInterval(timers.shot);timers.shot=setInterval(()=>{if(cur==="shot"&&$("#s-a").checked)go()},1000)}
+// ---- top bar
+async function pingLoop(){try{const p=(await api("/api/ping")).ping;$("#ping").textContent=`frames ${p.frames??"?"}${p.paused?" - PAUSED":""}`;$("#ping").className="chip "+(p.paused?"warn":"ok")}catch(e){$("#ping").textContent="no game: "+e.message;$("#ping").className="chip err"}}
+async function init(){
+  caps=await api("/api/caps");structs=await api("/api/structs");
+  $("#game").textContent=caps.game;$("#be").textContent=caps.backend;if(caps.read_only)$("#ro").textContent="READ-ONLY";
+  const has=c=>caps.caps.includes(c);
+  addTab("structs","Structs & memory",structPanel);
+  const slug=s=>s.replace(/\W+/g,"_");caps.tables.forEach(t=>t.id=slug(t.name));caps.watches.forEach(w=>w.id=slug(w.name));
+  for(const t of caps.tables)addTab("t-"+t.id,t.name,tablePanel(t));
+  for(const w of caps.watches)addTab("w-"+w.id,w.name,watchPanel(w));
+  if(has("hooks"))addTab("hooks","Hooks",hooksPanel);
+  if(caps.maps)addTab("maps","Maps",mapsPanel);
+  if(has("shot"))addTab("shot","Screen",shotPanel);
+  if(has("control")){$("#ctl").innerHTML=`<button id="c-p">Pause</button><button id="c-r">Resume</button><button id="c-s">Step 1</button><button id="c-s6">Step 6</button>`;
+    const c=(op,n)=>async()=>{try{await api("/api/control",{op,n});pingLoop()}catch(e){status(e.message,"err")}};
+    $("#c-p").onclick=c("pause");$("#c-r").onclick=c("resume");$("#c-s").onclick=c("step",1);$("#c-s6").onclick=c("step",6)}
+  show("structs");pingLoop();setInterval(pingLoop,2000)}
+init().catch(e=>{document.body.insertAdjacentHTML("beforeend",`<p class="err">${esc(e.message)}</p>`)});
+</script></body></html>
