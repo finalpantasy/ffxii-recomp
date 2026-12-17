@@ -35,13 +35,22 @@ The goal is an open engine for FFXII: the original campaign is the default conte
 | **Open modding** | File overrides, text and data merging between mods, Luau scripts, WebAssembly modules and native DLLs, all with hooks on any game function. |
 | **Self-contained** | One portable executable that links its runtime statically and imports only Windows system DLLs. |
 
-![The recompiled game in the field: the party at a save crystal on a cliff](https://github.com/finalpantasy/ffxii-recomp/releases/download/screenshots/ffxii-recomp-field.png)
+![The party in the Dalmasca Westersand at 2560x1440, HUD hidden](https://github.com/finalpantasy/ffxii-recomp/releases/download/screenshots/v4-hero.jpg)
 
-![Four more areas loaded from Steam saves: desert, a temple, rain on the plains, and a sewer](https://github.com/finalpantasy/ffxii-recomp/releases/download/screenshots/ffxii-recomp-areas.png)
+![Four field areas at 2560x1440 with high settings](https://github.com/finalpantasy/ffxii-recomp/releases/download/screenshots/v4-areas.jpg)
 
-![The game's own Config > Graphics Settings page with the new FPS Overlay, Render Scale, Renderer and Frame Rate Limit rows](https://github.com/finalpantasy/ffxii-recomp/releases/download/screenshots/ffxii-recomp-graphics-settings.png)
+<table>
+<tr>
+<td width="50%"><img src="https://github.com/finalpantasy/ffxii-recomp/releases/download/screenshots/v4-launcher-display.png" alt="The launcher's Display tab: screen mode, resolution, frame rate, field of view and story-scene bars"></td>
+<td width="50%"><img src="https://github.com/finalpantasy/ffxii-recomp/releases/download/screenshots/v4-launcher-graphics.png" alt="The launcher's Graphics tab: presets, renderer, render scale, sharpening, shadows, anti-aliasing and depth of field"></td>
+</tr>
+<tr>
+<td><img src="https://github.com/finalpantasy/ffxii-recomp/releases/download/screenshots/v4-launcher-mods.png" alt="The launcher's Mods tab: installed mods with load order, on/off switches and details"></td>
+<td><img src="https://github.com/finalpantasy/ffxii-recomp/releases/download/screenshots/ffxii-recomp-graphics-settings.png" alt="The game's own Config > Graphics Settings page with the new FPS Overlay, Render Scale, Renderer and Frame Rate Limit rows"></td>
+</tr>
+</table>
 
-*Captured from the recompiled Windows build at test settings, loading the owner's Steam saves.*
+*Captured from the recompiled Windows build (v0.4.0) on the owner's Steam copy and saves. The launcher shows the key art from your own Steam library; nothing from the game is shipped.*
 
 You need your own copy of the game. This repository contains no game executable, assets, keys or generated game code.
 
@@ -100,20 +109,35 @@ The game's prompts name pad buttons; the card shows which key each one is. Keys 
 - Post-Process AA with a contrast-adaptive sharpening pass (FXAA or SMAA + Sharpen).
 - FPS Overlay.
 - Depth of Field: Off, Story scenes only, Subtle (a third of the blur) or On.
+- Cinematic Black Bars: turn off the bars over story scenes.
+- Character Shading: Off, On or Maximum. Physically based highlights on the cast from the game's own specular maps; texture mods can add roughness/metal and height maps for parallax. No measurable cost.
+- Subtitles: three sizes, an optional translucent background box and a stronger outline.
+- Every quality ladder runs from Minimum to Maximum, so low-end PCs can go below the original and high-end ones above it.
 
-**Fixes and quality of life**
-- A launcher in the same exe: display, graphics, controls and a mod manager (turn mods on and off, reorder, install from a zip or folder, change each mod's settings).
-- An in-game Mods menu (F5, or pad Back + Y) over the game: turn mods on and off and change their settings while playing.
+**Launcher and menus**
+- A launcher in the same exe (pictured above): display, graphics presets and every detail, controls, and a mod manager that turns mods on and off, reorders them, installs from a zip or folder and edits each mod's settings.
+- An in-game Mods menu (F5, or pad Back + Y): turn mods on and off, change their settings and switch play profiles while playing.
+- Play profiles: Vanilla (cosmetic mods only), Modded, Classic, or your own.
+- Keyboard layout that makes sense (WASD, arrows, Enter, Backspace) with a controls card on F4.
+
+**Fixes and player support**
+- A double-clicked exe writes `ffxii_recomp.log` beside itself, checks that your game is the supported Steam version and says so plainly if not, and shows a message instead of vanishing if the game crashes.
+- The first start copies your Steam saves into `data/` beside the exe; the originals stay untouched.
+- Borderless at your desktop resolution on first start.
 - Flip-model swap chain with tearing support in windowed mode.
 - 5.1 movie audio channel routing corrected.
 - Quick start (`--quick`, `--map`).
 - Every game setting can be overridden from the command line (`--set Name=Value`).
 
-**Developer tools**
-- `tools/ffxii-dev`: a CLI and MCP server that drives a running game: Luau with persistent globals, memory read and write, party HP, teleport to enemies and map regions, warps, pad and key input, screenshots, pause and frame step.
+**Developer and modding tools** (Rust, each with a CLI and an MCP server for AI agents)
+- `tools/ffxii-dev`: drives a running game: Luau with persistent globals, memory read and write, party HP, teleports and warps, pad and key input, screenshots, pause and frame step.
+- Model viewer (`ffxii-dev view`): an orbit camera around any character in a sunlit field with the HUD hidden; turntable sheets, a party of one, and texture edits that show live. The area pictures above were taken with it.
+- `tools/ffxii-mod`: writes ordinary mod folders for you: item and equipment fields, shop stock, and a seeded treasure randomizer that checks you cannot get locked out.
+- Hook-point catalog: 44,000 named places where mods can hook, searchable with `ffxii-dev hooks search`, plus a live list of every installed hook and its owner.
 - `tools/hotprof`: a sampling profiler that ranks lifted functions by thread.
 - `tools/storyrun`: warps through every story stage and reports crashes and freezes.
 - Format tools for the VBF archive, game text, saves and gambits.
+- A relift of changed game code takes about a minute instead of an hour.
 
 ## Modding: change anything
 
@@ -145,21 +169,36 @@ Format notes: [VBF archive](analysis/formats/vbf.md), [game text](analysis/forma
 - Modding foundation: file overrides, text and data merging, Luau, WebAssembly, native modules, per-mod saves, hot reload, mod reports.
 - Graphics options in the game's menu: render scale, field of view, shadow levels and softness, sharpening, interpolation, renderer choice.
 - Story scenes without the black cinematic bars (Config > Cinematic Black Bars, on by default as in the original).
-- Character Shading (Config, `--char-pbr`): sharper, physically based highlights on the cast, from the existing maps, at no measurable cost
-- Play profiles: Vanilla (cosmetic mods only), Modded, Classic, or your own, from the Mods menu or `--profile`
+- Character Shading (Config, `--char-pbr`): physically based highlights on the cast, with optional roughness and parallax maps from texture mods.
+- Play profiles: Vanilla (cosmetic mods only), Modded, Classic, or your own, from the Mods menu or `--profile`.
+- Launcher with a mod manager, and an in-game Mods menu.
+- Subtitle size, background box and outline.
+- HD texture folders per mod, with live reload while the game runs.
+- Player support: log file, game version check, crash message, Steam save import.
+- Model viewer, mod-writing toolkit with a lock-out-safe randomizer, and a catalog of every hook point.
 
 **In progress**
+- Controller button art: our own HD Xbox, PlayStation and Nintendo icon sets, chosen in Config, the launcher or the Mods menu, with the original look kept as a choice.
+- Mod Studio: a desktop editor for gambits, equipment, shops, the license board, treasure placement, the randomizer and game balance, with layers so several mods merge cleanly.
+
+  ![Mod Studio, in progress: the live game, chest placement, gambits, the simple view, the license board and the equipment optimizer](https://github.com/finalpantasy/ffxii-recomp/releases/download/screenshots/v4-studio.jpg)
+
+- Fixes for bugs in the original game, each one switchable off for purists.
 - Performance: register promotion in the lifter and more hand-tuned overrides, so low-end PCs hold 60 fps and high-end ones hold 240.
 - Vulkan: today it runs through DXVK; next is a native Vulkan renderer with D3D11 kept as the reference.
 - One-exe first-run builder: the same exe builds the game from your installation on first start, then plays.
 
-**Planned**
-- Native Vulkan renderer with replaceable render passes; DLSS/DLAA, ray tracing, depth of field and better ambient occlusion.
+**Planned** (the graphics order is in [analysis/next-gen-graphics-plan.md](analysis/next-gen-graphics-plan.md))
+- New skies and volumetric clouds, better ambient occlusion and HDR output.
+- Physically based world shading, roughness and height maps for the world, better water.
+- Motion vectors, then DLSS/DLAA, FSR and XeSS upscaling.
+- Ray-traced shadows, ambient occlusion and reflections, then a path-traced photo mode.
+- Classic mode: the original PS2 rules and look in one switch.
+- HD and UI fonts, text colors and outlines across the whole UI.
+- Native Vulkan renderer with replaceable render passes.
 - Replaceable audio engine with real 5.1/7.1, Windows Spatial Sound and headphone modes.
 - Open content formats and a total-conversion layer: new maps, enemies, abilities and game modes without the campaign's rules.
 - Linux and Steam Deck builds.
-- Subtitle and UI text options: HD and UI fonts, text size, colors, outlines and background boxes for better readability.
-- Controller button art: HD Xbox, PlayStation and Nintendo button icons as a mod, chosen in Config > Controls, the launcher or the Mods menu.
 - Ports of popular existing mods, rewritten on the new mod API.
 - Much later: online co-op.
 
@@ -190,6 +229,11 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first: it covers the build, the checks e
 | `--sharpen S` | Sharpening strength, 0 to 1 |
 | `--launcher` | Show the launcher (otherwise shown at start unless turned off; hold Shift to force it) |
 | `--dof off\|story\|subtle\|on` | Depth of field mode |
+| `--no-letterbox`, `--letterbox` | Story scenes without or with the black bars |
+| `--char-pbr off\|on\|high`, `--char-pbr-strength S`, `--char-pbr-parallax K` | Character shading, highlight strength, parallax depth |
+| `--subtitle-size 0-2`, `--subtitle-bg 0\|1`, `--subtitle-outline 0\|1` | Subtitle size, background box and outline |
+| `--profile vanilla\|modded\|classic\|NAME` | Play profile (which mods are on) |
+| `--play`, `--version` | Start at once without the launcher; print the version |
 | `--fps-overlay` | Show fps, the slowest frame and game ticks per second |
 | `--interp`, `--interp-no-pace`, `--interp-t T` | Interpolated in-between frames |
 | `--set Name=Value`, `--settings-list` | Override any game setting; list them all |

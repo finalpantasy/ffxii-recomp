@@ -72,7 +72,8 @@ footer{border-top:1px solid var(--line);margin-top:64px;padding:28px 0 40px;colo
   <div>
     <h1>FFXII RECOMP</h1>
     <p class="lead">Final Fantasy XII: The Zodiac Age, statically recompiled from its x86-64 executable to native C++. No emulator and no JIT, with high frame rates at normal game speed and an open modding runtime.</p>
-    <a class="btn p" href="https://github.com/finalpantasy/ffxii-recomp">View on GitHub</a>
+    <a class="btn p" href="https://github.com/finalpantasy/ffxii-recomp/releases/latest">Download</a>
+    <a class="btn s" href="https://github.com/finalpantasy/ffxii-recomp">View on GitHub</a>
     <a class="btn s" href="https://github.com/finalpantasy/ffxii-recomp/blob/main/analysis/formats/modding-quickstart.md">Modding quickstart</a>
   </div>
 </div></header>
@@ -88,19 +89,28 @@ footer{border-top:1px solid var(--line);margin-top:64px;padding:28px 0 40px;colo
 
   <h2>Screenshots</h2>
   <figure>
-    <img src="https://github.com/finalpantasy/ffxii-recomp/releases/download/screenshots/ffxii-recomp-field.png" alt="The recompiled game in the field: the party at a save crystal on a cliff" loading="lazy">
-    <figcaption>The recompiled Windows build, loading a Steam save, at 800x600 test settings.</figcaption>
+    <img src="https://github.com/finalpantasy/ffxii-recomp/releases/download/screenshots/v4-hero.jpg" alt="The party in the Dalmasca Westersand at 2560x1440, HUD hidden" loading="lazy">
+    <figcaption>The recompiled Windows build at 2560x1440 with high settings, HUD hidden.</figcaption>
   </figure>
+  <figure style="margin-top:18px">
+    <img src="https://github.com/finalpantasy/ffxii-recomp/releases/download/screenshots/v4-areas.jpg" alt="Four field areas at 2560x1440" loading="lazy">
+  </figure>
+  <div class="grid" style="margin-top:18px">
+    <figure><img src="https://github.com/finalpantasy/ffxii-recomp/releases/download/screenshots/v4-launcher-display.png" alt="The launcher's Display tab" loading="lazy"><figcaption>The launcher: display settings.</figcaption></figure>
+    <figure><img src="https://github.com/finalpantasy/ffxii-recomp/releases/download/screenshots/v4-launcher-graphics.png" alt="The launcher's Graphics tab" loading="lazy"><figcaption>Graphics presets and every detail.</figcaption></figure>
+    <figure><img src="https://github.com/finalpantasy/ffxii-recomp/releases/download/screenshots/v4-launcher-mods.png" alt="The launcher's Mods tab" loading="lazy"><figcaption>The built-in mod manager.</figcaption></figure>
+  </div>
 
   <h2>Status</h2>
-  <p>Developer preview. Building it takes a developer setup; there is no packaged release yet. Tested so far:</p>
+  <p>Developer preview, <a href="https://github.com/finalpantasy/ffxii-recomp/releases/latest">ready to download</a>: one exe, unpack anywhere, double-click. It finds your Steam copy and copies your saves. Tested so far:</p>
   <ul>
-    <li>Boot, the opening movie, New Game and loading existing Steam saves.</li>
-    <li>Field play, NPC dialog, menus, battles, cutscenes with subtitles and autosaves.</li>
-    <li>60 fps through heavy fights, and 120 to 165 fps in the field at unchanged game speed.</li>
-    <li>Audio, keyboard, mouse and XInput pads.</li>
-    <li>Late-game areas and the ending sequence loaded from save checkpoints with no crash.</li>
+    <li>All 138 story stages in an automated sweep with no crash or freeze; New Game, loading Steam saves, battles, menus, cutscenes and autosaves.</li>
+    <li>Any frame rate from 30 to 240 at unchanged game speed.</li>
+    <li>A launcher with graphics presets and a mod manager, and an in-game Mods menu.</li>
+    <li>New options in the game's own Config menu: render scale, field of view, shadow levels and softness, sharpening, depth of field, story scenes without black bars, character shading and subtitle size, box and outline.</li>
+    <li>Audio, keyboard (WASD layout with a controls card), mouse and XInput pads.</li>
   </ul>
+  <p>Coming next: our own HD Xbox, PlayStation and Nintendo button icons, the Mod Studio editor, fixes for bugs in the original game, new skies and clouds, then ray tracing. The full list is in the <a href="https://github.com/finalpantasy/ffxii-recomp#roadmap">roadmap</a>.</p>
 
   <h2>Modding</h2>
   <p>Each mod is a folder with a <code>mod.ini</code>. Mods that change the same text or data file are merged string by string and field by field, and <code>--mods-list</code> reports every overlap. Scripts run in a sandbox that blocks the host (files, network, processes) but not the game. See the <a href="https://github.com/finalpantasy/ffxii-recomp/blob/main/analysis/formats/modding-quickstart.md">quickstart</a> and the <a href="https://github.com/finalpantasy/ffxii-recomp/tree/main/examples">examples</a>.</p>
