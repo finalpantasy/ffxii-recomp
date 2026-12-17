@@ -276,14 +276,22 @@ fn lay_out_compact(now: &[Bytes], own: &[bool], table: usize, body: &mut Bytes, 
     }
 }
 
-pub fn ebp_build(d: &[u8], rep: &BTreeMap<usize, Bytes>) -> Result<Bytes, String> {
-    let e = ebp_read(d).filter(|e| e.t != 0).ok_or("not an EBP2 file with text")?;
+pub fn ebp_build(d: &[u8], rep: &BTreeMap<usize, Bytes>, rm: &std::collections::BTreeSet<usize>) -> Result<Bytes, String> {
+    let mut e = ebp_read(d).filter(|e| e.t != 0).ok_or("not an EBP2 file with text")?;
     let mut now: Vec<Bytes> = e.units.iter().map(|u| u.raw.clone()).collect();
     for (&i, b) in rep {
         if i >= now.len() {
             return Err(format!("string {i} out of range"));
         }
         now[i] = b.clone();
+    }
+    for &i in rm.iter().rev() {
+        if i >= now.len() {
+            return Err(format!("string {i} out of range"));
+        }
+        e.units.remove(i);
+        now.remove(i);
+        e.attrs.remove(i);
     }
     let (mut body, mut offs) = (Bytes::new(), vec![]);
     let table = 4 * e.units.len();
@@ -394,29 +402,58 @@ pub fn st2_read(d: &[u8]) -> Option<Vec<Unit>> {
     Some(v)
 }
 
-fn st2_build(d: &[u8], rep: &BTreeMap<usize, Bytes>) -> Result<Bytes, String> {
+fn drop_records(d: &[u8], count: usize, size: usize, rm: &std::collections::BTreeSet<usize>) -> Bytes {
+    let end = 0x20 + count * size;
+    let mut r = d[..0x20].to_vec();
+    for i in 0..count {
+        if !rm.contains(&i) {
+            r.extend_from_slice(&d[0x20 + i * size..0x20 + (i + 1) * size]);
+        }
+    }
+    while r.len().wrapping_sub(end) % 4 != 0 {
+        r.push(0);
+    }
+    let delta = r.len().wrapping_sub(end);
+    for slot in [0x10usize, 0x14, 0x18, 0x1C] {
+        let v = u32at(d, slot) as usize;
+        if v >= end {
+            put32(&mut r, slot, v.wrapping_add(delta) as u32);
+        }
+    }
+    r.extend_from_slice(&d[end..]);
+    r
+}
+
+fn st2_build(d: &[u8], rep: &BTreeMap<usize, Bytes>, rm: &std::collections::BTreeSet<usize>) -> Result<Bytes, String> {
     let (sec, tab, n) = st2_header(d).ok_or("not an st2e text table")?;
-    let old = st2_read(d).ok_or("not an st2e text table")?;
+    let mut old = st2_read(d).ok_or("not an st2e text table")?;
     let mut now: Vec<Bytes> = old.iter().map(|u| u.raw.clone()).collect();
+    let mut own = vec![false; n];
     for (&i, b) in rep {
         if i >= n {
             return Err(format!("string {i} out of range"));
         }
         now[i] = b.clone();
+        own[i] = true;
     }
-    let table = 4 + 4 * (n + 1);
+    for &i in rm.iter().rev() {
+        if i >= n {
+            return Err(format!("string {i} out of range"));
+        }
+        old.remove(i);
+        now.remove(i);
+        own.remove(i);
+    }
+    let m = now.len();
+    let table = 4 + 4 * (m + 1);
     let (mut body, mut offs) = (Bytes::new(), vec![]);
     lay_out(&old, &now, table, &[], &mut body, &mut offs);
     if tab + table + body.len() > d.len() {
         body.clear();
-        let mut own = vec![false; n];
-        for &i in rep.keys() {
-            own[i] = true;
-        }
         lay_out_compact(&now, &own, table, &mut body, &mut offs);
     }
     let mut out = d[..tab].to_vec();
-    add32(&mut out, n as u32);
+    add32(&mut out, m as u32);
     for o in &offs {
         add32(&mut out, *o);
     }
@@ -425,6 +462,14 @@ fn st2_build(d: &[u8], rep: &BTreeMap<usize, Bytes>) -> Result<Bytes, String> {
     let l = out.len();
     put32(&mut out, sec + 8, (l - sec) as u32);
     pad(&mut out, 4);
+    if !rm.is_empty() {
+        put32(&mut out, 4, m as u32);
+        if let Some((count, size)) = st2_records(d) {
+            if count == n {
+                out = drop_records(&out, count, size, rm);
+            }
+        }
+    }
     Ok(out)
 }
 
@@ -709,7 +754,9 @@ fn put_records(d: &mut Bytes, rep: &RawUnits) -> Result<(), String> {
     Ok(())
 }
 
-fn rebuild_strings(kind: Kind, d0: &[u8], rep0: &RawUnits) -> Result<Bytes, String> {
+pub type KeySet = std::collections::BTreeSet<String>;
+
+fn rebuild_strings(kind: Kind, d0: &[u8], rep0: &RawUnits, rm: &KeySet) -> Result<Bytes, String> {
     let (recs, rep): (RawUnits, RawUnits) = {
         let mut a = RawUnits::new();
         let mut b = RawUnits::new();
@@ -725,27 +772,35 @@ fn rebuild_strings(kind: Kind, d0: &[u8], rep0: &RawUnits) -> Result<Bytes, Stri
         }
         put_records(&mut d, &recs)?;
     }
-    if rep.is_empty() && kind == Kind::St2e {
+    if rep.is_empty() && rm.is_empty() && kind == Kind::St2e {
         return Ok(d);
     }
+    let index = |key: &str| -> Result<usize, String> {
+        let p: Vec<&str> = key.split_whitespace().collect();
+        (p.len() == 2 && p[0] == "s").then(|| to_index(p[1])).flatten().ok_or(format!("bad string key '{key}'"))
+    };
     let mut idx = BTreeMap::new();
     for (key, raw) in &rep {
-        let p: Vec<&str> = key.split_whitespace().collect();
-        let i = (p.len() == 2 && p[0] == "s").then(|| to_index(p[1])).flatten().ok_or(format!("bad string key '{key}'"))?;
-        idx.insert(i, raw.clone());
+        idx.insert(index(key)?, raw.clone());
     }
-    if kind == Kind::Ebp { ebp_build(&d, &idx) } else { st2_build(&d, &idx) }
+    let mut drop = std::collections::BTreeSet::new();
+    for key in rm {
+        drop.insert(index(key)?);
+    }
+    if kind == Kind::Ebp { ebp_build(&d, &idx, &drop) } else { st2_build(&d, &idx, &drop) }
 }
 
-fn rebuild_words(d: &[u8], rep: &RawUnits) -> Result<Bytes, String> {
+fn rebuild_words(d: &[u8], rep: &RawUnits, rm: &KeySet) -> Result<Bytes, String> {
     let mut t = words_read(d);
-    for (key, raw) in rep {
+    let parse = |key: &str| -> Result<(usize, usize), String> {
         let p: Vec<&str> = key.split_whitespace().collect();
         if p.len() != 3 || p[0] != "w" {
             return Err(format!("bad word key '{key}'"));
         }
-        let (ti, ei) = (to_index(p[1]), to_index(p[2]));
-        let (ti, ei) = ti.zip(ei).ok_or(format!("bad word key '{key}'"))?;
+        to_index(p[1]).zip(to_index(p[2])).ok_or(format!("bad word key '{key}'"))
+    };
+    for (key, raw) in rep {
+        let (ti, ei) = parse(key)?;
         if ti >= t.len() || ei >= t[ti].len() {
             return Err(format!("word {key} out of range"));
         }
@@ -754,13 +809,25 @@ fn rebuild_words(d: &[u8], rep: &RawUnits) -> Result<Bytes, String> {
         }
         t[ti][ei] = raw.clone();
     }
+    let mut drop = std::collections::BTreeSet::new();
+    for key in rm {
+        let (ti, ei) = parse(key)?;
+        if ti >= t.len() || ei >= t[ti].len() {
+            return Err(format!("word {key} out of range"));
+        }
+        drop.insert((ti, ei));
+    }
+    for &(ti, ei) in drop.iter().rev() {
+        t[ti].remove(ei);
+    }
     Ok(words_build(&t))
 }
 
-fn rebuild_pack(d: &[u8], rep: &RawUnits) -> Result<Bytes, String> {
+fn rebuild_pack(d: &[u8], rep: &RawUnits, rm: &KeySet) -> Result<Bytes, String> {
     let mut secs = pack_sections(d).ok_or("not a pack")?;
     let mut per: BTreeMap<usize, RawUnits> = BTreeMap::new();
-    for (key, raw) in rep {
+    let mut per_rm: BTreeMap<usize, KeySet> = BTreeMap::new();
+    let split = |key: &str, secs: &Vec<Bytes>| -> Result<(usize, String), String> {
         let p: Vec<&str> = key.split_whitespace().collect();
         if p.len() < 3 || p[0] != "p" {
             return Err(format!("bad pack key '{key}'"));
@@ -769,32 +836,68 @@ fn rebuild_pack(d: &[u8], rep: &RawUnits) -> Result<Bytes, String> {
         if k >= secs.len() {
             return Err(format!("section {} out of range", p[1]));
         }
-        per.entry(k).or_default().insert(p[2..].join(" "), raw.clone());
+        Ok((k, p[2..].join(" ")))
+    };
+    for (key, raw) in rep {
+        let (k, sub) = split(key, &secs)?;
+        per.entry(k).or_default().insert(sub, raw.clone());
+    }
+    for key in rm {
+        let (k, sub) = split(key, &secs)?;
+        per.entry(k).or_default();
+        per_rm.entry(k).or_default().insert(sub);
     }
     for (k, r) in per {
+        let krm = per_rm.remove(&k).unwrap_or_default();
         let st2 = secs[k].len() >= 4 && &secs[k][..4] == b"st2e";
         let sk = if st2 { Kind::St2e } else { section_kind(&secs[k]) };
         if sk == Kind::None {
             return Err(format!("section {k} holds no text or records"));
         }
-        let strings = r.keys().any(|key| !is_record_key(key));
+        let strings = !krm.is_empty() || r.keys().any(|key| !is_record_key(key));
         let src = if strings { trim(&secs[k]) } else { secs[k].clone() };
-        secs[k] = rebuild_kind(sk, &src, &r).map_err(|e| format!("section {k}: {e}"))?;
+        secs[k] = rebuild_kind(sk, &src, &r, &krm).map_err(|e| format!("section {k}: {e}"))?;
     }
     Ok(pack_build(&secs))
 }
 
-pub fn rebuild_kind(kind: Kind, d: &[u8], rep: &RawUnits) -> Result<Bytes, String> {
+pub fn rebuild_kind(kind: Kind, d: &[u8], rep: &RawUnits, rm: &KeySet) -> Result<Bytes, String> {
     match kind {
-        Kind::Ebp | Kind::St2e => rebuild_strings(kind, d, rep),
-        Kind::Words => rebuild_words(d, rep),
-        Kind::Pack => rebuild_pack(d, rep),
+        Kind::Ebp | Kind::St2e => rebuild_strings(kind, d, rep, rm),
+        Kind::Words => rebuild_words(d, rep, rm),
+        Kind::Pack => rebuild_pack(d, rep, rm),
         Kind::None => Err("not a text file".into()),
     }
 }
 
-pub fn rebuild(d: &[u8], rep: &RawUnits) -> Result<Bytes, String> {
-    rebuild_kind(detect(d), d, rep)
+pub fn rebuild(d: &[u8], rep: &RawUnits, rm: &KeySet) -> Result<Bytes, String> {
+    rebuild_kind(detect(d), d, rep, rm)
+}
+
+/// Replace EBP2 section k (header slot 0x10 + 4k) with `sec`; later sections move (`EbpReplaceSection`).
+pub fn ebp_replace_section(d: &[u8], k: usize, sec: &[u8]) -> Result<Bytes, String> {
+    let (t, end) = ebp_section_range(d, k).ok_or(format!("no EBP2 section {k}"))?;
+    let mut align = 0x40usize;
+    while align > 1 && end % align != 0 {
+        align >>= 1;
+    }
+    let mut padded = sec.to_vec();
+    while (t + padded.len()) % align != 0 {
+        padded.push(0);
+    }
+    let delta = padded.len() as i64 - (end - t) as i64;
+    let mut out = d[..t].to_vec();
+    out.extend_from_slice(&padded);
+    out.extend_from_slice(&d[end..]);
+    let mut slot = 8;
+    while slot < EBP_HEADER_END {
+        let v = u32at(&out, slot);
+        if v as usize > t {
+            put32(&mut out, slot, (v as i64 + delta) as u32);
+        }
+        slot += 4;
+    }
+    Ok(out)
 }
 
 /// Encode one patch text for its container, as the recomp does (`EncodeUnit`).
@@ -814,8 +917,10 @@ pub fn encode_unit(kind: Kind, text: &str, old: &[u8]) -> Result<Bytes, String> 
         out.push(0);
     }
     if kind == Kind::Words {
-        let padn = old.iter().rev().take_while(|&&b| b == 0).count();
-        out.extend(std::iter::repeat(0).take(padn));
+        if out.last().map_or(true, |&b| b != 0) {
+            let padn = old.iter().rev().take_while(|&&b| b == 0).count();
+            out.extend(std::iter::repeat(0).take(padn));
+        }
         pad(&mut out, 4);
     }
     Ok(out)
@@ -972,4 +1077,43 @@ pub fn ebp_text_section_units(sec: &[u8]) -> Option<Vec<Unit>> {
         let off = u16at(sec, 4 * i) as u32;
         cstr(sec, off as usize).map(|raw| Unit { offset: off, raw })
     }).collect()
+}
+
+// --- plain section packs (no text; area data, mrp packs) --------------------------------------------
+
+/// Section offsets of a `u32 n, n+1 offsets` pack with no text requirement.
+pub fn plain_pack_offsets(d: &[u8]) -> Option<Vec<usize>> {
+    if d.len() < 8 {
+        return None;
+    }
+    let n = u32at(d, 0) as usize;
+    if n == 0 || n > 4096 || 4 + 4 * (n + 1) > d.len() {
+        return None;
+    }
+    let o: Vec<usize> = (0..=n).map(|k| u32at(d, 4 + 4 * k) as usize).collect();
+    if o[n] > d.len() || d.len() - o[n] >= PACK_ALIGN * 2 || o.windows(2).any(|w| w[0] > w[1]) || o[0] < 4 + 4 * (n + 1) {
+        return None;
+    }
+    Some(o)
+}
+
+/// The pack with whole sections replaced; later offsets move, other bytes stay as they are.
+pub fn splice_pack(d: &[u8], repl: &BTreeMap<usize, Bytes>) -> Option<Bytes> {
+    let o = plain_pack_offsets(d)?;
+    let n = o.len() - 1;
+    let mut out = d[..o[0]].to_vec();
+    let mut offs = vec![];
+    for k in 0..n {
+        offs.push(out.len());
+        match repl.get(&k) {
+            Some(b) => out.extend_from_slice(b),
+            None => out.extend_from_slice(&d[o[k]..o[k + 1]]),
+        }
+    }
+    offs.push(out.len());
+    out.extend_from_slice(&d[o[n]..]);
+    for (k, v) in offs.iter().enumerate() {
+        put32(&mut out, 4 + 4 * k, *v as u32);
+    }
+    Some(out)
 }

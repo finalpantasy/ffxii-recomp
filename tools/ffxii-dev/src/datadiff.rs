@@ -87,35 +87,139 @@ fn unit_kind(container: Kind, key: &str) -> Kind {
     }
 }
 
+fn split_unit(k: &str) -> (String, String, usize) {
+    let t: Vec<&str> = k.split_whitespace().collect();
+    let (pre, t) = if t.len() > 2 && t[0] == "p" { (format!("p {} ", t[1]), &t[2..]) } else { (String::new(), &t[..]) };
+    match t[0] {
+        "w" => (pre, format!("w {}", t[1]), t[2].parse().unwrap_or(0)),
+        g => (pre, g.to_string(), t[1].parse().unwrap_or(0)),
+    }
+}
+
+fn unit_key(pre: &str, g: &str, i: usize) -> String {
+    format!("{pre}{g} {i}")
+}
+
+/// Which entries of `a` survive in `b` (b shorter): minimal-cost alignment with deletions only.
+fn align(a: &[&Bytes], b: &[&Bytes]) -> Vec<(usize, usize)> {
+    let (n, m) = (a.len(), b.len());
+    const INF: u32 = u32::MAX / 2;
+    let sub = |x: &Bytes, y: &Bytes| -> u32 {
+        if x == y {
+            return 0;
+        }
+        let pre = x.iter().zip(y.iter()).take_while(|(p, q)| p == q).count();
+        let suf = x.iter().rev().zip(y.iter().rev()).take_while(|(p, q)| p == q).count();
+        let mx = x.len().max(y.len()).max(1);
+        200 - ((pre + suf).min(mx) * 190 / mx) as u32
+    };
+    let mut dp = vec![INF; (n + 1) * (m + 1)];
+    let at = |i: usize, j: usize| i * (m + 1) + j;
+    dp[at(0, 0)] = 0;
+    for i in 1..=n {
+        for j in 0..=m.min(i) {
+            let mut best = dp[at(i - 1, j)].saturating_add(100);
+            if j > 0 {
+                best = best.min(dp[at(i - 1, j - 1)].saturating_add(sub(a[i - 1], b[j - 1])));
+            }
+            dp[at(i, j)] = best;
+        }
+    }
+    let (mut i, mut j, mut out) = (n, m, vec![]);
+    while i > 0 && j > 0 {
+        if dp[at(i, j)] == dp[at(i - 1, j - 1)].saturating_add(sub(a[i - 1], b[j - 1])) {
+            out.push((i - 1, j - 1));
+            i -= 1;
+            j -= 1;
+        } else {
+            i -= 1;
+        }
+    }
+    out.reverse();
+    out
+}
+
 fn diff_units(uo: &RawUnits, um: &RawUnits, container: Kind) -> Result<DiffOut, String> {
-    let is_rec = |k: &str| strip_prefix_key(k).1.starts_with("r ");
-    let (ko, km): (BTreeSet<_>, BTreeSet<_>) = (uo.keys().collect(), um.keys().collect());
+    type G<'a> = BTreeMap<(String, String), BTreeMap<usize, &'a Bytes>>;
+    fn group(u: &RawUnits) -> G<'_> {
+        let mut g: G = BTreeMap::new();
+        for (k, v) in u {
+            let (p, gr, i) = split_unit(k);
+            g.entry((p, gr)).or_default().insert(i, v);
+        }
+        g
+    };
+    let (go, gm) = (group(uo), group(um));
+    if go.keys().ne(gm.keys()) {
+        return Err(format!("the unit lists differ ({} units in the original, {} in the mod)", uo.len(), um.len()));
+    }
     let mut d = DiffOut { lines: vec![], skipped: vec![] };
-    // Records the mod dropped from the end of a table become `remove` lines.
-    let gone: Vec<&String> = ko.difference(&km).copied().collect();
-    let extra: Vec<&String> = km.difference(&ko).copied().collect();
-    if !extra.is_empty() || gone.iter().any(|k| !is_rec(k)) {
-        return Err(format!("the unit lists differ ({} units in the original, {} in the mod)", ko.len(), km.len()));
-    }
-    for k in &gone {
-        d.lines.push(format!("remove {k}"));
-    }
-    for (k, a) in uo {
-        let Some(b) = um.get(k) else { continue };
+    let mut strmap: BTreeMap<String, (Vec<(usize, usize)>, usize, usize)> = BTreeMap::new();
+    let compare = |d: &mut DiffOut, pre: &str, g: &str, i: usize, a: &Bytes, b: &Bytes| -> Result<(), String> {
         if a == b {
+            return Ok(());
+        }
+        let key = unit_key(pre, g, i);
+        if g == "r" {
+            if a.len() != b.len() {
+                return Err(format!("record {key} changes size"));
+            }
+            d.lines.extend(field_lines(&key, a, b));
+        } else {
+            match text_for(unit_kind(container, &key), b, a) {
+                Some(t) => d.lines.push(format!("{key} = {t}")),
+                None => d.skipped.push(key),
+            }
+        }
+        Ok(())
+    };
+    for ((pre, g), a) in &go {
+        if g == "r" {
             continue;
         }
-        let (_, rest) = strip_prefix_key(k);
-        if rest.starts_with("r ") {
-            if a.len() != b.len() {
-                return Err(format!("record {k} changes size"));
-            }
-            d.lines.extend(field_lines(k, a, b));
+        let b = &gm[&(pre.clone(), g.clone())];
+        let (av, bv): (Vec<&Bytes>, Vec<&Bytes>) = (a.values().copied().collect(), b.values().copied().collect());
+        let pairs: Vec<(usize, usize)> = if av.len() == bv.len() {
+            (0..av.len()).map(|i| (i, i)).collect()
+        } else if bv.len() < av.len() {
+            align(&av, &bv)
         } else {
-            match text_for(unit_kind(container, k), b, a) {
-                Some(t) => d.lines.push(format!("{k} = {t}")),
-                None => d.skipped.push(k.clone()),
+            return Err(format!("{pre}{g}: the mod has more entries ({} > {}); adding entries is not supported", bv.len(), av.len()));
+        };
+        let kept: BTreeSet<usize> = pairs.iter().map(|p| p.0).collect();
+        for i in 0..av.len() {
+            if !kept.contains(&i) {
+                d.lines.push(format!("remove {}", unit_key(pre, g, i)));
             }
+        }
+        for &(i, j) in &pairs {
+            compare(&mut d, pre, g, i, av[i], bv[j])?;
+        }
+        if g == "s" {
+            strmap.insert(pre.clone(), (pairs, av.len(), bv.len()));
+        }
+    }
+    for ((pre, g), a) in &go {
+        if g != "r" {
+            continue;
+        }
+        let b = &gm[&(pre.clone(), g.clone())];
+        let (av, bv): (Vec<&Bytes>, Vec<&Bytes>) = (a.values().copied().collect(), b.values().copied().collect());
+        let paired = strmap.get(pre).filter(|(p, n, m)| av.len() == *n && bv.len() == *m && p.len() < *n);
+        let pairs: Vec<(usize, usize)> = if let Some((p, _, _)) = paired {
+            p.clone()
+        } else if av.len() == bv.len() {
+            (0..av.len()).map(|i| (i, i)).collect()
+        } else if bv.len() < av.len() {
+            for i in bv.len()..av.len() {
+                d.lines.push(format!("remove {}", unit_key(pre, "r", i)));
+            }
+            (0..bv.len()).map(|i| (i, i)).collect()
+        } else {
+            return Err(format!("{pre}r: the mod has more records"));
+        };
+        for (i, j) in pairs {
+            compare(&mut d, pre, "r", i, av[i], bv[j])?;
         }
     }
     Ok(d)
@@ -163,17 +267,42 @@ struct Field {
     val: u64,
 }
 
-fn parse_patch(text: &str) -> Result<(BTreeMap<String, String>, Vec<Field>, Vec<String>), String> {
-    let mut strings = BTreeMap::new();
-    let mut fields = vec![];
-    let mut removes: Vec<String> = vec![];
+#[derive(Default)]
+struct Patch {
+    strings: BTreeMap<String, String>,
+    fields: Vec<Field>,
+    rm_records: Vec<String>,
+    rm_strings: BTreeSet<String>,
+    edits: Vec<(usize, usize, Bytes)>,
+    files: BTreeMap<usize, String>,
+}
+
+fn parse_patch(text: &str) -> Result<Patch, String> {
+    let mut p = Patch::default();
     for (no, line) in text.lines().enumerate() {
         let t = line.trim();
         if t.is_empty() || t.starts_with('#') {
             continue;
         }
-        if let Some(r) = t.strip_prefix("remove ") {
-            removes.push(r.split_whitespace().collect::<Vec<_>>().join(" "));
+        let w: Vec<&str> = t.split_whitespace().collect();
+        if w[0] == "remove" {
+            let key = w[1..].join(" ");
+            if strip_prefix_key(&key).1.starts_with("r ") {
+                p.rm_records.push(key);
+            } else {
+                p.rm_strings.insert(key);
+            }
+            continue;
+        }
+        if w[0] == "e" {
+            let k: usize = w.get(1).and_then(|x| x.parse().ok()).ok_or(format!("line {}: bad section", no + 1))?;
+            if w.get(2) == Some(&"file") {
+                p.files.insert(k, t[t.find("file").unwrap() + 4..].trim().to_string());
+            } else {
+                let off = w.get(2).and_then(|x| parse_num(x)).ok_or(format!("line {}: bad offset", no + 1))?;
+                let hex: Vec<u8> = w.iter().skip(4).map(|h| u8::from_str_radix(h, 16).map_err(|_| format!("line {}: bad hex", no + 1))).collect::<Result<_, _>>()?;
+                p.edits.push((k, off, hex));
+            }
             continue;
         }
         let eq = line.find('=').ok_or(format!("line {}: no '='", no + 1))?;
@@ -182,7 +311,7 @@ fn parse_patch(text: &str) -> Result<(BTreeMap<String, String>, Vec<Field>, Vec<
         if left.len() >= 4 && matches!(left[left.len() - 1], "u8" | "u16" | "u32") {
             let n = left.len();
             let val = parse_num(line[eq + 1..].trim()).ok_or(format!("line {}: bad value", no + 1))? as u64;
-            fields.push(Field {
+            p.fields.push(Field {
                 key: left[..n - 2].join(" "),
                 off: parse_num(left[n - 2]).ok_or(format!("line {}: bad offset", no + 1))?,
                 ty: left[n - 1].to_string(),
@@ -194,9 +323,9 @@ fn parse_patch(text: &str) -> Result<(BTreeMap<String, String>, Vec<Field>, Vec<
         if line.as_bytes().get(at) == Some(&b' ') {
             at += 1;
         }
-        strings.insert(left.join(" "), line[at..].to_string());
+        p.strings.insert(left.join(" "), line[at..].to_string());
     }
-    Ok((strings, fields, removes))
+    Ok(p)
 }
 
 fn parse_num(s: &str) -> Option<usize> {
@@ -207,39 +336,61 @@ fn parse_num(s: &str) -> Option<usize> {
     }
 }
 
-fn apply_patch(orig: &[u8], text: &str) -> Result<Bytes, String> {
-    let (strings, fields, removes) = parse_patch(text)?;
-    let kind = detect(orig);
-    let units = units(orig)?;
-    let mut rep = RawUnits::new();
-    for (key, t) in &strings {
-        let old = units.get(key).ok_or(format!("no unit '{key}'"))?;
-        let raw = encode_unit(unit_kind(kind, key), &unescape(t)?, old).map_err(|e| format!("{key}: {e}"))?;
-        rep.insert(key.clone(), raw);
-    }
-    for f in &fields {
-        let cur = match rep.get(&f.key) {
-            Some(b) => b.clone(),
-            None => units.get(&f.key).ok_or(format!("no record '{}'", f.key))?.clone(),
-        };
-        let mut cur = cur;
-        let w = match f.ty.as_str() { "u8" => 1, "u16" => 2, _ => 4 };
-        if f.off + w > cur.len() {
-            return Err(format!("{} +0x{:X} is outside the record", f.key, f.off));
+/// Apply a patch to a whole original file. `base` is the folder section files are read from.
+fn apply_patch(orig: &[u8], text: &str, base: &Path) -> Result<Bytes, String> {
+    let p = parse_patch(text)?;
+    let mut out = orig.to_vec();
+    let text_part = !p.strings.is_empty() || !p.fields.is_empty() || !p.rm_strings.is_empty() || !p.rm_records.is_empty();
+    if text_part {
+        let kind = detect(orig);
+        let units = units(orig)?;
+        let mut rep = RawUnits::new();
+        for (key, t) in &p.strings {
+            let old = units.get(key).ok_or(format!("no unit '{key}'"))?;
+            let raw = encode_unit(unit_kind(kind, key), &unescape(t)?, old).map_err(|e| format!("{key}: {e}"))?;
+            rep.insert(key.clone(), raw);
         }
-        cur[f.off..f.off + w].copy_from_slice(&f.val.to_le_bytes()[..w]);
-        rep.insert(f.key.clone(), cur);
+        for f in &p.fields {
+            let mut cur = match rep.get(&f.key) {
+                Some(b) => b.clone(),
+                None => units.get(&f.key).ok_or(format!("no record '{}'", f.key))?.clone(),
+            };
+            let w = match f.ty.as_str() { "u8" => 1, "u16" => 2, _ => 4 };
+            if f.off + w > cur.len() {
+                return Err(format!("{} +0x{:X} is outside the record", f.key, f.off));
+            }
+            cur[f.off..f.off + w].copy_from_slice(&f.val.to_le_bytes()[..w]);
+            rep.insert(f.key.clone(), cur);
+        }
+        if !rep.is_empty() || !p.rm_strings.is_empty() {
+            out = rebuild(orig, &rep, &p.rm_strings)?;
+        }
+        let mut per: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for r in &p.rm_records {
+            let (pk, rest) = strip_prefix_key(r);
+            let idx = rest.strip_prefix("r ").and_then(|x| x.parse::<usize>().ok()).ok_or(format!("bad remove '{r}'"))?;
+            per.entry(pk.map(|k| format!("p {k}")).unwrap_or_default()).or_default().push(idx);
+        }
+        for (prefix, drop) in per {
+            out = remove_records(&out, &prefix, &drop)?;
+        }
     }
-    let mut out = if rep.is_empty() { orig.to_vec() } else { rebuild(orig, &rep)? };
-    // Record removals, grouped per table; indices refer to the original numbering.
-    let mut per: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    for r in &removes {
-        let (p, rest) = strip_prefix_key(r);
-        let idx = rest.strip_prefix("r ").and_then(|x| x.parse::<usize>().ok()).ok_or(format!("bad remove '{r}'"))?;
-        per.entry(p.map(|k| format!("p {k}")).unwrap_or_default()).or_default().push(idx);
-    }
-    for (prefix, drop) in per {
-        out = remove_records(&out, &prefix, &drop)?;
+    // EBP2 code sections: a section file first, the byte edits on top.
+    let mut ks: BTreeSet<usize> = p.edits.iter().map(|e| e.0).collect();
+    ks.extend(p.files.keys().copied());
+    for k in ks {
+        let (s, e) = ebp_section_range(&out, k).ok_or(format!("no EBP2 section {k}"))?;
+        let mut sec = match p.files.get(&k) {
+            Some(f) => std::fs::read(base.join(f)).map_err(|e| format!("{f}: {e}"))?,
+            None => out[s..e].to_vec(),
+        };
+        for (_, off, hex) in p.edits.iter().filter(|x| x.0 == k) {
+            if off + hex.len() > sec.len() {
+                return Err(format!("e {k} 0x{off:X}: outside the section"));
+            }
+            sec[*off..off + hex.len()].copy_from_slice(hex);
+        }
+        out = ebp_replace_section(&out, k, &sec)?;
     }
     Ok(out)
 }
@@ -344,7 +495,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
         if !prefix.is_empty() {
             return Err("--verify needs whole-file mode (no --prefix)".into());
         }
-        let r = apply_patch(&orig, &text)?;
+        let r = apply_patch(&orig, &text, out.as_deref().and_then(|o| Path::new(o).parent()).unwrap_or(Path::new(".")))?;
         msg += &format!("; verify: {}", level(&r, &modb, detect(&modb)));
     }
     Ok(msg)
@@ -385,19 +536,21 @@ enum Input {
     Section(usize, PathBuf),
     Sub(usize, usize, PathBuf),
     EbpText(PathBuf),
+    EbpCode(usize, PathBuf),
 }
 
 #[derive(Default)]
 struct Container {
     lines: Vec<String>,
     inputs: Vec<Input>,
+    files: Vec<(String, Bytes)>,
 }
 
 fn section_no(name: &str) -> Option<usize> {
     name.strip_prefix("section_")?.split('.').next()?.parse().ok()
 }
 
-fn batch(orig: &str, modroot: &str, out: Option<&str>, vbf: Option<&str>, verify: bool) -> Result<String, String> {
+pub(crate) fn batch(orig: &str, modroot: &str, out: Option<&str>, vbf: Option<&str>, verify: bool) -> Result<String, String> {
     let out = out.ok_or("batch mode needs -o <out dir>")?;
     let mut src = if orig.to_lowercase().ends_with(".vbf") {
         Source::Vbf(Vbf::open(orig)?)
@@ -420,6 +573,8 @@ fn batch(orig: &str, modroot: &str, out: Option<&str>, vbf: Option<&str>, verify
     let mut code_note = 0;
     let mut ebp_code_hashes: BTreeSet<u64> = BTreeSet::new();
     let mut cache: BTreeMap<String, Option<Bytes>> = BTreeMap::new();
+    let mut bin_sections: BTreeMap<String, BTreeMap<usize, Bytes>> = BTreeMap::new();
+    let mut plain_copies: Vec<(String, Bytes)> = vec![];
 
     for f in &files {
         let rel = f.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
@@ -474,24 +629,58 @@ fn batch(orig: &str, modroot: &str, out: Option<&str>, vbf: Option<&str>, verify
                         c.inputs.push(Input::EbpText(f.clone()));
                         return Ok((if d.skipped.is_empty() { "patched".into() } else { format!("patched; {} units not expressible", d.skipped.len()) }, d.lines.len()));
                     }
-                    let code_hash = {
-                        use std::hash::{Hash, Hasher};
-                        let mut h = std::collections::hash_map::DefaultHasher::new();
-                        modb.hash(&mut h);
-                        h.finish()
-                    };
-                    ebp_code_hashes.insert(code_hash);
-                    let (r, b) = if sec.len() == modb.len() { runs(sec, &modb) } else { (0, 0) };
-                    return Ok((
-                        if sec.len() == modb.len() {
-                            format!("copy: EBP2 script section {k} ({} bytes, {r} changed ranges, {b} bytes changed)", sec.len())
-                        } else {
-                            format!("copy: EBP2 script section {k} (resized {} -> {} bytes)", sec.len(), modb.len())
-                        },
-                        0,
-                    ));
+                    // Same-size code: byte ranges; resized or mostly rewritten sections: a section file.
+                    let mut ranges: Vec<(usize, Vec<u8>)> = vec![];
+                    if sec.len() == modb.len() {
+                        let mut i = 0;
+                        while i < sec.len() {
+                            if sec[i] == modb[i] {
+                                i += 1;
+                                continue;
+                            }
+                            let mut j = i + 1;
+                            let mut last = i;
+                            while j < sec.len() && j - last <= 3 {
+                                if sec[j] != modb[j] {
+                                    last = j;
+                                }
+                                j += 1;
+                            }
+                            ranges.push((i, modb[i..=last].to_vec()));
+                            i = last + 1;
+                        }
+                    }
+                    let changed: usize = ranges.iter().map(|r| r.1.len()).sum();
+                    let c = containers.entry(base.to_string()).or_default();
+                    c.inputs.push(Input::EbpCode(k, f.clone()));
+                    if sec.len() == modb.len() && ranges.len() <= 400 && changed * 4 <= sec.len() {
+                        let mut n = 0;
+                        for (off, bytes) in &ranges {
+                            for (ci, ch) in bytes.chunks(32).enumerate() {
+                                c.lines.push(format!("e {k} 0x{:X} = {}", off + ci * 32, ch.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ")));
+                                n += 1;
+                            }
+                        }
+                        return Ok((format!("patched; script code section {k}: {} ranges, {changed} bytes", ranges.len()), n));
+                    }
+                    let stem = Path::new(base).file_name().and_then(|s| s.to_str()).unwrap_or("script");
+                    let name = format!("{stem}.e{k}.bin");
+                    c.files.push((name.clone(), modb.clone()));
+                    c.lines.push(format!("e {k} file {name}"));
+                    let _ = ebp_code_hashes.insert(0);
+                    return Ok((format!("patched; script code section {k} as a section file ({} -> {} bytes)", sec.len(), modb.len()), 1));
                 }
-                let secs = match pack_sections(&orig_c) { Some(s) => s, None => return Ok((format!("copy: section of a container with no text or records (.{})", Path::new(base).extension().and_then(|e| e.to_str()).unwrap_or("")), 0)) };
+                let secs = match pack_sections(&orig_c) {
+                    Some(s) => s,
+                    None => {
+                        if tail.is_none() && plain_pack_offsets(&orig_c).is_some() {
+                            bin_sections.entry(base.to_string()).or_default().insert(k, modb.clone());
+                            return Ok(("copy: binary section, merged into a whole container file".into(), 0));
+                        }
+                        plain_copies.push((arch.clone(), modb.clone()));
+                        return Ok((format!("copy: section of a container with no text or records, whole section file under files/ (.{})", Path::new(base).extension().and_then(|e| e.to_str()).unwrap_or("")), 0));
+                    }
+                };
                 let sec = secs.get(k).ok_or("section out of range")?;
                 if let Some(t) = tail {
                     let m = section_no(t).ok_or("unrecognized sub-section name")?;
@@ -507,11 +696,20 @@ fn batch(orig: &str, modroot: &str, out: Option<&str>, vbf: Option<&str>, verify
                     if new_e == *old_e {
                         return Ok(("unchanged".into(), 0));
                     }
-                    if new_e.len() != old_e.len() {
-                        return Err(format!("sub-table has {} entries, the original {}", new_e.len(), old_e.len()));
+                    if new_e.len() > old_e.len() {
+                        return Err(format!("sub-table has {} entries, the original {}: adding entries is not supported", new_e.len(), old_e.len()));
                     }
                     let mut d = DiffOut { lines: vec![], skipped: vec![] };
-                    for (e, (a, b)) in old_e.iter().zip(&new_e).enumerate() {
+                    let (ov, nv): (Vec<&Bytes>, Vec<&Bytes>) = (old_e.iter().collect(), new_e.iter().collect());
+                    let pairs: Vec<(usize, usize)> = if ov.len() == nv.len() { (0..ov.len()).map(|i| (i, i)).collect() } else { align(&ov, &nv) };
+                    let kept: BTreeSet<usize> = pairs.iter().map(|p| p.0).collect();
+                    for e in 0..ov.len() {
+                        if !kept.contains(&e) {
+                            d.lines.push(format!("remove p {k} w {m} {e}"));
+                        }
+                    }
+                    for &(e, j) in &pairs {
+                        let (a, b) = (ov[e], nv[j]);
                         if a == b {
                             continue;
                         }
@@ -548,7 +746,7 @@ fn batch(orig: &str, modroot: &str, out: Option<&str>, vbf: Option<&str>, verify
             // Whole files.
             let orig_b = match cache.entry(arch.clone()).or_insert_with(|| src.read(&arch)).clone() {
                 Some(b) => b,
-                None => return Ok(("new: not in the original data".into(), 0)),
+                None => { plain_copies.push((arch.clone(), modb.clone())); return Ok(("new: not in the original data".into(), 0)) }
             };
             if orig_b == modb {
                 return Ok(("unchanged".into(), 0));
@@ -556,6 +754,7 @@ fn batch(orig: &str, modroot: &str, out: Option<&str>, vbf: Option<&str>, verify
             let (ko, km) = (detect(&orig_b), detect(&modb));
             if ko == Kind::None || ko != km {
                 let (r, b) = if orig_b.len() == modb.len() { runs(&orig_b, &modb) } else { (0, 0) };
+                plain_copies.push((arch.clone(), modb.clone()));
                 return Ok((format!("copy: no text or records ({} -> {} bytes{})", orig_b.len(), modb.len(), if b > 0 { format!(", {r} changed ranges") } else { String::new() }), 0));
             }
             let (d, note) = diff_whole(&orig_b, &modb, "")?;
@@ -601,6 +800,30 @@ fn batch(orig: &str, modroot: &str, out: Option<&str>, vbf: Option<&str>, verify
         report.push(format!("{status}\t{nlines}\t{arch}"));
     }
 
+    // Whole-file copies: files with no text or records, new files, and plain packs with replaced sections.
+    let (mut files_written, mut bin_ok, mut bin_fail) = (0usize, 0usize, 0usize);
+    let put_file = |rel: &str, bytes: &[u8]| -> Result<(), String> {
+        let p = Path::new(out).join("files").join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
+        std::fs::write(p, bytes).map_err(|e| e.to_string())
+    };
+    for (rel, bytes) in &plain_copies {
+        put_file(rel, bytes)?;
+        files_written += 1;
+    }
+    for (path, repl) in &bin_sections {
+        let orig_b = src.read(path).ok_or(format!("{path}: original not found"))?;
+        match splice_pack(&orig_b, repl) {
+            Some(b) => {
+                let o = plain_pack_offsets(&b).unwrap_or_default();
+                let ok = repl.iter().all(|(k, want)| o.get(*k + 1).map_or(false, |&e| b.get(o[*k]..e) == Some(&want[..])));
+                if ok { bin_ok += repl.len() } else { bin_fail += repl.len() }
+                put_file(path, &b)?;
+                files_written += 1;
+            }
+            None => bin_fail += repl.len(),
+        }
+    }
     // Write the patch files.
     let mut written = 0;
     for (path, c) in &containers {
@@ -615,6 +838,9 @@ fn batch(orig: &str, modroot: &str, out: Option<&str>, vbf: Option<&str>, verify
             t.push('\n');
         }
         std::fs::write(&p, t).map_err(|e| e.to_string())?;
+        for (name, bytes) in &c.files {
+            std::fs::write(p.parent().unwrap().join(name), bytes).map_err(|e| e.to_string())?;
+        }
         written += 1;
     }
 
@@ -632,13 +858,18 @@ fn batch(orig: &str, modroot: &str, out: Option<&str>, vbf: Option<&str>, verify
             } else {
                 std::fs::read_to_string(Path::new(out).join("patch").join(format!("{path}.txt"))).map_err(|e| e.to_string())?
             };
-            let rebuilt = if text.is_empty() { Ok(orig_b.clone()) } else { std::panic::catch_unwind(|| apply_patch(&orig_b, &text)).unwrap_or(Err("panic".into())) };
+            let rebuilt = if text.is_empty() { Ok(orig_b.clone()) } else { { let base = Path::new(out).join("patch").join(path); let base = base.parent().unwrap().to_path_buf(); std::panic::catch_unwind(|| apply_patch(&orig_b, &text, &base)).unwrap_or(Err("panic".into())) } };
             for inp in &c.inputs {
                 let (label, got, want): (String, Result<Bytes, String>, Bytes) = match inp {
                     Input::Whole(f) => (f.display().to_string(), rebuilt.clone(), std::fs::read(f).unwrap_or_default()),
                     Input::Section(k, f) => {
                         let want = std::fs::read(f).unwrap_or_default();
                         let got = rebuilt.clone().and_then(|r| pack_sections(&r).and_then(|s| s.get(*k).cloned()).ok_or("no such section".to_string()));
+                        (f.display().to_string(), got, want)
+                    }
+                    Input::EbpCode(k, f) => {
+                        let want = std::fs::read(f).unwrap_or_default();
+                        let got = rebuilt.clone().and_then(|r| ebp_section_range(&r, *k).map(|(s, e)| r[s..e].to_vec()).ok_or("no such section".to_string()));
                         (f.display().to_string(), got, want)
                     }
                     Input::EbpText(f) => {
@@ -702,11 +933,9 @@ fn batch(orig: &str, modroot: &str, out: Option<&str>, vbf: Option<&str>, verify
     if skipped_units > 0 {
         s += &format!("; {skipped_units} units not expressible as text");
     }
-    if !ebp_code_hashes.is_empty() {
-        s += &format!("; {} distinct EBP2 script-code sections among the copies", ebp_code_hashes.len());
-    }
-    if code_note > 0 {
-        s += &format!("; {code_note} scripts with changed code bytes");
+    s += &format!("\nwhole files under files/: {files_written} ({} plain copies, {} plain-pack containers with {} spliced sections)", plain_copies.len(), bin_sections.len(), bin_sections.values().map(|v| v.len()).sum::<usize>());
+    if verify {
+        s += &format!("; spliced sections verified: {bin_ok} ok, {bin_fail} failed");
     }
     if !copies_by_ext.is_empty() {
         s += &format!("\ncopies by extension: {}", copies_by_ext.iter().map(|(e, n)| format!(".{e} {n}")).collect::<Vec<_>>().join(", "));

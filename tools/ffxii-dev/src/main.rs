@@ -10,6 +10,7 @@ mod logtl;
 mod phyre;
 mod texmap;
 mod texcheck;
+mod classic;
 mod datadiff;
 mod textfmt;
 mod vbf;
@@ -59,6 +60,7 @@ Frame capture (offline, no game needed):
   texmap coverage <root> --base DATA --dump DIR [--runs MAP@STORY,..]  scenario runs with a texture dump, coverage per character
   texcheck <mod dir> --map texmap.tsv [--log game.log]  validate a mod's textures (hash, format, mips, applied in a run)
   datadiff <orig> <mod> [-o patch.txt] [--verify] | --dir <orig root|vbf> <mod root> -o OUT  turn whole-file data mods into patch lines
+  classic build <Past .zip or folder> <mods dir> [--vbf P] [--force]  build the Classic rules mod from the player's own copy of The Insurgent's Past
   texdiff <name> --mods DIR [scenario flags]  run a scenario without and with a mods folder, diff the shots
   texpack <png> <orig.dds.phyre> --mod DIR | --masters DIR --orig DIR --mod DIR  pack a texture mod (texpack --help)
   regress <baseline dir> <new dir> [--max-changed 1.0] [--min-psnr 35] [--out r.png] [--bless]
@@ -676,6 +678,7 @@ fn main() {
         "texmap" => texmap::run_p(port, &args),
         "texcheck" => texcheck::run(&args),
         "datadiff" => datadiff::run(&args),
+        "classic" => classic::run(&args),
         "texdiff" => texcheck::texdiff(port, &args),
         "phyre" => phyre::run(&args),
         "timeline" => logtl::run(&args),

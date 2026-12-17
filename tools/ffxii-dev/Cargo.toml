@@ -9,6 +9,7 @@ license = "MIT"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 serde_json = "1"
 png = "0.17"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Console", "Win32_System_LibraryLoader"] }
