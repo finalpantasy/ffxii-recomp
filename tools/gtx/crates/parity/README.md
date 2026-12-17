@@ -68,3 +68,30 @@ tick); equal strings pass.
 ## Proposed INDEX row
 
 | parity | Retail-vs-recomp and recomp-vs-recomp parity oracle: tick-aligned memory regions, frames, audio hashes; per-tick divergence report, first divergence, farm-storable JSON | `gtx parity` (tools/gtx/crates/parity) |
+
+## Evidence (2026-12-17, recomp-vs-recomp, hidden and muted, quick start from the scenario data's save)
+
+Command: `gtx parity run --game games/ffxii-parity.json --data <copy of the scenario data with FrameLimit=60> --out DIR --port 7795 --quick --from 30 --to 300 --every 30 --frame-every 5 --a-env FFXII_FPS=60 --b-env FFXII_FPS=<60|120>`.
+Reports (outside git): `A:/AI/ffxii-win/gtx-parity/aa60e/report.json` and `.../x60v120e/report.json`.
+
+* **A against A (60 / 60 fps):** 10 ticks compared, 19 regions (char tables with the per-record clock field
+  at +0x13C ignored, camera and render matrices, frame-timing globals, pad word): memory identical at
+  every tick. The frame channel differs at 2 of 2 compared frames (mean error 0.011 and 0.008, 12% and 8% of
+  pixels changed); cause not investigated (the `shot` request steps frames; frames are informational).
+* **60 against 120 fps, tick-aligned:** 10 ticks, all 10 diverge, and only in the four frame-timing globals
+  that are meant to differ: `kFramesPerTick` 2 vs 4, `kFramesPerTickF` (max abs 2.0), `kFrameTimeScale` (0.25)
+  and `kDecayPerFrame` (0.134). Character tables, view matrices and pad state match at every tick.
+  First divergence: tick 30, `kFramesPerTick`.
+* Findings while building it: the field flags (0x215F1C0..) read 0 in the field after `--quick`, so `run` waits
+  for the log line "in the field" instead (`--ready-log`); after a pause the game's tick counter can jump
+  (catch-up), so snapshots are keyed by the wanted tick and the tick actually reached is reported per side
+  (`actual_tick`); `kHalfRateParity` and `kFrameRepeat` flip with frame phase and are excluded in the adapter;
+  record +0x13C of the character tables is a clock (changes by ~40 per 30 ticks) and is ignored.
+* `FFXII_FPS` only applies with `FrameLimit=60` in `GameSetting.ini`; with 30 both runs stay at 30 fps.
+
+## Retail run request (not done)
+
+Needs the parent session's go-ahead and a fresh check that the proxy blocks `ClipCursor`. Plan: build
+`XINPUT9_1_0.dll` from `tools/retail/xinput_proxy.c`, write `ffxii_pad.txt` with the input lines plus
+`gtx parity retail-script` output, run `tools/retail/run_retail.sh`, delete the script, then
+`gtx parity import-retail ffxii_pad.log --base-tick <tick at field ready> ...` and `compare`.
