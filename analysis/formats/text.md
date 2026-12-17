@@ -117,9 +117,19 @@ Checks:
 - Synthetic tables in `text_formats_test`: additions and removals from two mods, edits by name from a third, identical and differing additions, removal against change both ways, whole copies that add or remove records, and compatibility patches.
 - `text_formats_test --mods` on the real archive with two mods adding two records to section 13, removing record 556 and adding one to section 27: 5 units changed, 0 problems, labels identical, operation and merged.
 
+## Code sections, string removal and word padding (C++, 2026-12-16)
+
+Added for whole-file overhauls rewritten as patches (most of their changed scripts differ only outside the text).
+
+- EBP2 code sections: section k sits at header slot 0x10 + 4k (section 2 is the text). `e <k> <offset> = <hex>` edits bytes in place and merges byte by byte across mods, like records ("e k" in the report: identical, priority). `e <k> file <path>` replaces the whole section with a `.bin` beside the patch and may change its size: the section is padded to the alignment of its old end (power of two, at most 0x40) and later header slots move. The best-ranked file wins, its own `e` lines apply on top, and other mods' edits to that section are reported as needs-patch. A whole copy's changed sections count as section files. Scripts with no text (slot 0x18 = 0) take `e` lines too; there are 285 such English scripts.
+- `remove <string key>` drops a string from an EBP2 text section, an st2e string table (its paired record goes with it, so later records name the next string) or a word sub-table. Removal against another mod's edit goes by rank and is reported as needs-patch either way; two removals are "identical".
+- Word entries: trailing `{00}`s in edited text set the entry's padding (rounded up to 4). Text without them keeps the old padding, so earlier patches give the same bytes.
+
+Checks: `text_formats_test` (synthetic scripts, tables and word tables for every case above); on the archive, all 1,324 `in/` `.bin`/`.ebp` files read, 896 text files rebuilt byte for byte, an empty merge returned every text and code-only file unchanged, and a same-byte `e 3` edit left every script unchanged.
+
 ## Not done
 
-- Edits that change the number of strings or entries.
+- Edits that add strings or entries (removal is done).
 - Whether the game uses records added past a table's original count.
 - The `in/` copies of a few tables (`menu01.bin`, `board_*.bin`) that the game also opens.
 - Other languages: their folders (`in`, `fr` and the rest) have not been checked against this table.

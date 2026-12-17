@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -40,13 +41,30 @@ using RawUnits = std::map<std::string, Bytes>;
 bool Units(const Bytes& d, RawUnits& out, std::string& err);
 
 // Encodes text replacements for d (a word entry keeps the original's
-// trailing zero count). Fails on a key d does not have or a character with
+// trailing zero count, unless the text itself ends in "{00}": then those
+// zeros are the padding, rounded up to 4 bytes). Fails on a key d does not have or a character with
 // no game byte. Keys are normalized to single spaces in `out`.
 bool EncodeUnits(const Bytes& d, const Replacements& rep, RawUnits& out, std::string& err);
 
 // d with the given units replaced, laid out as ff12text.py does: no
 // replacements give back d unchanged.
 bool RebuildRaw(const Bytes& d, const RawUnits& rep, Bytes& out, std::string& err);
+
+// The same, also dropping the string units in `removes` (keys as in Units):
+// an EBP2 or st2e string (with its record, when an st2e table pairs one
+// record with each string) or a word entry. Later units move down one index.
+bool RebuildRaw(const Bytes& d, const RawUnits& rep, const std::set<std::string>& removes, Bytes& out,
+                std::string& err);
+
+// EBP2 sections: section k's offset is the u32 at header slot 0x10 + 4k
+// (section 2 is the text). A section runs up to the next section start.
+bool IsEbp(const Bytes& d);
+// The bytes of section k up to the next section; false if d is not EBP2 or
+// has no section k.
+bool EbpSection(const Bytes& d, int k, Bytes& out);
+// d with section k replaced by `sec`, padded with zeros so the next section
+// keeps its alignment (up to 0x40); later section offsets move with it.
+bool EbpReplaceSection(const Bytes& d, int k, const Bytes& sec, Bytes& out, std::string& err);
 
 // The record list of an st2e data table (no strings), whose records can be
 // added and removed. Keyed by prefix: "" for a file that is one table,

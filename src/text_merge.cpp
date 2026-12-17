@@ -91,6 +91,56 @@ bool ParseAddLine(const std::string& line, RecordAdd& add, std::string& err) {
   return true;
 }
 
+bool ParseInt(const std::string& s, long long& v);
+
+// "s i", "w t e", "p k s i" or "p k w t e".
+bool IsStringKey(const std::vector<std::string>& w, size_t from) {
+  size_t i = from;
+  if (w.size() > i + 1 && w[i] == "p" && IsNumber(w[i + 1])) i += 2;
+  if (w.size() == i + 2 && w[i] == "s") return IsNumber(w[i + 1]);
+  if (w.size() == i + 3 && w[i] == "w") return IsNumber(w[i + 1]) && IsNumber(w[i + 2]);
+  return false;
+}
+
+bool ParseHexBytes(const std::vector<std::string>& w, size_t from, Bytes& out) {
+  for (size_t i = from; i < w.size(); ++i) {
+    const std::string& h = w[i];
+    if (h.empty() || h.size() % 2 || h.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
+      return false;
+    for (size_t j = 0; j < h.size(); j += 2) out.push_back(uint8_t(std::stoul(h.substr(j, 2), nullptr, 16)));
+  }
+  return !out.empty();
+}
+
+// "e <k> <offset> = <hex bytes>" or "e <k> file <path>".
+bool ParseSectionLine(const std::string& t, Patch& out, std::string& err) {
+  const std::vector<std::string> w = Tokens(t);
+  long long k = -1;
+  if (w.size() < 3 || !ParseInt(w[1], k) || k < 0 || 0x10 + 4 * k >= 0x80)
+    return err = "a section line is 'e <section> <offset> = <hex bytes>' or 'e <section> file <path>'", false;
+  if (k == 2) return err = "section 2 is the text; patch its strings with 's <i>' lines", false;
+  if (w[2] == "file") {
+    SectionFile f;
+    f.section = int(k);
+    const size_t at = t.find("file") + 4;
+    f.path = Trim(t.substr(at));
+    if (f.path.empty()) return err = "'e <section> file' needs a path", false;
+    f.text = t;
+    out.section_files.push_back(std::move(f));
+    return true;
+  }
+  long long off = -1;
+  if (w.size() < 5 || w[3] != "=" || !ParseInt(w[2], off) || off < 0)
+    return err = "a section line is 'e <section> <offset> = <hex bytes>' or 'e <section> file <path>'", false;
+  SectionEdit e;
+  e.section = int(k);
+  e.offset = size_t(off);
+  if (!ParseHexBytes(w, 4, e.bytes)) return err = "bad hex bytes (pairs of hex digits)", false;
+  e.text = t;
+  out.section_edits.push_back(std::move(e));
+  return true;
+}
+
 size_t Width(FieldType t) {
   switch (t) {
     case FieldType::kU8:
@@ -360,6 +410,117 @@ std::string List(const std::vector<std::string>& v) {
   return out;
 }
 
+// An EBP2 script with no text section: only its code sections can change.
+bool CodeOnly(const Bytes& d) { return IsEbp(d) && Detect(d) == Kind::kNone; }
+
+bool UnitsOrCode(const Bytes& d, RawUnits& u, std::string& err) {
+  if (CodeOnly(d)) return u.clear(), true;
+  return Units(d, u, err);
+}
+
+// EBP2 code sections (`e` lines, section files, and the differing sections
+// of whole copies) applied onto `out`, whose sections match `base`'s.
+// Sources run best-ranked first.
+void ApplySections(const Bytes& base, const std::vector<const Source*>& srcs, bool use_copies, Bytes& out,
+                   std::vector<std::string>& notes, size_t& changed) {
+  const bool ebp = IsEbp(base);
+  std::set<int> ks;
+  for (const Source* s : srcs) {
+    const bool lines = !s->patch.section_edits.empty() || !s->patch.section_files.empty();
+    if (!ebp) {
+      if (lines) notes.push_back(s->mod + ": 'e' lines apply only to EBP2 scripts; skipped");
+      continue;
+    }
+    for (const auto& e : s->patch.section_edits) ks.insert(e.section);
+    for (const auto& f : s->patch.section_files) ks.insert(f.section);
+    if (use_copies && s->has_file && IsEbp(s->file))
+      for (int k = 0; 0x10 + 4 * k < 0x80; ++k) {
+        Bytes x, y;
+        if (k != 2 && EbpSection(base, k, x) && EbpSection(s->file, k, y) && x != y) ks.insert(k);
+      }
+  }
+  for (const int k : ks) {
+    const std::string key = "e " + std::to_string(k);
+    Bytes orig;
+    if (!EbpSection(base, k, orig)) {
+      for (const Source* s : srcs)
+        for (const auto& e : s->patch.section_edits)
+          if (e.section == k) notes.push_back(s->mod + ": no section " + std::to_string(k) + "; '" + e.text + "' skipped");
+      continue;
+    }
+    struct File {
+      const Source* s;
+      Bytes bytes;
+    };
+    std::vector<File> files;
+    std::map<const Source*, std::vector<const SectionEdit*>> edits;
+    for (const Source* s : srcs) {
+      for (const auto& e : s->patch.section_edits)
+        if (e.section == k) edits[s].push_back(&e);
+      const auto f = std::find_if(s->patch.section_files.begin(), s->patch.section_files.end(),
+                                  [&](const SectionFile& x) { return x.section == k; });
+      Bytes y;
+      if (f != s->patch.section_files.end()) {
+        if (f->loaded) files.push_back({s, f->bytes});
+        else notes.push_back(s->mod + ": " + key + ": file '" + f->path + "' not found; skipped");
+      } else if (use_copies && s->has_file && IsEbp(s->file) && EbpSection(s->file, k, y) && y != orig) {
+        files.push_back({s, std::move(y)});
+      }
+    }
+    auto apply = [&](const Source* s, Bytes& x, std::vector<char>* claim) {
+      for (const SectionEdit* e : edits[s]) {
+        if (e->offset + e->bytes.size() > x.size()) {
+          notes.push_back(s->mod + ": '" + e->text + "' is past the end of the " + std::to_string(x.size()) +
+                          "-byte section; skipped");
+          continue;
+        }
+        std::copy(e->bytes.begin(), e->bytes.end(), x.begin() + long(e->offset));
+        if (claim) std::fill_n(claim->begin() + long(e->offset), e->bytes.size(), 1);
+      }
+    };
+    Bytes result;
+    if (!files.empty()) {
+      const File& w = files[0];
+      result = w.bytes;
+      apply(w.s, result, nullptr);
+      std::vector<std::string> same, lost;
+      for (size_t i = 1; i < files.size(); ++i)
+        (files[i].bytes == w.bytes && edits[files[i].s].empty() ? same : lost).push_back(files[i].s->mod);
+      for (const auto& [s, list] : edits)
+        if (s != w.s && !list.empty() &&
+            std::none_of(files.begin(), files.end(), [&](const File& f) { return f.s == s; }))
+          lost.push_back(s->mod);
+      if (!lost.empty()) notes.push_back(key + ": " + w.s->mod + "'s section over " + List(lost) + " (needs-patch)");
+      if (!same.empty()) notes.push_back(key + ": " + w.s->mod + ", " + List(same) + " (identical)");
+    } else {
+      std::vector<Bytes> mine;
+      std::vector<std::vector<char>> claims;
+      std::vector<const Source*> who;
+      mine.reserve(srcs.size());
+      claims.reserve(srcs.size());
+      for (const Source* s : srcs) {
+        if (edits[s].empty()) continue;
+        mine.push_back(orig);
+        claims.emplace_back(orig.size(), 0);
+        who.push_back(s);
+        apply(s, mine.back(), &claims.back());
+      }
+      std::vector<RecordVersion> list;
+      for (size_t i = 0; i < who.size(); ++i) list.push_back({&who[i]->mod, &mine[i], &claims[i]});
+      result = MergeRecord(key, orig, list, notes);
+    }
+    if (result == orig) continue;
+    Bytes next;
+    std::string err;
+    if (!EbpReplaceSection(out, k, result, next, err)) {
+      notes.push_back(key + ": " + err + "; section change failed");
+      continue;
+    }
+    out = std::move(next);
+    ++changed;
+  }
+}
+
 }  // namespace
 
 Patch ParsePatch(const std::string& src, std::vector<std::string>& errors) {
@@ -377,10 +538,25 @@ Patch ParsePatch(const std::string& src, std::vector<std::string>& errors) {
     if (words[0] == "remove") {
       const std::string key = Join(words, 1, words.size());
       std::string table, id;
-      if (!SplitRecordKey(key, table, id) || !(IsNumber(id) || IsName(id)))
-        errors.push_back(where + "remove needs a record, like 'remove p 13 r 5'");
+      if (IsStringKey(words, 1))
+        out.string_removes.push_back(key);
+      else if (!SplitRecordKey(key, table, id) || !(IsNumber(id) || IsName(id)))
+        errors.push_back(where + "remove needs a record or string, like 'remove p 13 r 5' or 'remove s 40'");
       else
         out.removes.push_back(key);
+      continue;
+    }
+    if (words[0] == "e") {
+      std::string err;
+      if (!ParseSectionLine(t, out, err)) errors.push_back(where + err);
+      else if (!out.section_files.empty() && words.size() > 2 && words[2] == "file") {
+        for (size_t i = 0; i + 1 < out.section_files.size(); ++i)
+          if (out.section_files[i].section == out.section_files.back().section) {
+            errors.push_back(where + "section " + words[1] + " given a file twice");
+            out.section_files.pop_back();
+            break;
+          }
+      }
       continue;
     }
     if (words[0] == "add") {
@@ -446,7 +622,7 @@ bool Merge(const Bytes& base, const std::vector<Source>& sources, MergeResult& r
            ResourceRegistry* registry) {
   res = {};
   RawUnits b;
-  if (!Units(base, b, err)) return false;
+  if (!UnitsOrCode(base, b, err)) return false;
   const std::set<std::string> keys = Keys(b);
   const DataTables tables = Tables(base);
 
@@ -458,6 +634,7 @@ bool Merge(const Bytes& base, const std::vector<Source>& sources, MergeResult& r
     std::set<std::string> claimed_strings;
     std::map<std::string, std::vector<char>> claimed;  // record bytes
     std::set<std::string> removes;                      // record keys
+    std::set<std::string> str_removes;                  // string keys
     std::vector<std::pair<std::string, Bytes>> copy_adds;  // table, record
   };
   std::vector<Version> versions;
@@ -468,7 +645,7 @@ bool Merge(const Bytes& base, const std::vector<Source>& sources, MergeResult& r
     v.src = &s;
     RawUnits& u = v.units;
     std::string e;
-    if (!Units(ref, u, e)) {
+    if (!UnitsOrCode(ref, u, e)) {
       res.notes.push_back(s.mod + ": its copy is not a file of the same kind (" + e + "); skipped");
       continue;
     }
@@ -524,7 +701,7 @@ bool Merge(const Bytes& base, const std::vector<Source>& sources, MergeResult& r
           }
           Apply(patch.count(op.record) ? patch[op.record] : (patch[op.record] = it->second), op);
         }
-        if (!s.patch.adds.empty() || !s.patch.removes.empty())
+        if (!s.patch.adds.empty() || !s.patch.removes.empty() || !s.patch.string_removes.empty())
           res.notes.push_back(s.mod + ": add and remove lines do not apply to its own restructured copy; skipped");
         Bytes out;
         std::string re;
@@ -547,12 +724,15 @@ bool Merge(const Bytes& base, const std::vector<Source>& sources, MergeResult& r
       u[k] = std::move(x);
     }
     for (const auto& key : s.patch.removes) v.removes.insert(key);
+    for (const auto& key : s.patch.string_removes) v.str_removes.insert(key);
     versions.push_back(std::move(v));
   }
   if (restructured) {
+    ApplySections(res.out, {restructured}, false, res.out, res.notes, res.changed);
     for (const auto& v : versions) {
       bool changes = !v.src->patch.ops.empty() || !v.src->patch.adds.empty() || !v.removes.empty() ||
-                     !v.copy_adds.empty();
+                     !v.copy_adds.empty() || !v.str_removes.empty() || !v.src->patch.section_edits.empty() ||
+                     !v.src->patch.section_files.empty();
       for (const auto& k : keys) changes = changes || v.units.at(k) != b.at(k);
       if (!changes) continue;
       if (Patches(*restructured, v.src->mod))
@@ -710,6 +890,41 @@ bool Merge(const Bytes& base, const std::vector<Source>& sources, MergeResult& r
     }
   }
 
+  // String removals. A removal and another mod's edit of the same string
+  // cannot both hold, so the better-ranked side wins and it needs a patch.
+  std::set<std::string> str_removal_keys, str_removed;
+  for (const auto& v : versions) str_removal_keys.insert(v.str_removes.begin(), v.str_removes.end());
+  for (const auto& key : str_removal_keys) {
+    if (!b.count(key) || IsRecord(key)) {
+      for (const auto& v : versions)
+        if (v.str_removes.count(key))
+          res.notes.push_back(v.src->mod + ": no string '" + key + "' to remove; removal skipped");
+      continue;
+    }
+    std::vector<std::string> removers, changers;
+    size_t first_remover = versions.size(), first_changer = versions.size();
+    for (size_t n = 0; n < versions.size(); ++n) {
+      const Version& v = versions[n];
+      if (v.str_removes.count(key)) {
+        removers.push_back(v.src->mod);
+        first_remover = std::min(first_remover, n);
+      } else if (v.units.at(key) != b.at(key) || v.claimed_strings.count(key)) {
+        changers.push_back(v.src->mod);
+        first_changer = std::min(first_changer, n);
+      }
+    }
+    if (changers.empty()) {
+      str_removed.insert(key);
+      res.notes.push_back(key + ": removed by " + List(removers) + (removers.size() > 1 ? " (identical)" : ""));
+    } else if (first_remover < first_changer) {
+      str_removed.insert(key);
+      res.notes.push_back(key + ": removed by " + List(removers) + " over " + List(changers) + "'s edit (needs-patch)");
+    } else {
+      res.notes.push_back(key + ": " + List(changers) + "'s edit kept over " + List(removers) +
+                          "'s removal (needs-patch)");
+    }
+  }
+
   // Absolute changes. Strings: the best-ranked changer wins the whole
   // string. Records: byte by byte.
   auto merge_record = [&](const std::string& k) {
@@ -724,7 +939,7 @@ bool Merge(const Bytes& base, const std::vector<Source>& sources, MergeResult& r
   };
   RawUnits out;
   for (const auto& k : keys) {
-    if (removed.count(k)) continue;
+    if (removed.count(k) || str_removed.count(k)) continue;
     const Bytes& orig = b.at(k);
     if (IsRecord(k)) {
       Bytes merged = merge_record(k);
@@ -851,8 +1066,14 @@ bool Merge(const Bytes& base, const std::vector<Source>& sources, MergeResult& r
   for (const auto& [key, list] : named) out.erase(key);
 
   for (auto it = out.begin(); it != out.end();) it = it->second == b.at(it->first) ? out.erase(it) : std::next(it);
-  res.changed = out.size();
-  if (!RebuildRaw(base, out, res.out, err)) return false;
+  res.changed = out.size() + str_removed.size();
+  if (CodeOnly(base)) res.out = base;
+  else if (!RebuildRaw(base, out, str_removed, res.out, err)) return false;
+  {
+    std::vector<const Source*> all;
+    for (const auto& v : versions) all.push_back(v.src);
+    ApplySections(base, all, true, res.out, res.notes, res.changed);
+  }
 
   for (const auto& [table, l] : lists) {
     const DataTable& t = tables.at(table);

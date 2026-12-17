@@ -23,6 +23,12 @@
 //   add p 13 r mysword = r 1     new record: a copy of original record 1 ...
 //   add r mysword = 00 1a ff ... ... or every byte of the record in hex
 //   remove p 13 r 5              drop original record 5
+//   remove s 40                  drop a string or word entry (later ones move
+//   remove p 2 w 8 544             down one index; an st2e table that pairs
+//                                  a record with each string drops it too)
+//   e 3 0x1C = 01 00 ff          EBP2 section 3: same-size bytes at an offset
+//   e 4 file sec4.bin            EBP2 section 4: replaced by a file beside the
+//                                  patch (any size; later sections move)
 // Text: "\n" is a line break, "\\" a backslash, "{XX}" a raw game byte
 // (ff12text.py text form). Field types: u8 u16 u32 i8 i16 i32 f32
 // (little-endian). Operations, in the order they apply after the merge:
@@ -49,6 +55,14 @@
 // A compatibility patch mod (Source::patch_for) also claims what it sets to
 // the original value, and its "=" lines discard the relative operations of
 // the mods it patches on the same field.
+//
+// Removed strings: the same removal from several mods counts once
+// ("identical"); a removal by one mod and an edit of the same string by
+// another is "needs-patch" (the higher rank decides meanwhile). EBP2 section
+// bytes merge byte by byte like records ("identical", "priority", "merged").
+// A section file replaces the whole section: the best-ranked file wins, and
+// other mods' files or bytes for that section are "needs-patch" unless equal.
+// The winner's own byte edits apply on top of its file.
 
 #include <string>
 #include <vector>
@@ -79,11 +93,31 @@ struct RecordAdd {
   std::string text;  // the line as written, for the report
 };
 
+// "e <k> <offset> = <hex bytes>": same-size bytes in EBP2 section k.
+struct SectionEdit {
+  int section = 0;
+  size_t offset = 0;
+  Bytes bytes;
+  std::string text;  // the line as written, for the report
+};
+
+// "e <k> file <path>": EBP2 section k replaced by a file beside the patch.
+struct SectionFile {
+  int section = 0;
+  std::string path;     // as written, relative to the patch's folder
+  bool loaded = false;  // set by the caller once `bytes` holds the file
+  Bytes bytes;
+  std::string text;
+};
+
 struct Patch {
   Replacements strings;
   std::vector<FieldOp> ops;
   std::vector<RecordAdd> adds;
-  std::vector<std::string> removes;  // normalized record keys
+  std::vector<std::string> removes;         // normalized record keys
+  std::vector<std::string> string_removes;  // normalized string/word keys
+  std::vector<SectionEdit> section_edits;
+  std::vector<SectionFile> section_files;
 };
 
 // Parses a patch file. Errors name the line; bad lines are skipped.

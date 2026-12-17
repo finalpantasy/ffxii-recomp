@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <set>
 #include <sstream>
 #include <unordered_map>
 
@@ -209,7 +210,28 @@ void LayOutCompact(const std::vector<Bytes>& now, const std::vector<bool>& own, 
   }
 }
 
-bool EbpBuild(const Bytes& d, const std::map<size_t, Bytes>& rep, Bytes& out, std::string& err) {
+// Replaces the section starting at t (running to the next section start)
+// with `sec` and moves the later section offsets. `keep_size` keeps the old
+// size when the new section fits (text rebuilds); otherwise the size is
+// rounded up to `align`.
+void EbpSplice(const Bytes& d, uint32_t t, Bytes sec, bool keep_size, size_t align, Bytes& out) {
+  const size_t old_end = EbpSectionEnd(d, t), old_size = old_end - t;
+  size_t size = sec.size();
+  if (keep_size && size <= old_size) size = old_size;
+  else if (align > 1) size = (size + align - 1) / align * align;
+  sec.resize(size, 0);
+  const int64_t delta = int64_t(size) - int64_t(old_size);
+  out.assign(d.begin(), d.begin() + t);
+  out.insert(out.end(), sec.begin(), sec.end());
+  out.insert(out.end(), d.begin() + old_end, d.end());
+  for (size_t slot = 8; slot < kEbpHeaderEnd; slot += 4) {
+    const uint32_t v = U32(out, slot);
+    if (v > t) Put32(out, slot, uint32_t(int64_t(v) + delta));
+  }
+}
+
+bool EbpBuild(const Bytes& d, const std::map<size_t, Bytes>& rep, const std::set<size_t>& rm, Bytes& out,
+              std::string& err) {
   uint32_t t = 0;
   std::vector<Unit> old;
   std::vector<uint16_t> attrs;
@@ -219,6 +241,12 @@ bool EbpBuild(const Bytes& d, const std::map<size_t, Bytes>& rep, Bytes& out, st
   for (const auto& [i, b] : rep) {
     if (i >= now.size()) return err = "string " + std::to_string(i) + " out of range", false;
     now[i] = b;
+  }
+  for (auto it = rm.rbegin(); it != rm.rend(); ++it) {
+    if (*it >= now.size()) return err = "string " + std::to_string(*it) + " out of range", false;
+    old.erase(old.begin() + std::ptrdiff_t(*it));
+    now.erase(now.begin() + std::ptrdiff_t(*it));
+    attrs.erase(attrs.begin() + std::ptrdiff_t(*it));
   }
   Bytes body;
   std::vector<uint32_t> offs;
@@ -230,17 +258,7 @@ bool EbpBuild(const Bytes& d, const std::map<size_t, Bytes>& rep, Bytes& out, st
     sec.insert(sec.end(), {uint8_t(offs[i]), uint8_t(offs[i] >> 8), uint8_t(attrs[i]), uint8_t(attrs[i] >> 8)});
   }
   sec.insert(sec.end(), body.begin(), body.end());
-  const size_t old_end = EbpSectionEnd(d, t), old_size = old_end - t;
-  const size_t size = sec.size() <= old_size ? old_size : (sec.size() + 0x3F) & ~size_t(0x3F);
-  sec.resize(size, 0);
-  const int64_t delta = int64_t(size) - int64_t(old_size);
-  out.assign(d.begin(), d.begin() + t);
-  out.insert(out.end(), sec.begin(), sec.end());
-  out.insert(out.end(), d.begin() + old_end, d.end());
-  for (size_t slot = 8; slot < kEbpHeaderEnd; slot += 4) {
-    const uint32_t v = U32(out, slot);
-    if (v > t) Put32(out, slot, uint32_t(int64_t(v) + delta));
-  }
+  EbpSplice(d, t, std::move(sec), true, 0x40, out);
   return true;
 }
 
@@ -303,33 +321,64 @@ bool St2Read(const Bytes& d, std::vector<Unit>& units) {
   return true;
 }
 
-bool St2Build(const Bytes& d, const std::map<size_t, Bytes>& rep, Bytes& out, std::string& err) {
+// d (an st2e file with `count` records of `size` bytes from 0x20) without the
+// records in rm. Blocks behind the records move with their header offsets
+// and keep a 4-byte alignment.
+void DropRecords(const Bytes& d, size_t count, size_t size, const std::set<size_t>& rm, Bytes& out) {
+  const size_t end = 0x20 + count * size;
+  Bytes r(d.begin(), d.begin() + 0x20);
+  for (size_t i = 0; i < count; ++i)
+    if (!rm.count(i)) r.insert(r.end(), d.begin() + 0x20 + i * size, d.begin() + 0x20 + (i + 1) * size);
+  while ((r.size() - end) % 4) r.push_back(0);
+  const size_t delta = r.size() - end;  // modulo 2^64: the block moves down
+  for (size_t slot : {0x10, 0x14, 0x18, 0x1C})
+    if (const uint32_t v = U32(d, slot); v >= end) Put32(r, slot, uint32_t(v + delta));
+  r.insert(r.end(), d.begin() + end, d.end());
+  out = std::move(r);
+}
+
+bool St2Build(const Bytes& d, const std::map<size_t, Bytes>& rep, const std::set<size_t>& rm, Bytes& out,
+              std::string& err) {
   size_t sec, tab, n;
   std::vector<Unit> old;
   if (!St2Header(d, sec, tab, n) || !St2Read(d, old)) return err = "not an st2e text table", false;
   std::vector<Bytes> now;
   for (const auto& u : old) now.push_back(u.raw);
+  std::vector<bool> own(n, false);
   for (const auto& [i, b] : rep) {
     if (i >= n) return err = "string " + std::to_string(i) + " out of range", false;
     now[i] = b;
+    own[i] = true;
   }
-  const size_t table = 4 + 4 * (n + 1);
+  for (auto it = rm.rbegin(); it != rm.rend(); ++it) {
+    if (*it >= n) return err = "string " + std::to_string(*it) + " out of range", false;
+    old.erase(old.begin() + std::ptrdiff_t(*it));
+    now.erase(now.begin() + std::ptrdiff_t(*it));
+    own.erase(own.begin() + std::ptrdiff_t(*it));
+  }
+  const size_t m = now.size();
+  const size_t table = 4 + 4 * (m + 1);
   Bytes body;
   std::vector<uint32_t> offs;
   LayOut(old, now, table, Bytes{}, body, offs);
   if (tab + table + body.size() > d.size()) {
     body.clear();
-    std::vector<bool> own(n, false);
-    for (const auto& [i, b] : rep) own[i] = true;
     LayOutCompact(now, own, table, body, offs);
   }
   out.assign(d.begin(), d.begin() + tab);
-  Add32(out, uint32_t(n));
+  Add32(out, uint32_t(m));
   for (uint32_t o : offs) Add32(out, o);
   Add32(out, uint32_t(table + body.size()));
   out.insert(out.end(), body.begin(), body.end());
   Put32(out, sec + 8, uint32_t(out.size() - sec));
   Pad(out, 4);
+  if (!rm.empty()) {
+    // A table that pairs one record with each string loses the record too.
+    size_t count = 0, size = 0;
+    const bool paired = St2Records(d, count, size) && count == n;
+    Put32(out, 4, uint32_t(m));
+    if (paired) DropRecords(Bytes(out), count, size, rm, out);
+  }
   return true;
 }
 
@@ -498,27 +547,44 @@ bool EncodeUnit(Kind kind, const std::string& text, const Bytes& old, Bytes& out
   if (!Encode(text, kind == Kind::kWords, out, err)) return false;
   if (kind == Kind::kSt2e) out.push_back(0);
   if (kind == Kind::kWords) {
-    size_t pad = 0;
-    while (pad < old.size() && old[old.size() - 1 - pad] == 0) ++pad;
-    out.insert(out.end(), pad, 0);
+    // Dumped text never ends in a 00 byte (ff12text.py strips the padding),
+    // so trailing "{00}"s written in the text set the padding themselves.
+    if (out.empty() || out.back() != 0) {
+      size_t pad = 0;
+      while (pad < old.size() && old[old.size() - 1 - pad] == 0) ++pad;
+      out.insert(out.end(), pad, 0);
+    }
     Pad(out, 4);
   }
   return true;
 }
 
-bool RebuildKind(Kind kind, const Bytes& d, const RawUnits& rep, Bytes& out, std::string& err);
+using KeySet = std::set<std::string>;
 
-bool RebuildWords(const Bytes& d, const RawUnits& rep, Bytes& out, std::string& err) {
+bool RebuildKind(Kind kind, const Bytes& d, const RawUnits& rep, const KeySet& rm, Bytes& out, std::string& err);
+
+bool RebuildWords(const Bytes& d, const RawUnits& rep, const KeySet& rm, Bytes& out, std::string& err) {
   WordTables t = WordsRead(d);
-  for (const auto& [key, raw] : rep) {
+  auto parse = [&](const std::string& key, size_t& ti, size_t& ei) {
     std::vector<std::string> p;
-    size_t ti, ei;
     if (!ParseKey(key, p) || p.size() != 3 || p[0] != "w" || !ToIndex(p[1], ti) || !ToIndex(p[2], ei))
       return err = "bad word key '" + key + "'", false;
     if (ti >= t.size() || ei >= t[ti].size()) return err = "word " + key + " out of range", false;
+    return true;
+  };
+  for (const auto& [key, raw] : rep) {
+    size_t ti, ei;
+    if (!parse(key, ti, ei)) return false;
     if (raw.size() % 4) return err = "word " + key + " is not padded to 4 bytes", false;
     t[ti][ei] = raw;
   }
+  std::set<std::pair<size_t, size_t>> drop;
+  for (const auto& key : rm) {
+    size_t ti, ei;
+    if (!parse(key, ti, ei)) return false;
+    drop.insert({ti, ei});
+  }
+  for (auto it = drop.rbegin(); it != drop.rend(); ++it) t[it->first].erase(t[it->first].begin() + std::ptrdiff_t(it->second));
   out = WordsBuild(t);
   return true;
 }
@@ -538,47 +604,73 @@ bool PutRecords(Bytes& d, const std::map<std::string, Bytes>& rep, std::string& 
   return true;
 }
 
-bool RebuildStrings(Kind kind, const Bytes& d0, const RawUnits& rep0, Bytes& out, std::string& err) {
+bool RebuildStrings(Kind kind, const Bytes& d0, const RawUnits& rep0, const KeySet& rm, Bytes& out,
+                    std::string& err) {
   // Records first, in place; then the strings, if any changed.
   RawUnits recs, rep;
   for (const auto& kv : rep0) (IsRecordKey(kv.first) ? recs : rep).insert(kv);
   Bytes d = d0;
   if (!recs.empty() && (kind != Kind::kSt2e || !PutRecords(d, recs, err)))
     return err.empty() ? (err = "this file has no records", false) : false;
-  if (rep.empty() && kind == Kind::kSt2e) return out = std::move(d), true;
-  std::map<size_t, Bytes> idx;
-  for (const auto& [key, raw] : rep) {
+  if (rep.empty() && rm.empty() && kind == Kind::kSt2e) return out = std::move(d), true;
+  auto index = [&](const std::string& key, size_t& i) {
     std::vector<std::string> p;
-    size_t i;
     if (!ParseKey(key, p) || p.size() != 2 || p[0] != "s" || !ToIndex(p[1], i))
       return err = "bad string key '" + key + "'", false;
+    return true;
+  };
+  std::map<size_t, Bytes> idx;
+  for (const auto& [key, raw] : rep) {
+    size_t i;
+    if (!index(key, i)) return false;
     idx[i] = raw;
   }
-  return kind == Kind::kEbp ? EbpBuild(d, idx, out, err) : St2Build(d, idx, out, err);
+  std::set<size_t> drop;
+  for (const auto& key : rm) {
+    size_t i;
+    if (!index(key, i)) return false;
+    drop.insert(i);
+  }
+  return kind == Kind::kEbp ? EbpBuild(d, idx, drop, out, err) : St2Build(d, idx, drop, out, err);
 }
 
-bool RebuildPack(const Bytes& d, const RawUnits& rep, Bytes& out, std::string& err) {
+bool RebuildPack(const Bytes& d, const RawUnits& rep, const KeySet& rm, Bytes& out, std::string& err) {
   std::vector<Bytes> secs;
   if (!PackSections(d, secs)) return err = "not a pack", false;
   std::map<size_t, RawUnits> per;
-  for (const auto& [key, raw] : rep) {
+  std::map<size_t, KeySet> per_rm;
+  auto split = [&](const std::string& key, size_t& k, std::string& sub) {
     std::vector<std::string> p;
-    size_t k;
     if (!ParseKey(key, p) || p.size() < 3 || p[0] != "p" || !ToIndex(p[1], k))
       return err = "bad pack key '" + key + "'", false;
     if (k >= secs.size()) return err = "section " + p[1] + " out of range", false;
-    std::string sub = p[2];
+    sub = p[2];
     for (size_t j = 3; j < p.size(); ++j) sub += " " + p[j];
+    return true;
+  };
+  for (const auto& [key, raw] : rep) {
+    size_t k;
+    std::string sub;
+    if (!split(key, k, sub)) return false;
     per[k][sub] = raw;
+  }
+  for (const auto& key : rm) {
+    size_t k;
+    std::string sub;
+    if (!split(key, k, sub)) return false;
+    per[k];
+    per_rm[k].insert(sub);
   }
   for (auto& [k, r] : per) {
     const bool st2 = secs[k].size() >= 4 && std::memcmp(secs[k].data(), "st2e", 4) == 0;
     const Kind sk = st2 ? Kind::kSt2e : SectionKind(secs[k]);
     if (sk == Kind::kNone) return err = "section " + std::to_string(k) + " holds no text or records", false;
+    const KeySet& krm = per_rm[k];
     // A records-only change keeps the section's bytes (and padding) as they are.
-    const bool strings = std::any_of(r.begin(), r.end(), [](const auto& kv) { return !IsRecordKey(kv.first); });
+    const bool strings =
+        !krm.empty() || std::any_of(r.begin(), r.end(), [](const auto& kv) { return !IsRecordKey(kv.first); });
     Bytes rebuilt;
-    if (!RebuildKind(sk, strings ? Trim(secs[k]) : secs[k], r, rebuilt, err))
+    if (!RebuildKind(sk, strings ? Trim(secs[k]) : secs[k], r, krm, rebuilt, err))
       return err = "section " + std::to_string(k) + ": " + err, false;
     secs[k] = std::move(rebuilt);
   }
@@ -586,12 +678,12 @@ bool RebuildPack(const Bytes& d, const RawUnits& rep, Bytes& out, std::string& e
   return true;
 }
 
-bool RebuildKind(Kind kind, const Bytes& d, const RawUnits& rep, Bytes& out, std::string& err) {
+bool RebuildKind(Kind kind, const Bytes& d, const RawUnits& rep, const KeySet& rm, Bytes& out, std::string& err) {
   switch (kind) {
     case Kind::kEbp:
-    case Kind::kSt2e: return RebuildStrings(kind, d, rep, out, err);
-    case Kind::kWords: return RebuildWords(d, rep, out, err);
-    case Kind::kPack: return RebuildPack(d, rep, out, err);
+    case Kind::kSt2e: return RebuildStrings(kind, d, rep, rm, out, err);
+    case Kind::kWords: return RebuildWords(d, rep, rm, out, err);
+    case Kind::kPack: return RebuildPack(d, rep, rm, out, err);
     default: return err = "not a text file", false;
   }
 }
@@ -759,7 +851,44 @@ bool Units(const Bytes& d, std::map<std::string, Bytes>& out, std::string& err) 
 }
 
 bool RebuildRaw(const Bytes& d, const RawUnits& rep, Bytes& out, std::string& err) {
-  return RebuildKind(Detect(d), d, rep, out, err);
+  return RebuildKind(Detect(d), d, rep, KeySet{}, out, err);
+}
+
+bool RebuildRaw(const Bytes& d, const RawUnits& rep, const std::set<std::string>& removes, Bytes& out,
+                std::string& err) {
+  return RebuildKind(Detect(d), d, rep, removes, out, err);
+}
+
+bool IsEbp(const Bytes& d) { return d.size() >= kEbpHeaderEnd && std::memcmp(d.data(), "EBP2", 4) == 0; }
+
+namespace {
+bool EbpSlot(const Bytes& d, int k, uint32_t& t) {
+  if (!IsEbp(d) || k < 0) return false;
+  const size_t slot = 0x10 + 4 * size_t(k);
+  if (slot + 4 > kEbpHeaderEnd) return false;
+  t = U32(d, slot);
+  return t >= kEbpHeaderEnd && t <= d.size();
+}
+}  // namespace
+
+bool EbpSection(const Bytes& d, int k, Bytes& out) {
+  uint32_t t = 0;
+  if (!EbpSlot(d, k, t)) return false;
+  out.assign(d.begin() + t, d.begin() + std::ptrdiff_t(EbpSectionEnd(d, t)));
+  return true;
+}
+
+bool EbpReplaceSection(const Bytes& d, int k, const Bytes& sec, Bytes& out, std::string& err) {
+  uint32_t t = 0;
+  if (!EbpSlot(d, k, t)) return err = "no EBP2 section " + std::to_string(k), false;
+  // The next section keeps the alignment it has now (at most 0x40).
+  const size_t end = EbpSectionEnd(d, t);
+  size_t align = 0x40;
+  while (align > 1 && end % align) align >>= 1;
+  Bytes padded = sec;
+  while ((t + padded.size()) % align) padded.push_back(0);
+  EbpSplice(d, t, std::move(padded), false, 1, out);
+  return true;
 }
 
 bool EncodeUnits(const Bytes& d, const Replacements& rep, RawUnits& out, std::string& err) {

@@ -65,6 +65,9 @@ ModTextMerges MergeModText(const mods::Index& ix, vbf::Archive& archive, Resourc
         std::vector<std::string> errs;
         s.patch = ParsePatch(std::string(raw.begin(), raw.end()), errs);
         for (const auto& er : errs) problem(s.mod + " patch " + er);
+        // Section files sit beside the patch; a missing one is noted by the merge.
+        for (auto& f : s.patch.section_files)
+          f.loaded = ReadHost((std::filesystem::path(e.host).parent_path() / f.path).string(), f.bytes);
       }
     }
     Bytes base;
@@ -73,7 +76,7 @@ ModTextMerges MergeModText(const mods::Index& ix, vbf::Archive& archive, Resourc
       problem(err);
       continue;
     }
-    if (Detect(base) == Kind::kNone) {
+    if (Detect(base) == Kind::kNone && !IsEbp(base)) {
       if (patched) problem("not a text or data file this tool can patch; patch not applied");
       continue;  // a clash between whole binary files: the winner serves
     }
@@ -94,7 +97,7 @@ ModTextMerges MergeModText(const mods::Index& ix, vbf::Archive& archive, Resourc
     }
     rep << "  merge " << path << ": " << mr.changed << " units changed by";
     for (const auto& s : sources) rep << " " << s.mod;
-    rep << " (" << KindName(Detect(base)) << ")\n";
+    rep << " (" << (IsEbp(base) ? "ebp" : KindName(Detect(base))) << ")\n";
     for (const auto& n : mr.notes) {
       rep << "        " << n << "\n";
       if (n.find("skipped") != std::string::npos || n.find("failed") != std::string::npos) ++res.problems;

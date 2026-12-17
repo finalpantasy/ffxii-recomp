@@ -333,7 +333,7 @@ static void KeyedLists() {
     CHECK(p.adds.size() == 2 && p.removes.size() == 2 && p.ops.size() == 1);
     CHECK(p.adds.size() == 2 && p.adds[0].key == "p 1 r my.sword" && p.adds[0].from == "p 1 r 2" &&
           p.adds[1].bytes.size() == 8);
-    CHECK(errs.size() == 6);
+    CHECK(errs.size() == 5 && p.string_removes == std::vector<std::string>{"s 1"});
   }
   std::vector<Bytes> five;
   for (int i = 0; i < 5; ++i) five.push_back(Rec(i));
@@ -568,6 +568,166 @@ static bool ReadFile(const char* p, Bytes& d) {
   return true;
 }
 
+// Word table from entries (padding included).
+static Bytes MakeWords(const std::vector<std::vector<Bytes>>& tables) {
+  std::vector<Bytes> subs;
+  for (const auto& ents : tables) {
+    Bytes sub;
+    Put32(sub, uint32_t(ents.size()));
+    size_t pos = 4 + 4 * (ents.size() + 1);
+    for (const auto& e : ents) Put32(sub, uint32_t(pos)), pos += e.size();
+    Put32(sub, uint32_t(pos));
+    for (const auto& e : ents) sub.insert(sub.end(), e.begin(), e.end());
+    subs.push_back(std::move(sub));
+  }
+  Bytes d;
+  Put32(d, uint32_t(subs.size()));
+  size_t pos = 4 + 4 * (subs.size() + 1);
+  for (const auto& s : subs) Put32(d, uint32_t(pos)), pos += s.size();
+  Put32(d, uint32_t(pos));
+  for (const auto& s : subs) d.insert(d.end(), s.begin(), s.end());
+  return d;
+}
+
+// EBP2 script: section 0 at 0x80 (16 x 0x11), the text (section 2) at 0x90
+// unless `text` is false, then sections 3 and 4 (16 x 0x33 and 16 x 0x44).
+static Bytes MakeEbp(const std::vector<std::string>& strings, bool text = true) {
+  Bytes d(0x80, 0);
+  d[0] = 'E', d[1] = 'B', d[2] = 'P', d[3] = '2';
+  d.insert(d.end(), 16, 0x11);
+  const size_t t = d.size();
+  if (text) {
+    std::vector<Bytes> raw;
+    for (const auto& s : strings) raw.push_back(Z(s));
+    size_t pos = 4 * raw.size();
+    for (const auto& r : raw) {
+      d.push_back(uint8_t(pos)), d.push_back(uint8_t(pos >> 8)), d.push_back(0), d.push_back(0);
+      pos += r.size();
+    }
+    for (const auto& r : raw) d.insert(d.end(), r.begin(), r.end());
+    while (d.size() % 16) d.push_back(0);
+  }
+  const size_t s3 = d.size();
+  d.insert(d.end(), 16, 0x33);
+  const size_t s4 = d.size();
+  d.insert(d.end(), 16, 0x44);
+  Put32At(d, 0x10, 0x80);
+  Put32At(d, 0x18, text ? uint32_t(t) : 0);
+  Put32At(d, 0x1C, uint32_t(s3));
+  Put32At(d, 0x20, uint32_t(s4));
+  return d;
+}
+
+static void SectionsAndRemovals() {
+  std::vector<std::string> errs;
+  const Patch p = ParsePatch(
+      "e 3 0x2 = 0102 ff\n"
+      "e 4 file sec 4.bin\n"
+      "e 2 0 = 00\n"
+      "e 3 1 = 0g\n"
+      "e 4 file x.bin\n"
+      "e 3 = 01\n"
+      "remove s 1\n"
+      "remove w 0 1\n"
+      "remove p 2 s 3\n"
+      "remove q 1\n",
+      errs);
+  CHECK(p.section_edits.size() == 1 && p.section_edits[0].section == 3 && p.section_edits[0].offset == 2 &&
+        p.section_edits[0].bytes == (Bytes{1, 2, 0xFF}));
+  CHECK(p.section_files.size() == 1 && p.section_files[0].section == 4 && p.section_files[0].path == "sec 4.bin");
+  CHECK(errs.size() == 5);  // section 2, bad hex, file twice, no offset, bad remove
+  CHECK(p.string_removes == (std::vector<std::string>{"s 1", "w 0 1", "p 2 s 3"}));
+  std::string err;
+  MergeResult r;
+  RawUnits u;
+  auto U = [&](const Bytes& d) { u.clear(); return Units(d, u, err); };
+
+  // Word padding: unchanged by default, set by trailing {00}s.
+  {
+    const Bytes w = MakeWords({{Bytes{0x20, 0x21, 0, 0}, Bytes{0x22, 0x23, 0, 0, 0, 0, 0, 0}}});
+    CHECK(Detect(w) == Kind::kWords);
+    Bytes out;
+    CHECK(Rebuild(w, {}, out, err) && out == w);
+    CHECK(Rebuild(w, {{"w 0 1", "Xy"}}, out, err) && U(out));
+    CHECK(u["w 0 1"] == (Bytes{0x37, 0x52, 0, 0, 0, 0, 0, 0}));
+    CHECK(Rebuild(w, {{"w 0 1", "Xy{00}{00}"}}, out, err) && U(out));
+    CHECK(u["w 0 1"] == (Bytes{0x37, 0x52, 0, 0}));
+    CHECK(Rebuild(w, {{"w 0 0", "Xy{00}{00}{00}"}}, out, err) && U(out));
+    CHECK(u["w 0 0"] == (Bytes{0x37, 0x52, 0, 0, 0, 0, 0, 0}));
+    CHECK(Merge(w, {PatchSource("a", "remove w 0 0\n")}, r, err) && U(r.out));
+    CHECK(u.size() == 1 && u["w 0 0"] == (Bytes{0x22, 0x23, 0, 0, 0, 0, 0, 0}));
+    CHECK(HasNote(r, "w 0 0: removed by a"));
+  }
+
+  // st2e removals: the paired records go too; removal against an edit.
+  {
+    const Bytes st = MakeSt2({Z("A"), Z("B"), Z("C")});
+    CHECK(Merge(st, {PatchSource("a", "remove s 1\n"), PatchSource("b", "remove s 1\n")}, r, err));
+    CHECK(U(r.out));
+    CHECK(u.count("s 0") && u.count("s 1") && !u.count("s 2") && u["s 1"] == Z("C"));
+    CHECK(u.count("r 1") && !u.count("r 2") && u["r 1"] == (Bytes{2, 0, 0, 0}));
+    CHECK(HasNote(r, "s 1: removed by a, b (identical)"));
+    CHECK(r.changed == 1);
+    CHECK(Merge(st, {PatchSource("a", "remove s 1\n"), PatchSource("b", "s 1 = Bee\n")}, r, err));
+    CHECK(U(r.out) && u.size() == 4);
+    CHECK(HasNote(r, "s 1: removed by a over b's edit (needs-patch)"));
+    CHECK(Merge(st, {PatchSource("b", "s 1 = Bee\n"), PatchSource("a", "remove s 1\n")}, r, err));
+    CHECK(U(r.out) && u["s 1"] == Z("Bee"));
+    CHECK(HasNote(r, "s 1: b's edit kept over a's removal (needs-patch)"));
+    CHECK(Merge(st, {PatchSource("a", "remove s 7\n")}, r, err) && r.out == st);
+    CHECK(HasNote(r, "a: no string 's 7' to remove; removal skipped"));
+  }
+
+  // EBP2 code sections.
+  {
+    const Bytes ebp = MakeEbp({"Hi", "Yo"});
+    CHECK(Detect(ebp) == Kind::kEbp);
+    Bytes s3, s4;
+    CHECK(Merge(ebp, {PatchSource("a", "e 3 2 = aabb\n"), PatchSource("b", "e 3 0x2 = aa bb\ne 4 0 = 01\n")}, r,
+                err));
+    CHECK(r.out.size() == ebp.size() && EbpSection(r.out, 3, s3) && EbpSection(r.out, 4, s4));
+    CHECK(s3[1] == 0x33 && s3[2] == 0xAA && s3[3] == 0xBB && s3[4] == 0x33 && s4[0] == 1 && s4[1] == 0x44);
+    CHECK(HasNote(r, "e 3: a, b (identical)"));
+    CHECK(r.changed == 2);
+    CHECK(Merge(ebp, {PatchSource("a", "e 3 0 = 01\n"), PatchSource("b", "e 3 0 = 02\ne 3 15 = 0102\n")}, r,
+                err));
+    CHECK(EbpSection(r.out, 3, s3) && s3[0] == 1);
+    CHECK(HasNote(r, "e 3: a over b (priority)"));
+    CHECK(HasNote(r, "b: 'e 3 15 = 0102' is past the end of the 16-byte section; skipped"));
+    // A larger section file moves the sections after it; text edits still apply.
+    Source a = PatchSource("a", "e 3 file s3.bin\ne 3 1 = 99\nremove s 0\ns 1 = Longer text here\n");
+    a.patch.section_files[0].loaded = true;
+    a.patch.section_files[0].bytes = Bytes(40, 0x77);
+    CHECK(Merge(ebp, {a, PatchSource("c", "e 3 0 = 05\n"), PatchSource("d", "e 4 0 = 06\n")}, r, err));
+    CHECK(EbpSection(r.out, 0, s3) && s3 == Bytes(16, 0x11));
+    CHECK(EbpSection(r.out, 3, s3) && s3.size() >= 40 && s3[0] == 0x77 && s3[1] == 0x99 && s3[39] == 0x77);
+    CHECK(EbpSection(r.out, 4, s4) && s4.size() == 16 && s4[0] == 6 && s4[1] == 0x44);
+    CHECK(U(r.out) && u.size() == 1 && u.count("s 0"));
+    CHECK(HasNote(r, "e 3: a's section over c (needs-patch)"));
+    CHECK(HasNote(r, "s 0: removed by a"));
+    Source m = PatchSource("m", "e 3 file gone.bin\n");
+    CHECK(Merge(ebp, {m}, r, err) && r.out == ebp);
+    CHECK(HasNote(r, "m: e 3: file 'gone.bin' not found; skipped"));
+    // A whole copy's changed section counts as its section file.
+    Bytes copy = ebp;
+    copy[0xA0] = 0x55;
+    Source w;
+    w.mod = "w";
+    w.has_file = true;
+    w.file = copy;
+    CHECK(Merge(ebp, {w, PatchSource("b", "s 0 = Hey\n")}, r, err));
+    CHECK(EbpSection(r.out, 3, s3) && s3[0] == 0x55 && U(r.out) && u["s 0"] == Enc("Hey"));
+    // No text section: code edits still merge.
+    const Bytes code = MakeEbp({}, false);
+    CHECK(Detect(code) == Kind::kNone && IsEbp(code));
+    CHECK(Merge(code, {PatchSource("a", "e 4 1 = 07\n")}, r, err));
+    CHECK(EbpSection(r.out, 4, s4) && s4[1] == 7 && s4[0] == 0x44);
+    // Not an EBP2 file.
+    CHECK(Merge(MakeSt2({Z("A")}), {PatchSource("a", "e 3 0 = 01\n")}, r, err));
+    CHECK(HasNote(r, "a: 'e' lines apply only to EBP2 scripts; skipped"));
+  }
+}
+
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   // --apply <in> <out> <key> <text> [<key> <text>...]: for cross-checks with ff12text.py.
@@ -595,6 +755,7 @@ int main(int argc, char** argv) {
   Merging();
   KeyedLists();
   ResourceIds();
+  SectionsAndRemovals();
   int files = 0, texts = 0, units = 0, records = 0, tables = 0;
   for (int i = 1; i < argc; ++i) {
     Bytes d;
