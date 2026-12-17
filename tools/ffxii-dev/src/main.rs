@@ -5,6 +5,7 @@
 mod cheat;
 mod mcp;
 mod analysis;
+mod dxbc;
 mod recap;
 mod scenario;
 mod sheet;
@@ -21,6 +22,10 @@ pub const DEFAULT_PORT: u16 = 7750;
 
 const USAGE: &str = "\
 ffxii-dev [--port N] <command> ...   (port: --port, FFXII_DEVPORT, or 7750)
+
+DXBC shaders (offline):
+  dxbc <file|dir> [--out DIR] [--grep TEXT]
+                               fxc-style disassembly of sh-*.dxbc (FFXII_D3D_DUMP_SHADERS=1); --grep keeps shaders containing TEXT
 
 Session recap (offline):
   recap <transcript.jsonl> [--max 12]
@@ -649,6 +654,7 @@ fn main() {
         "strip" => analysis::strip(&args),
         "scenario" => scenario::run(port, &args),
         "recap" => recap::run(&args),
+        "dxbc" => dxbc::run(&args),
         "sheet" => sheet::sheet(&args),
         "passes" => sheet::passes(&args),
         "mcp" => {

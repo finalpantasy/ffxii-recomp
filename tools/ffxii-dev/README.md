@@ -254,3 +254,14 @@ Reads a Claude Code transcript (`~/.claude/projects/<project>/<session>.jsonl`) 
 (first user message), files edited (by edit count), commit messages, build/test commands with
 ok/FAIL (a heuristic: error text in the output), other tool errors, and the last assistant message
 with its "open"-looking lines. It is plain text extraction, no model, so read FAIL lines as hints.
+
+## DXBC disassembly
+
+```
+ffxii-dev dxbc <file|dir> [--out DIR] [--grep TEXT]
+```
+
+Disassembles `sh-<stage>-<hash>.dxbc` blobs (`FFXII_D3D_DUMP_SHADERS=1` writes them; the hash matches
+the pass log's `vs`/`ps` columns) with the system `d3dcompiler_47.dll`, fxc style with instruction
+numbers. A directory prints line counts, or writes `<name>.dxbc.txt` files with `--out`; `--grep`
+keeps only shaders whose listing contains the text (e.g. a constant buffer or `discard`).
