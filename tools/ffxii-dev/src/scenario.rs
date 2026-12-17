@@ -59,7 +59,7 @@ fn find_ini(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn patch_ini(data: &Path, fps: u32) -> Result<usize, String> {
+fn patch_ini(data: &Path, fps: u32, extra: &[(String, String)]) -> Result<usize, String> {
     let mut v = Vec::new();
     find_ini(data, &mut v);
     for p in &v {
@@ -68,6 +68,8 @@ fn patch_ini(data: &Path, fps: u32) -> Result<usize, String> {
         for l in t.lines() {
             if l.starts_with("FrameLimit=") {
                 o.push_str(&format!("FrameLimit={fps}\n"));
+            } else if let Some((k, v)) = extra.iter().find(|(k, _)| l.starts_with(&format!("{k}="))) {
+                o.push_str(&format!("{k}={v}\n"));
             } else if l.starts_with("Language=") {
                 o.push_str("Language=us\n");
             } else {
@@ -96,6 +98,8 @@ pub fn run(port: u16, args: &[String]) -> Result<String, String> {
     let (mut capture_at, mut shaders) = (None::<f64>, false);
     let mut orbit = 0.0f64;
     let mut orbit_deg = 0.0f64;
+    let (mut bench_secs, mut bench_settle) = (0.0f64, 8u64);
+    let mut inis = Vec::<(String, String)>::new();
     let mut i = 1;
     while i < args.len() {
         let flag = args[i].as_str();
@@ -117,6 +121,17 @@ pub fn run(port: u16, args: &[String]) -> Result<String, String> {
             "--map" => map = Some(v),
             "--orbit" => orbit = v.parse::<f64>().map_err(|_| "bad --orbit")?,
             "--orbit-deg" => orbit_deg = v.parse::<f64>().map_err(|_| "bad --orbit-deg")?,
+            "--bench" => bench_secs = v.parse::<f64>().map_err(|_| "bad --bench")?,
+            "--bench-settle" => bench_settle = num(&v)?,
+            "--ini" => {
+                let (k, val) = v.split_once('=').ok_or("--ini K=V")?;
+                inis.push((k.into(), val.into()));
+            }
+            "--res" => {
+                let (w, h) = v.split_once('x').ok_or("--res WxH")?;
+                inis.push(("Resolution".into(), format!("{w}*{h}")));
+                inis.push(("WindowSize".into(), format!("{w}*{h}")));
+            }
             "--story" => story = Some(num(&v)? as u32),
             "--story-addr" => story_addr = v,
             "--shots" => shots = num(&v)? as u32,
@@ -145,7 +160,7 @@ pub fn run(port: u16, args: &[String]) -> Result<String, String> {
     }
     std::fs::remove_dir_all(&run).ok();
     std::fs::create_dir_all(&run).map_err(|e| e.to_string())?;
-    let n = patch_ini(&data, fps)?;
+    let n = patch_ini(&data, fps, &inis)?;
     eprintln!("data copied ({n} GameSetting.ini patched, FrameLimit {fps})");
 
     let mut o = LaunchOpts { secs, keep_settings: true, ..Default::default() };
@@ -214,6 +229,15 @@ pub fn run(port: u16, args: &[String]) -> Result<String, String> {
             c.req("pad 0 0 0 0 0", None)?;
             drop(c);
             std::thread::sleep(Duration::from_secs(1));
+        }
+        if bench_secs > 0.0 {
+            if let Some(h) = warp.take() {
+                warp_res = Some(h.join());
+            }
+            std::thread::sleep(Duration::from_secs(bench_settle));
+            let s = crate::bench::sample(port, bench_secs)?;
+            let tsv: String = s.iter().map(|(t, f)| format!("{t:.3}\t{f}\n")).collect();
+            std::fs::write(run.join("bench.tsv"), tsv).map_err(|e| e.to_string())?;
         }
         let mut made = Vec::new();
         for k in 1..=shots {

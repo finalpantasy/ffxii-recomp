@@ -19,6 +19,7 @@ mod pbrmaps;
 mod texpack;
 mod recap;
 mod scenario;
+mod bench;
 mod sheet;
 mod walk;
 
@@ -685,6 +686,7 @@ fn main() {
         "datadiff" => datadiff::run(&args),
         "classic" => classic::run(&args),
         "nexus" => nexus::run(&args),
+        "bench" => bench::run(port, &args),
         "vbf-extract" if args.len() >= 2 => {
             let v = args.get(2).map(|s| s.as_str()).unwrap_or(datadiff::DEFAULT_VBF);
             let r = vbf::Vbf::open(v).and_then(|mut x| x.read(&args[0])).and_then(|b| std::fs::write(&args[1], b).map_err(|e| e.to_string()));
