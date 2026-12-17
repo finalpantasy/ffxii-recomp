@@ -24,6 +24,7 @@ gtx-framegraph = { path = "crates/framegraph" }
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 gtx-farm = { path = "crates/farm" }
 =======
 gtx-inspector = { path = "crates/inspector" }
@@ -34,6 +35,9 @@ gtx-assetlab = { path = "crates/assetlab" }
 =======
 gtx-perflab = { path = "crates/perflab" }
 >>>>>>> refs/heads/claude/gtx-perflab-7b6827
+=======
+gtx-evscript = { path = "crates/evscript" }
+>>>>>>> refs/heads/claude/gtx-evscript-b23b61
 
 [profile.release]
 opt-level = 3

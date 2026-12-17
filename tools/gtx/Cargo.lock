@@ -94,7 +94,11 @@ version = "0.1.0"
 dependencies = [
  "gtx-assetlab",
  "gtx-core",
+<<<<<<< HEAD
  "gtx-farm",
+=======
+ "gtx-evscript",
+>>>>>>> refs/heads/claude/gtx-evscript-b23b61
  "gtx-framegraph",
  "gtx-hooks-audit",
  "gtx-importwatch",
@@ -127,11 +131,18 @@ dependencies = [
 ]
 
 [[package]]
+<<<<<<< HEAD
 name = "gtx-farm"
 version = "0.1.0"
 dependencies = [
  "gtx-core",
  "gtx-perfdiff",
+=======
+name = "gtx-evscript"
+version = "0.1.0"
+dependencies = [
+ "gtx-core",
+>>>>>>> refs/heads/claude/gtx-evscript-b23b61
  "serde_json",
 ]
 
