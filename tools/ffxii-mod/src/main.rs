@@ -18,6 +18,7 @@ mod equip;
 mod gui;
 mod gui_balance;
 mod gui_board;
+mod gui_place;
 mod gui_equip;
 mod gui_save;
 mod save;

@@ -33,7 +33,7 @@ const TABS: &[(Tab, &str, &str)] = &[
     (Tab::Equipment, "Equipment", "Optimize each character's gear"),
     (Tab::Licenses, "License Board", "Move licenses and change their cost"),
     (Tab::Balancer, "Balancer", "Enemies, EXP, LP and prices"),
-    (Tab::Placement, "Placement", "Put chests and items anywhere"),
+    (Tab::Placement, "Placement", "Move chests, choose what they hold"),
 ];
 
 /// One finished operation: (job tag, result).
@@ -73,6 +73,7 @@ pub struct Studio {
     pub(crate) eq: crate::gui_equip::EquipUi,
     pub(crate) lb: crate::gui_board::BoardUi,
     pub(crate) bal: crate::gui_balance::BalanceUi,
+    pub(crate) pl: crate::gui_place::PlaceUi,
     shot: Option<(String, u32)>,
     shot_img: Arc<Mutex<Option<Arc<egui::ColorImage>>>>,
     started: bool,
@@ -247,6 +248,7 @@ impl Studio {
             eq: crate::gui_equip::EquipUi::default(),
             lb: crate::gui_board::BoardUi::default(),
             bal: crate::gui_balance::BalanceUi::default(),
+            pl: crate::gui_place::PlaceUi::default(),
             shot,
             shot_img: Arc::new(Mutex::new(None)),
             started: false,
@@ -337,6 +339,7 @@ impl Studio {
             }
             "board_show" | "board_edit" | "license_cost" => crate::gui_board::finish(self, &tag, v),
             "balance_show" | "balance_save" => crate::gui_balance::finish(self, &tag, v),
+            "chest_maps" | "map_chests" | "chest_place" => crate::gui_place::finish(self, &tag, v),
             t if t.starts_with("save_eq") => crate::gui_equip::finish(self, t, v),
             t if t.starts_with("save") => crate::gui_save::finish(self, t, v),
             _ => {}
@@ -562,13 +565,6 @@ impl Studio {
         }
     }
 
-    fn later_tab(&mut self, ui: &mut egui::Ui, title: &str, what: &str) {
-        heading(ui, title, what);
-        card(ui, |ui| {
-            ui.label(RichText::new("Coming next in this build of Mod Studio.").color(MUTED));
-        });
-    }
-
     fn shoot(&mut self, ctx: &egui::Context) {
         let Some((path, frames)) = self.shot.as_mut() else { return };
         *frames += 1;
@@ -706,7 +702,7 @@ impl eframe::App for Studio {
             Tab::Equipment => { egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| crate::gui_equip::equip_tab(self, ui)); }
             Tab::Licenses => crate::gui_board::board_tab(self, ui),
             Tab::Balancer => { egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| crate::gui_balance::balance_tab(self, ui)); }
-            Tab::Placement => self.later_tab(ui, "Placement", "Put any chest or item anywhere on a map."),
+            Tab::Placement => crate::gui_place::place_tab(self, ui),
         });
     }
 }

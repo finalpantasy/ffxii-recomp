@@ -72,6 +72,9 @@ pub fn catalog() -> Vec<(&'static str, &'static str, Value)> {
         ("board_edit", "Edit a license board in a mod: moves [{from:[x,y], to:[x,y]}] swap two cells (an empty target is a move), set [{x, y, license}] places a license (id, name or null to clear). Writes the whole board file; reports licenses cut off from the rest.", s(json!({"mod": str_("mod id"), "board": json!({"type": "integer"}), "moves": json!({"type": "array"}), "set": json!({"type": "array"})}), &["mod", "board"])),
         ("license_cost", "Set the LP cost of licenses in a mod: costs [{license, cost}] (license id or name, cost 0-255). Operation patches, so they merge with other mods.", s(json!({"mod": str_("mod id"), "costs": json!({"type": "array"})}), &["mod", "costs"])),
         ("equip_set", "Equip one character by hand: weapon, offhand, head, body, accessory (name, hex id, or \"none\"; omitted slots stay). Checks stock, licenses, shields and ammunition, then writes (backs the save up first).", s(json!({"save": str_("save path"), "character": str_("0-5 or a name"), "weapon": str_("item"), "offhand": str_("item"), "head": str_("item"), "body": str_("item"), "accessory": str_("item")}), &["save", "character"])),
+        ("chest_maps", "Maps that have treasure chests, with how many each has and how many the mod changes.", s(json!({"mod": str_("mod id (optional)")}), &[])),
+        ("map_chests", "The chests of one map as the mod has them: position in world units (x, z; orig_x, orig_z), spawn and gil chances, items.", s(json!({"map": str_("map name, e.g. gol_a01"), "mod": str_("mod id (optional)")}), &["map"])),
+        ("chest_place", "Move or refill one chest in a mod: x, z (world units), spawn and gil_chance (%), items and armlet [2 items: name, hex id or none], reset: true starts from the original. Rewrites that map's chest patch only.", s(json!({"mod": str_("mod id"), "map": str_("map name"), "slot": json!({"type": "integer"}), "x": json!({"type": "number"}), "z": json!({"type": "number"}), "spawn": json!({"type": "integer"}), "gil_chance": json!({"type": "integer"}), "items": arr("two items"), "armlet": arr("two Diamond Armlet items"), "reset": json!({"type": "boolean"})}), &["mod", "map", "slot"])),
         ("balance", "Global balance multipliers in a mod, as percentages (100 = unchanged): enemy_hp, enemy_strength, xp, lp (a runtime Luau script, also adjustable in the launcher and in-game Mods menu) and prices (operation patches on shop prices). Omitted values keep the mod's current ones; show: true only reads them.", s(json!({"mod": str_("mod id"), "show": json!({"type": "boolean"}), "enemy_hp": json!({"type": "integer"}), "enemy_strength": json!({"type": "integer"}), "xp": json!({"type": "integer"}), "lp": json!({"type": "integer"}), "prices": json!({"type": "integer"})}), &["mod"])),
         ("archive_find", "Search the archive for a byte pattern (research: where does the game keep this data?). Returns file and offset of each hit.", s(json!({"hex": str_("bytes as hex, spaces allowed"), "glob": str_("archive path glob (default ps2data/image/ff12/*)"), "limit": json!({"type": "integer"})}), &["hex"])),
     ]
@@ -283,24 +286,7 @@ pub fn call(ctx: &mut Ctx, op: &str, a: &Value) -> Result<Value, String> {
             mods.require(&m)?;
             let logic = Logic::load(arg("logic").as_deref())?;
             let orig = load_chests(ctx)?;
-            let mut now = orig.clone();
-            let mut lines = 0;
-            for mc in &mut now {
-                for l in ctx.mods()?.read_patch_lines(&m, &mc.path) {
-                    let w: Vec<&str> = l.split_whitespace().collect();
-                    if w.len() >= 5 && w[0] == "e" && w[1] == "0" && w[3] == "=" {
-                        let off = items::parse_int(w[2]).ok_or("bad offset in patch")? as usize;
-                        let hex: String = w[4..].concat();
-                        let bytes: Vec<u8> = (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap_or(0)).collect();
-                        if let Some(c) = mc.chests.iter_mut().find(|c| c.off == off) {
-                            if bytes.len() == chests::REC {
-                                *c = decode_record(off, &bytes);
-                                lines += 1;
-                            }
-                        }
-                    }
-                }
-            }
+            let (now, lines) = mod_chests(ctx, &m)?;
             let problems = rando::verify(&orig, &now, &logic);
             Ok(json!({"mod": m, "chest_lines": lines, "lockout_check": if problems.is_empty() { "passed" } else { "failed" }, "problems": problems}))
         }
@@ -442,6 +428,7 @@ pub fn call(ctx: &mut Ctx, op: &str, a: &Value) -> Result<Value, String> {
         }
         "boards_list" | "board_show" | "board_edit" | "license_cost" => board_op(ctx, op, a),
         "balance" => balance_op(ctx, a),
+        "chest_maps" | "map_chests" | "chest_place" => placement_op(ctx, op, a),
         "equip_set" => {
             let mut s = crate::save::SaveFile::open(std::path::Path::new(&need("save")?))?;
             let c = character(a.get("character"))?;
@@ -594,11 +581,21 @@ fn write_chest_patches(ctx: &mut Ctx, m: &str, orig: &[MapChests], now: &[MapChe
     let d = mods.require(m)?;
     // a re-run replaces the previous randomizer output
     let _ = std::fs::remove_dir_all(d.join("patch").join("ps2data/plan_master"));
+    write_map_patches(ctx, m, orig, now)
+}
+
+/// Rewrite the chest patch of each given map from scratch (a map with no changes left loses its patch files).
+fn write_map_patches(ctx: &mut Ctx, m: &str, orig: &[MapChests], now: &[MapChests]) -> Result<(usize, usize, Vec<String>), String> {
+    let d = ctx.mods()?.require(m)?;
+    let mods = ctx.mods()?;
     let g = ctx.game()?;
     let (mut files, mut lines, mut skipped) = (0, 0, vec![]);
     for (a, b) in orig.iter().zip(now) {
         let changed: Vec<(&Chest, &Chest)> = a.chests.iter().zip(&b.chests).filter(|(x, y)| x != y).collect();
         if changed.is_empty() {
+            for lang in game::LANGS {
+                let _ = std::fs::remove_file(d.join("patch").join(format!("{}.txt", a.path.replacen("/in/", &format!("/{lang}/"), 1))));
+            }
             continue;
         }
         for lang in game::LANGS {
@@ -611,7 +608,7 @@ fn write_chest_patches(ctx: &mut Ctx, m: &str, orig: &[MapChests], now: &[MapChe
                 skipped.push(format!("{path}: no section 0"));
                 continue;
             };
-            let mut out = vec![format!("# ffxii-mod treasure randomizer: {} chest(s) in {}", changed.len(), a.map)];
+            let mut out = vec![format!("# ffxii-mod chests: {} changed in {}", changed.len(), a.map)];
             let mut ok = true;
             for (x, y) in &changed {
                 // Same offset as in/ in most copies; a few languages move section 0 data, so look the record up.
@@ -860,4 +857,123 @@ fn balance_op(ctx: &mut Ctx, a: &Value) -> Result<Value, String> {
         mods.set_patch_lines(&m, t, &pl)?;
     }
     Ok(json!({"mod": m, "values": cur, "price_records": pl.len(), "sliders": balance::describe()}))
+}
+
+/// Every map's chests as a mod has them (its `e 0` patch lines over the original), and the number of records it changes.
+fn mod_chests(ctx: &mut Ctx, m: &str) -> Result<(Vec<MapChests>, usize), String> {
+    let mut now = load_chests(ctx)?;
+    let mut lines = 0;
+    for mc in &mut now {
+        for l in ctx.mods()?.read_patch_lines(m, &mc.path) {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            if w.len() >= 5 && w[0] == "e" && w[1] == "0" && w[3] == "=" {
+                let off = items::parse_int(w[2]).ok_or("bad offset in patch")? as usize;
+                let hex: String = w[4..].concat();
+                let bytes: Vec<u8> = (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap_or(0)).collect();
+                if let Some(c) = mc.chests.iter_mut().find(|c| c.off == off) {
+                    if bytes.len() == chests::REC {
+                        *c = decode_record(off, &bytes);
+                        lines += 1;
+                    }
+                }
+            }
+        }
+    }
+    Ok((now, lines))
+}
+
+/// Placement: chest_maps, map_chests and chest_place. Positions are world units (the record holds tenths).
+fn placement_op(ctx: &mut Ctx, op: &str, a: &Value) -> Result<Value, String> {
+    let m = a.get("mod").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+    let orig = load_chests(ctx)?;
+    let now = match &m {
+        Some(m) if ctx.mods()?.dir(m).is_ok_and(|d| d.exists()) => mod_chests(ctx, m)?.0,
+        _ => orig.clone(),
+    };
+    let find = |maps: &[MapChests], name: &str| maps.iter().position(|x| x.map.eq_ignore_ascii_case(name));
+    match op {
+        "chest_maps" => Ok(Value::Array(
+            orig.iter()
+                .zip(&now)
+                .map(|(o, n)| json!({"map": o.map, "chests": o.chests.len(), "changed": o.chests.iter().zip(&n.chests).filter(|(x, y)| x != y).count()}))
+                .collect(),
+        )),
+        "map_chests" => {
+            let name = a.get("map").and_then(Value::as_str).ok_or("map is required")?;
+            let k = find(&orig, name).ok_or(format!("no chests in map '{name}'"))?;
+            let nm = ctx.game()?.namer();
+            let v: Vec<Value> = orig[k]
+                .chests
+                .iter()
+                .zip(&now[k].chests)
+                .map(|(o, c)| {
+                    let mut j = chests::to_json(c, &nm);
+                    j["x"] = json!(c.x as f64 / 10.0);
+                    j["z"] = json!(c.z as f64 / 10.0);
+                    j["orig_x"] = json!(o.x as f64 / 10.0);
+                    j["orig_z"] = json!(o.z as f64 / 10.0);
+                    j["changed"] = json!(o != c);
+                    j
+                })
+                .collect();
+            Ok(json!({"map": orig[k].map, "chests": v}))
+        }
+        "chest_place" => {
+            let m = m.ok_or("mod is required")?;
+            let name = a.get("map").and_then(Value::as_str).ok_or("map is required")?;
+            let k = find(&orig, name).ok_or(format!("no chests in map '{name}'"))?;
+            let slot = a.get("slot").and_then(Value::as_u64).ok_or("slot is required")? as u8;
+            let i = orig[k].chests.iter().position(|c| c.slot == slot).ok_or(format!("{name} has no chest {slot}"))?;
+            ctx.mods()?.ensure(&m, Some("Chest placement"), Some("content"), Some("Chests moved or refilled with ffxii-mod"))?;
+            let mut map = now[k].clone();
+            let c = &mut map.chests[i];
+            if a.get("reset").and_then(Value::as_bool) == Some(true) {
+                *c = orig[k].chests[i].clone();
+            }
+            let pos = |key: &str| -> Result<Option<i16>, String> {
+                match a.get(key) {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(v) => {
+                        let f = v.as_f64().ok_or(format!("{key}: a number"))?;
+                        if !(-3276.0..=3276.0).contains(&f) {
+                            return Err(format!("{key}: -3276 to 3276"));
+                        }
+                        Ok(Some((f * 10.0).round() as i16))
+                    }
+                }
+            };
+            if let Some(x) = pos("x")? {
+                c.x = x;
+            }
+            if let Some(z) = pos("z")? {
+                c.z = z;
+            }
+            for (key, field) in [("spawn", &mut c.spawn), ("gil_chance", &mut c.gil_chance)] {
+                if let Some(v) = a.get(key).and_then(Value::as_u64) {
+                    *field = v.min(100) as u8;
+                }
+            }
+            for (key, field) in [("items", 0usize), ("armlet", 1)] {
+                if let Some(arr) = a.get(key).and_then(Value::as_array) {
+                    for (j, v) in arr.iter().take(2).enumerate() {
+                        let s = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
+                        let id = if s.eq_ignore_ascii_case("none") || s.is_empty() { 0xFFFF } else { ctx.game()?.resolve(&s)? };
+                        if !chests::valid_item(id) {
+                            return Err(format!("{key}: {s} cannot go in a chest"));
+                        }
+                        let c = &mut map.chests[i];
+                        if field == 0 { c.items[j] = id } else { c.armlet[j] = id }
+                    }
+                }
+            }
+            let w = write_map_patches(ctx, &m, &orig[k..k + 1], std::slice::from_ref(&map))?;
+            let nm = ctx.game()?.namer();
+            let c = &map.chests[i];
+            let mut j = chests::to_json(c, &nm);
+            j["x"] = json!(c.x as f64 / 10.0);
+            j["z"] = json!(c.z as f64 / 10.0);
+            Ok(json!({"mod": m, "map": map.map, "chest": j, "patch_files": w.0, "skipped": w.2}))
+        }
+        _ => unreachable!(),
+    }
 }
