@@ -193,17 +193,37 @@ pub fn build(root: &Path) -> Result<(String, Vec<Row>), String> {
     // Entries: every lifted function (the generated table), else functions.tsv.
     let mut entries: BTreeSet<u32> = funcs.iter().map(|f| f.entry).collect();
     let mut from_table = 0;
+    // XMM-clean flags: the lifter writes `kXmmClean[i]` for row i of `kLiftedFunctions` in table.cpp.
+    let mut table_order: Vec<u32> = Vec::new();
+    let mut table_clean: Option<BTreeSet<u32>> = None;
     if let Some(g) = gen_dir(root) {
         if let Ok(t) = std::fs::read_to_string(g.join("table.cpp")) {
+            let flags = xmm_clean_flags(&t);
+            // kLiftedFunctions rows are the entries; kLiftedBodies (replace bodies) follows and is not.
+            let mut in_fns = false;
             for l in t.lines() {
+                if l.contains("kLiftedFunctions[] = {") {
+                    in_fns = true;
+                } else if in_fns && l.starts_with("};") {
+                    in_fns = false;
+                }
+                if !in_fns {
+                    continue;
+                }
                 if let Some(rest) = l.trim().strip_prefix("{0x") {
                     if let Some(v) = rest.get(..8).and_then(parse_va) {
                         if entries.insert(v) {
                             from_table += 1;
                         }
                         row(&mut rows, v).sources.insert("table".into());
+                        table_order.push(v);
                     }
                 }
+            }
+            if !flags.is_empty() && flags.len() == table_order.len() {
+                table_clean = Some(table_order.iter().zip(&flags).filter(|(_, &c)| c).map(|(&v, _)| v).collect());
+            } else if !flags.is_empty() {
+                eprintln!("hookpoints: kXmmClean has {} flags but the table has {} rows; xmm_clean left unknown", flags.len(), table_order.len());
             }
         }
     }
@@ -274,9 +294,11 @@ pub fn build(root: &Path) -> Result<(String, Vec<Row>), String> {
             }
         }
     }
-    // Optional XMM-clean list: one VA per line (from a lifter report).
-    if let Ok(t) = std::fs::read_to_string(root.join("analysis/maps/xmm-clean.tsv")) {
-        let clean: BTreeSet<u32> = t.lines().filter_map(|l| parse_va(l.split('\t').next().unwrap_or(""))).collect();
+    // XMM-clean list: an optional override file (one VA per line), else the lifter's own table.
+    let override_clean: Option<BTreeSet<u32>> = std::fs::read_to_string(root.join("analysis/maps/xmm-clean.tsv"))
+        .ok()
+        .map(|t| t.lines().filter_map(|l| parse_va(l.split('\t').next().unwrap_or(""))).collect());
+    if let Some(clean) = override_clean.or(table_clean) {
         for &e in &entries {
             row(&mut rows, e).xmm_clean = Some(clean.contains(&e));
         }
@@ -441,6 +463,14 @@ fn instruction_start(gen: &Path, va: u32) -> Result<bool, String> {
         }
     });
     Ok(found.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+/// The `kXmmClean[]` initializer of a generated table.cpp as booleans (empty when absent).
+fn xmm_clean_flags(table: &str) -> Vec<bool> {
+    let Some(i) = table.find("const bool kXmmClean[] = {") else { return Vec::new() };
+    let body = &table[i + "const bool kXmmClean[] = {".len()..];
+    let body = &body[..body.find("};").unwrap_or(body.len())];
+    body.split(|c: char| !c.is_ascii_digit()).filter(|t| !t.is_empty()).map(|t| t != "0").collect()
 }
 
 pub struct AddResult {
