@@ -147,6 +147,7 @@ Format notes: [VBF archive](analysis/formats/vbf.md), [game text](analysis/forma
 - Open content formats and a total-conversion layer: new maps, enemies, abilities and game modes without the campaign's rules.
 - Linux and Steam Deck builds.
 - Subtitle and UI text options: HD and UI fonts, text size, colors, outlines and background boxes for better readability.
+- Controller button art: HD Xbox, PlayStation and Nintendo button icons as a mod, chosen in Config > Controls, the launcher or the Mods menu.
 - Ports of popular existing mods, rewritten on the new mod API.
 - Much later: online co-op.
 
