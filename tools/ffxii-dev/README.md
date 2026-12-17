@@ -232,7 +232,7 @@ ffxii-dev strip <dir|img...> [--match s] [--cols 4] [--cell 480] [--out f.png]  
 
 ## Model viewer
 
-`view open --data DIR` starts the game in Dalmasca Westersand by day (map 0EC) at 2560x1440 with an orbit camera and the HUD hidden. `view set yaw=180 pitch=8 dist=3 height=1` moves the camera around the target (`view target player|<actor hex>|x,y,z`), `view shot out.png` grabs one clean frame and `view turntable --n 8 --out sheet.png` a labeled ring of views. `view solo NAME` leaves one party member (`view party` restores) and `view reload` warps back into the map so edited files load again (`--mods DIR` with mods watch; textures already in memory do not refresh yet). MCP `game_view` returns shot and turntable images. Details: `analysis/model-viewer.md`.
+`view open --data DIR` starts the game in Dalmasca Westersand by day (map 0EC) at 2560x1440 with an orbit camera and the HUD hidden. `view set yaw=180 pitch=8 dist=3 height=1` moves the camera around the target (`view target player|<actor hex>|x,y,z`), `view shot out.png` grabs one clean frame and `view turntable --n 8 --out sheet.png` a labeled ring of views. `view solo NAME` leaves one party member (`view party` restores) and `view reload` warps back into the map so edited files load again (`--mods DIR` with mods watch; texture edits show live without it). MCP `game_view` returns shot and turntable images. Details: `analysis/model-viewer.md`.
 
 ## Scenario launcher
 

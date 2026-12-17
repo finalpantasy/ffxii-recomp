@@ -52,11 +52,8 @@ HUD hidden, and `view turntable --n 8` produced eight views around the leader at
 steps (faces at 180, backs at 0), no FATAL.
 `view solo` left one party member plus the story guest; `view party` restored the lineup.
 `view reload` warped back in 1.4 s with the viewer state kept, no FATAL (run `gfxab/view2`).
+Texture edits show live (2026-12-17, SwARc 0083): with mods watch on (`view open` turns it on) every texture is hashed even while no replacement exists, and each mods-folder change makes loaded textures look their hash up again at their next bind. A texture mod copied into the mods folder during the run showed on the character about 8 s later with no warp (run `gfxab/view3`, before, live, after `view reload`; the test files invert alpha too, so the body drew see-through). `view reload` is for other edited files (models, scripts, data), which load when the map loads again. Edited files under the same name load again too (the loaded-file cache is dropped on each change).
 
 ## Open
 
-- `view reload` does not refresh textures the game already holds: a texture mod added during
-  the run (inverted test textures, logged as registered by mods watch) did not show after the
-  same-map warp. Character textures stay resident; a refresh needs the texture cache to drop and
-  re-create them (or a map change that unloads the characters). Restarting the run works.
 - Turntable shots run with the game running (idle animation moves between views).

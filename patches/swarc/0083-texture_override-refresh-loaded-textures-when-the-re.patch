@@ -1,0 +1,123 @@
+From d2bb50361cbd156f52dc420f97a425e92758f1f1 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 08:58:42 -0500
+Subject: [PATCH] texture_override: refresh loaded textures when the
+ replacement set changes (D3d11TrackTextures, TEX_TRACK)
+
+---
+ .../win32/src/win32/texture_override.cpp      | 33 ++++++++++++++++++-
+ platforms/win32/src/win32/texture_override.h  |  4 +++
+ 2 files changed, 36 insertions(+), 1 deletion(-)
+
+diff --git a/platforms/win32/src/win32/texture_override.cpp b/platforms/win32/src/win32/texture_override.cpp
+index b78a220..486ed6d 100644
+--- a/platforms/win32/src/win32/texture_override.cpp
++++ b/platforms/win32/src/win32/texture_override.cpp
+@@ -216,6 +216,7 @@ struct TexState {
+   // Replacements bound before: kept alive until the texture dies, so a view
+   // pointer another thread just read stays valid. At most kMaxChanges + 1.
+   std::vector<std::shared_ptr<TexReplacement>> history;
++  uint32_t dirs_gen = 0;  // g_dirs_gen when rep and comp were looked up
+ };
+ 
+ struct TexView {
+@@ -238,7 +239,11 @@ struct Config {
+   std::string dump;
+   std::unordered_set<uint64_t> dumped;
+   std::atomic<bool> enabled{false};
++  bool track = false;  // D3d11TrackTextures: hash every texture even with no replacement yet
+ };
++// Bumped whenever the replacement set changes (mod hot reload); textures whose lookup is
++// older look their hash up again at their next bind.
++std::atomic<uint32_t> g_dirs_gen{1};
+ Config& Cfg() {
+   static Config c;
+   return c;
+@@ -300,7 +305,7 @@ void ScanLocked(Config& c) {
+         c.files[CompanionKind(stem)].emplace(h, p.string());  // keeps the higher-priority dir
+     }
+   }
+-  c.enabled = !c.dump.empty() || !c.files[0].empty() || !c.files[1].empty() ||
++  c.enabled = c.track || Env("TEX_TRACK") != nullptr || !c.dump.empty() || !c.files[0].empty() || !c.files[1].empty() ||
+               !c.files[2].empty();
+   if (LogOn())
+     std::fprintf(stderr, "[tex] %zu replacement(s), %zu _orm and %zu _h companion(s) in %zu dir(s)%s%s\n",
+@@ -517,6 +522,8 @@ std::shared_ptr<TexReplacement> Lookup(int kind, uint64_t hash, ID3D11Device* de
+   return rep;
+ }
+ 
++void Rebind(TexState& s);
++
+ // Caller holds s.mu. mip0 is pitched; rows past the format's row size are ignored.
+ void Resolve(TexState& s, const uint8_t* mip0, size_t pitch) {
+   if (s.is_volatile) return;
+@@ -548,6 +555,13 @@ void Resolve(TexState& s, const uint8_t* mip0, size_t pitch) {
+   s.hash = hash;
+   s.hashed = true;
+   Dump(s, mip0, pitch);
++  Rebind(s);
++}
++
++// Caller holds s.mu; s.hashed. Looks the current hash up and swaps in what it finds.
++void Rebind(TexState& s) {
++  const uint64_t hash = s.hash;
++  s.dirs_gen = g_dirs_gen.load(std::memory_order_acquire);
+   std::shared_ptr<TexReplacement> rep = Lookup(0, hash, s.device, s.desc);
+   std::shared_ptr<TexReplacement> comp[2] = {Lookup(1, hash, s.device, s.desc),
+                                              Lookup(2, hash, s.device, s.desc)};
+@@ -570,6 +584,9 @@ void D3d11AddTextureDir(const char* dir) {
+   c.dirs.emplace_back(dir);
+   c.scanned = false;
+   for (auto& m : c.files) m.clear();
++  for (auto& m : c.loaded) m.clear();  // an edited file loads again
++  for (auto& m : c.failed) m.clear();
++  g_dirs_gen.fetch_add(1, std::memory_order_release);
+   ScanLocked(c);
+ }
+ 
+@@ -579,6 +596,16 @@ void D3d11ClearTextureDirs() {
+   c.dirs.clear();
+   for (auto& m : c.files) m.clear();
+   for (auto& m : c.failed) m.clear();
++  for (auto& m : c.loaded) m.clear();
++  g_dirs_gen.fetch_add(1, std::memory_order_release);
++  c.scanned = false;
++  ScanLocked(c);
++}
++
++void D3d11TrackTextures(bool on) {
++  Config& c = Cfg();
++  std::lock_guard<std::mutex> lock(c.mu);
++  c.track = on;
+   c.scanned = false;
+   ScanLocked(c);
+ }
+@@ -670,6 +697,10 @@ void Refresh(TexView& v) {
+     if (s.dirty.exchange(false) && !s.shadow.empty())
+       Resolve(s, s.shadow.data(), RowBytes(s.desc.Format, s.desc.Width));
+   }
++  if (s.hashed && s.dirs_gen != g_dirs_gen.load(std::memory_order_acquire)) {
++    std::lock_guard<std::mutex> lock(s.mu);
++    if (!s.is_volatile && s.dirs_gen != g_dirs_gen.load(std::memory_order_acquire)) Rebind(s);
++  }
+   const uint32_t gen = s.gen.load(std::memory_order_acquire);
+   if (gen != v.gen.load(std::memory_order_acquire)) {
+     std::lock_guard<std::mutex> lock(s.mu);
+diff --git a/platforms/win32/src/win32/texture_override.h b/platforms/win32/src/win32/texture_override.h
+index 19ae71f..7f5e7d4 100644
+--- a/platforms/win32/src/win32/texture_override.h
++++ b/platforms/win32/src/win32/texture_override.h
+@@ -38,6 +38,10 @@ struct DxvkObject;
+ void D3d11AddTextureDir(const char* dir);
+ // Drops the directory list and cached lookups (mod hot reload).
+ void D3d11ClearTextureDirs();
++// Hash every texture even while no replacement exists, so files added later (mod hot reload)
++// reach textures already loaded; also <ID>_TEX_TRACK=1. Every replacement-set change makes
++// loaded textures look their hash up again at their next bind.
++void D3d11TrackTextures(bool on);
+ 
+ // True when dumping is on or at least one replacement file exists; every hook
+ // below is skipped otherwise, so the feature costs nothing when unused.
+-- 
+2.51.0.windows.1
+

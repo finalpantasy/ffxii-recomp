@@ -45,6 +45,7 @@
 namespace recomp::hle {
 void D3d11AddTextureDir(const char* dir);
 void D3d11ClearTextureDirs();
+void D3d11TrackTextures(bool on);
 }  // namespace recomp::hle
 
 namespace recomp::gen {
@@ -221,6 +222,9 @@ bool Init() {
   }
   g_index = BuildIndex(g_text);
   static const bool watch = recomp::Env("MODS_WATCH") != nullptr;
+  // While watching, hash every texture so a texture mod added later reaches textures already
+  // loaded (they look their hash up again at their next bind).
+  if (watch) recomp::hle::D3d11TrackTextures(true);
   if (watch) std::thread(WatchLoop).detach();
   g_enabled = watch || !g_index.files.empty() || !g_text.files.empty() || recomp::Env("MODS_LOG") != nullptr;
   return g_enabled;
