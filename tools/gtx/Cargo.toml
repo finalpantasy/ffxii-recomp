@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "."]
+
+[package]
+name = "gtx"
+version = "0.1.0"
+edition = "2021"
+description = "Reusable game-tooling suite: one executable, one crate per tool, game adapters for FFXII recomp, Spira Engine and GAW"
+license = "MIT"
+
+[dependencies]
+gtx-core = { path = "crates/core" }
+gtx-hooks-audit = { path = "crates/hooks-audit" }
+gtx-perfdiff = { path = "crates/perfdiff" }
+gtx-savediff = { path = "crates/savediff" }
+gtx-modlint = { path = "crates/modlint" }
+gtx-scenario = { path = "crates/scenario" }
+gtx-lifter-diff = { path = "crates/lifter-diff" }
+gtx-oracle-fuzz = { path = "crates/oracle-fuzz" }
+gtx-symbols = { path = "crates/symbols" }
+gtx-importwatch = { path = "crates/importwatch" }
+gtx-framegraph = { path = "crates/framegraph" }
+
+[profile.release]
+opt-level = 3
