@@ -1,0 +1,10 @@
+[package]
+name = "phyre-model"
+version = "0.1.0"
+edition = "2021"
+description = "Read-only PhyreEngine (RYHP, D3D11) character model reader and glTF exporter"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
