@@ -13,6 +13,7 @@
 #include "entry_trace.h"
 #include "overrides.h"
 #include "quickstart.h"
+#include "retail_fixes.h"
 #include "config_rows.h"
 #include "mods_menu.h"
 #include "launcher.h"
@@ -84,6 +85,7 @@ void Usage() {
                "         [--quick] [--map HEX[:ENT]]\n"
                "  --launcher        show the launcher window (also when started with no arguments)\n"
                "  --play            start at once with the saved settings and game folder\n"
+               "  --no-retail-fixes  keep the bugs of the original game that this build fixes\n"
                "  --quick           skip the boot movies and go straight from the title into the newest save\n"
                "  --map HEX[:ENT]   with --quick, load that save into map HEX at entrance ENT (e.g. 1BF:2)\n"
                "         [--fov K]\n"
@@ -259,6 +261,9 @@ int main(int argc, char** argv) {
     } else if (arg == "--quick") {
       // src/quickstart.cpp: skip the boot movies and press through the title into the newest save.
       SetSwitch("FFXII_QUICK", "1");
+    } else if (arg == "--no-retail-fixes") {
+      // src/retail_fixes.cpp: run with the original game's bugs, for comparisons.
+      SetSwitch("FFXII_NO_RETAIL_FIXES", "1");
     } else if (arg == "--map" && i + 1 < argc) {
       // src/quickstart.cpp: load the save into map HEX (entrance ENT); implies --quick.
       SetSwitch("FFXII_QUICK_MAP", argv[++i]);
@@ -413,6 +418,7 @@ int main(int argc, char** argv) {
     ffxii::save::Install();
     ffxii::entry_trace::Install();
     ffxii::overrides::Install();
+    ffxii::retail_fixes::Install();
     ffxii::quickstart::Install();
     ffxii::render_scale::Install();
     ffxii::config_rows::Install();

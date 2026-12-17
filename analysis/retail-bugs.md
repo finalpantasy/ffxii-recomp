@@ -1,0 +1,81 @@
+# Defects of the original game (Steam 1.0.4.0) and the recomp
+
+2026-12-17. A list of bugs that ship in the retail game, whether the recomp still has them, and which ones `src/retail_fixes.cpp` fixes. Only defects are listed as bugs; design choices players dislike and popular exploits have their own sections at the end.
+
+Status words: **proven** = reproduced live in the recomp or shown in the code or data; **likely** = the code path matches the claim but no live repro; **unreproduced** = a public claim we could not confirm; **no** = the recomp does not have it.
+
+Sources: Nexus mod descriptions are summarized in `analysis/nexus-mods-review.md` (the public mod pages, PCGamingWiki and the fandom wiki returned 403/402 to automated fetches on 2026-12-17, so their text was taken from search results and the earlier local review). The mod list is at https://www.nexusmods.com/finalfantasy12/mods/top/. PC platform issues (crashes, display, input) are already in `analysis/re-2026-12-10/pc-issues.md` and `analysis/open-issues.md` (B12-B16) and are not repeated here.
+
+## Fixed in `src/retail_fixes.cpp`
+
+All on by default. `--no-retail-fixes` or `FFXII_NO_RETAIL_FIXES=1` turns all of them off; `FFXII_RETAIL_FIXES_OFF=id1,id2` turns single ones off. Each start logs `[retail-fixes] <id>: on|off`.
+
+### evade-display: shown Evade leaves out the parry and shield augments
+
+- Source: Nexus "Accurate Evade Chance" (LowPriorityCitizen); `nexus-mods-review.md`.
+- Bug: the stat builder 0x2FEF30 writes the combined Evade (record +0x11) from parry (+0x0D), weapon evade (+0x0E) and shield evade (+0x0F) only. Battle also applies the parry license bonus (augment 4, +30 for the leader or a character who parries) and the shield-evade augments 0x58, 0x59, 0x5A and 3 (each adds the augment table's u16 at +4). So the Equip and Status screens show a lower Evade than the character really has.
+- Repro: data-029 save, Basch has parry 0, weapon evade 16, shield evade 15 and the shield augment: the Equip screen shows 31.
+- Recomp: **proven**. Fixes off: record bytes 0x21B3058+0x0D..0x11 = `00 10 0F 00 1F` (31). Fixes on: 41 (Vaan 63, Balthier 34, Penelo unchanged at 30); the Equip screen shows Vaan's 63.
+- Fix: entry hook on 0x2FEF30; after the original, when the record is a party member (R+5 == 0), recompute +0x11 as round(100 * (1 - prod(1 - e/100))) with the augment bonuses added (each e capped at 100). Also recomputes all 40 records after a save load (0x233C10), because the cache is filled from the save.
+- Simplification: the parry bonus is always +30; combat uses 25 when `(kind & 7) == 0`, which no party member has.
+- Cost: S (done).
+
+### hp-bar: overhead HP bar is empty while the character is still alive
+
+- Source: Nexus "Accurate Overhead HP Bars" (Xeavin); `nexus-mods-review.md`.
+- Bug: 0x2C8310 picks one of 26 bar images by `HP * 100 / max / 4` through the byte table at 0x916F08. Index 0 is 0x15, the empty image, so any HP under 4% of max draws an empty bar that looks like a KO.
+- Repro: set a party member's HP to about 1-3% of max in the field (`ffxii-dev hp 4 30`, Basch 30/2781).
+- Recomp: **proven**. Fixes off: table bytes `15 14 14 13`, empty bar. Fixes on: the hook writes 0x14 (one-segment image) when HP > 0 and 0x15 at 0 HP; the same HP shows the sliver. Side by side: `A:/AI/ffxii-win/lanes/retailfix/run/cmp-bar2.png` (top off, bottom on), and `cmp-bar.png` (55/2781 off against 30/2781 on).
+- Fix: makes the read-only page of 0x916F08 writable once, entry hook on 0x2C8310 that asks 0x320640 for the actor's HP and sets table byte 0 before the original runs.
+- Not fixed: the mod's other claim, a full bar at 99% (it changes three divisors at 0x2C5FC9/0x2C605B/0x2C60ED to 101), was not checked.
+- Cost: S (done).
+
+### text: two typos in English field and event text
+
+- Source: found by scanning the extracted English EBP text (`tools/ff12text.py` dumps); no public report needed, the bytes are the evidence.
+- sav_b01.ebp (328,512 bytes), offset 0x4998C: a line reads "you / you luck!" (duplicated word across the line break). Patched to "you / luck!" with NUL padding inside the same string slot.
+- var_b01.ebp (163,840 bytes), offsets 0x2712A, 0x271AD, 0x27230: "hanger off" for an airship hangar (three copies). Patched 0x3E (e) to 0x3A (a): "hangar".
+- Recomp: **proven** in data (byte-identical files). With fixes on, warping to sav_b01 (0xF3) and var_b01 (0x31D) logged `[retail-fixes] text: <file> +0x<off>` for all four patches; with fixes off no text lines appear. The lines were not shown on screen (the scenes are story-gated).
+- Fix: hook on the VBF reader 0x215110; after a read, patch only when the entry size matches, the bytes lie inside the read and the original bytes match exactly. No game data is stored in the repository beyond the few changed bytes.
+- Cost: S (done). More typos can be added as table rows.
+
+## Confirmed, not fixed
+
+| Bug | Source | Repro | Recomp | Location | Cost |
+|---|---|---|---|---|---|
+| Equip preview ignores augments of the previewed gear (Evade/Defense preview before equipping) | Accurate Menu Stats (LowPriorityCitizen) | Highlight a shield on the Equip screen: the preview uses 0x2FEF30 only | likely (the evade fix uses the current augment bits, so a previewed shield gets the old ones) | preview 0x30A4E0, mod hook 0x30A69B, full recompute 0x30FED0 | S-M |
+| Stale cached stats in menus after equipment or license changes until a refresh | Accurate Menu Stats | change gear, compare menu with combat | likely; load-time recompute exists (`examples/luau-recompute-stats`) | 0x30A69B, 0x30FED0 | S |
+| Turn-ramp time divided by the time scale twice | own code reading (`analysis/frame-timing.md`) | turn ramps 4x longer than intended at 120 fps | proven in code; corrected above 60 fps by `par_turn_2690d0`; at 60 fps it is retail behavior | 0x2690D0, sites 0x2692C4/0x2692FC | S (decide whether 60 fps keeps retail feel) |
+| Save write is not atomic: CopyFileW over the slot, fclose result ignored, slot removed with `_wremove` on failure | own code reading | disk full or crash during save | no: SwARc CopyFile is atomic with `.bak` (`kernel32_file.cpp` 648-697); the ignored fclose remains | 0x866562, 0x866611 | S |
+| Keymap file silently rejected when a key repeats or is on the refused list; no message | own code reading, `analysis/keyboard-controls.md` | put the same key on two actions in keymap.ini: the whole file is dropped | proven (known, documented) | 0x196550, refused list 0x1DF13E0 | S (log or message) |
+| Steal path can read through a null pointer | own code reading | not reachable in normal play | likely unreachable | 0x390390 | S |
+| Debug-menu typos: "satnding", "wehre", "jump to a entered map" | text scan | debug event scripts only | proven in data, invisible to players | evt_t0086, evt_t0096 | S (not worth it) |
+
+## Claims not reproduced or uncertain
+
+| Claim | Source | Notes |
+|---|---|---|
+| Overlay map stays visible with the minimap off | Synchronized Overlay Map (Xeavin) | 0x253D9E/0x253E50; may be intended; not tried |
+| Target panel shows only one weakness element | Target Info Plus | 0x295DCC, 0x2C027F; possibly a layout choice |
+| Remedy descriptions do not reflect the Remedy Lore licenses | Dynamic Remedy Action Description | text vs. live values; arguably missing feature |
+| License descriptions are vague or wrong | Improved Licenses Descriptions (Sinnex) | battle_pack section 61 sub 10; wording, not checked line by line |
+| Shop quantity handling (buying in bulk) | Shop Menu Extension | 0x2CA97E..0x2CC5D6, not traced |
+| Reflect bounces to a KO'd target and is wasted | Smart Reflect (Xeavin) | 0x322822; may be design |
+| Hidden effects keep ticking during pause | Insurgents option `noHiddenEffectsOnPause` | not tried |
+| Map border texture blurry/misaligned | Accurate Map Borders | clutpack_ys section 2; cosmetic |
+| Movie buffering stalls, open-failure leaks | Movie Playback Plus | 0x1B8400, 0x67A480; our movie path differs (SwARc), 5.1 channel map already fixed natively at 0x67980D |
+| Crash in the Nabreus Deadlands | Steam discussions | not reproduced; the story sweep (`analysis/story-sweep-2026-12-16.md`) had no crash |
+| "pikram eater eater", hyphenation in byu_a03, "hinderance" | text scan | uncertain: may be names or period spelling |
+| tkMalloc out-of-memory crash | PC reports | not affected: 64-bit guest heap (`analysis/mod-port-candidates.md`) |
+
+## Design, not bugs
+
+Auto pause on focus loss (No Auto Pause), experience only for the active party (Full Party Experience Share), bazaar loot consumption (Thrifty Bazaar), damage and inventory caps (Inventory Unleashed), gambit count. These belong to options or mods, not to retail fixes.
+
+## Exploits: leave alone
+
+Popular exploits (for example chain farming, Henne Mines license-point farming and treasure-RNG manipulation) are not removed.
+
+## Ranking used
+
+Player impact per effort: evade-display (seen on every Equip screen) > hp-bar (every fight at low HP) > text typos (two scenes, tiny) > equip preview with augments > menu stat refresh > keymap message.
