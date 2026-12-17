@@ -85,6 +85,7 @@ dependencies = [
  "gtx-modlint",
  "gtx-oracle-fuzz",
  "gtx-perfdiff",
+ "gtx-recompkit",
  "gtx-savediff",
  "gtx-scenario",
  "gtx-symbols",
@@ -151,6 +152,16 @@ name = "gtx-perfdiff"
 version = "0.1.0"
 dependencies = [
  "gtx-core",
+ "serde_json",
+]
+
+[[package]]
+name = "gtx-recompkit"
+version = "0.1.0"
+dependencies = [
+ "gtx-core",
+ "gtx-importwatch",
+ "memchr",
  "serde_json",
 ]
 
