@@ -305,3 +305,22 @@ names the first shot with bars of `--min-bar`+ rows at top and bottom and the fi
 window around a 16:9 picture counts as bars, so judge against the window shape.
 `timeline` turns a run log into events (with the last known second from `[quick] ... at X s` and shot lines),
 the frame rate between shots, fatal/unimplemented lines and the top warnings.
+
+## Phyre textures
+
+```
+ffxii-dev phyre info <file|dir>...
+ffxii-dev phyre png <file|dir> <out file|dir>
+ffxii-dev phyre pack <png> <template.dds.phyre> <out.dds.phyre>
+ffxii-dev phyre verify <file|dir>...
+```
+
+`.dds.phyre` = PhyreEngine cluster header + raw mip chain. PTexture2D fields sit before the class-name
+string (mip count - 1 at -20, width/height at -8/-4); the pixels start 37 bytes after the format string.
+Formats seen: ARGB8 (B G R A bytes) and BC5 (two BC4 halves, X then Y). `png` writes mip 0 (ARGB8 with
+alpha; BC5 as X, Y and a reconstructed Z in blue). `pack` uses the original file as template: an unchanged
+PNG gives the template back byte for byte (this includes BC5, whose encoder is lossy); an edited PNG
+rebuilds every mip with a 2x2 box filter (ARGB8 exact, BC5 re-encoded from X and Y). `verify` over
+`A:/AI/ffxii-win/retex/original`: 464 of 464 round trips byte-identical, all lengths match their header.
+Only 180 of 310 ARGB8 files have an original mip chain equal to a box-filter regeneration of mip 0, so a
+regenerated chain differs slightly from the game's own tool for the rest.
