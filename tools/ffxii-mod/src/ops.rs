@@ -6,6 +6,7 @@ use crate::items;
 use crate::modfs::Mods;
 use crate::rando::{self, Logic, MapChests, Rng, Settings};
 use crate::shops;
+use crate::vbf;
 use serde_json::{json, Value};
 
 pub struct Ctx {
@@ -48,6 +49,7 @@ pub fn catalog() -> Vec<(&'static str, &'static str, Value)> {
         ("chests_list", "List treasure chests (map, position, spawn and gil chances, items). Filter by map name or item.", s(json!({"map": str_("map name or prefix, e.g. sav_d01 or grm"), "item": str_("item id or name"), "limit": json!({"type": "integer"})}), &[])),
         ("randomize", "Make a treasure randomizer mod from a seed and settings, with the lock-out check. Spoiler log goes to the mod folder only.", s(json!({"mod": str_("mod id (created if missing; its old randomizer patches are replaced)"), "seed": str_("any text"), "settings": str_("pool=global|area|map,armlet=1|0,kind=1|0,spawn=0|1"), "logic": str_("extra logic lines (gate/progression/sphere)")}), &["mod", "seed"])),
         ("check", "Re-run the lock-out check on a mod's written chest patches.", s(json!({"mod": str_("mod id"), "logic": str_("extra logic lines")}), &["mod"])),
+        ("archive_find", "Search the archive for a byte pattern (research: where does the game keep this data?). Returns file and offset of each hit.", s(json!({"hex": str_("bytes as hex, spaces allowed"), "glob": str_("archive path glob (default ps2data/image/ff12/*)"), "limit": json!({"type": "integer"})}), &["hex"])),
     ]
 }
 
@@ -99,7 +101,7 @@ pub fn call(ctx: &mut Ctx, op: &str, a: &Value) -> Result<Value, String> {
         }
         "shops_list" | "shop_show" => {
             let g = ctx.game()?;
-            let tree = shops::parse(&g.read(game::SHOP_PATH)?)?;
+            let tree = shops::parse(&g.shop_data()?)?;
             let nm = g.namer();
             let all = shops::shops_json(&tree, &nm);
             if op == "shop_show" {
@@ -132,7 +134,7 @@ pub fn call(ctx: &mut Ctx, op: &str, a: &Value) -> Result<Value, String> {
                 return Err("shop_edit: give set, add or remove".into());
             }
             let g = ctx.game()?;
-            let orig = g.read(game::SHOP_PATH)?;
+            let orig = g.shop_data()?;
             let mut tree = shops::parse(&orig)?;
             let mods = ctx.mods()?;
             mods.ensure(&m, None, Some("gameplay"), None)?;
@@ -170,9 +172,28 @@ pub fn call(ctx: &mut Ctx, op: &str, a: &Value) -> Result<Value, String> {
                 *shops::list_mut(shops::shop_mut(&mut tree, s.parse().map_err(|_| "bad shop key in state")?)?, p)? = ids;
             }
             let bytes = shops::build(&tree);
-            let file = mods.write_game_file(&m, game::SHOP_PATH, &bytes)?;
-            Ok(json!({"mod": m, "shop": shop, "stock": path, "items": cur.iter().map(|&i| json!({"id": format!("{i:04X}"), "name": g.name(i)})).collect::<Vec<_>>(), "file": file.display().to_string(),
-                "note": "shop_data.bin is a whole-file copy: another mod that also replaces it wins or loses by rank."}))
+            // One section file per language pack whose shop section is the same as the us one.
+            let mut files = Vec::new();
+            let mut skipped = Vec::new();
+            for lang in g.pack_langs() {
+                let d = g.read(&game::Game::pack_path(lang))?;
+                if crate::textfmt::pack_sections(&d).and_then(|s| s.get(game::SHOP_SECTION).cloned())
+                    .is_some_and(|s| s.starts_with(&orig) && s[orig.len()..].iter().all(|&b| b == 0))
+                {
+                    let pack = game::Game::pack_path(lang);
+                    let name = format!("shop_section_{:03}.bin", game::SHOP_SECTION);
+                    files.push(mods.write_patch_file(&m, &pack, &name, &bytes)?.display().to_string());
+                    mods.set_patch_lines(&m, &pack, &[format!("e {} file {name}", game::SHOP_SECTION)])?;
+                    // Earlier versions wrote a .dir section file, which packs do not take.
+                    let _ = std::fs::remove_dir_all(mods.dir(&m)?.join("files").join(format!("{pack}.dir")));
+                } else {
+                    skipped.push(lang);
+                }
+            }
+            // Earlier versions wrote the unused test file; drop it.
+            let _ = std::fs::remove_file(mods.dir(&m)?.join("files").join(game::SHOP_PATH));
+            Ok(json!({"mod": m, "shop": shop, "stock": path, "items": cur.iter().map(|&i| json!({"id": format!("{i:04X}"), "name": g.name(i)})).collect::<Vec<_>>(), "files": files, "skipped_languages": skipped,
+                "note": "Each language gets an `e 39 file` patch line on battle_pack.bin: another mod that also replaces section 39 wins or loses by rank."}))
         }
         "chests_list" => {
             let maps = load_chests(ctx)?;
@@ -258,6 +279,45 @@ pub fn call(ctx: &mut Ctx, op: &str, a: &Value) -> Result<Value, String> {
             }
             let problems = rando::verify(&orig, &now, &logic);
             Ok(json!({"mod": m, "chest_lines": lines, "lockout_check": if problems.is_empty() { "passed" } else { "failed" }, "problems": problems}))
+        }
+        "archive_find" => {
+            let hex: String = need("hex")?.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+            if hex.len() < 4 || hex.len() % 2 != 0 {
+                return Err("archive_find: give at least two bytes of hex".into());
+            }
+            let pat: Vec<u8> = (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap()).collect();
+            let glob = arg("glob").unwrap_or_else(|| "ps2data/image/ff12/*".into());
+            let limit = a.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
+            let g = ctx.game()?;
+            let names: Vec<String> = g.vbf.names().into_iter().filter(|n| vbf::glob_match(&glob, n)).collect();
+            let mut hits = Vec::new();
+            for n in &names {
+                let Ok(d) = g.vbf.read(n) else { continue };
+                // Pack files (battle_pack.bin): also name the section and its offset.
+                let starts: Vec<usize> = if crate::textfmt::pack_sections(&d).is_some() {
+                    let k = u32::from_le_bytes(d[0..4].try_into().unwrap()) as usize;
+                    (0..=k).map(|i| u32::from_le_bytes(d[4 + 4 * i..8 + 4 * i].try_into().unwrap()) as usize).collect()
+                } else {
+                    Vec::new()
+                };
+                for (i, w) in d.windows(pat.len()).enumerate() {
+                    if w == &pat[..] {
+                        let mut h = json!({"path": n, "offset": format!("{i:#x}")});
+                        if let Some(sec) = starts.windows(2).position(|w| w[0] <= i && i < w[1]) {
+                            h["section"] = json!(sec);
+                            h["section_offset"] = json!(format!("{:#x}", i - starts[sec]));
+                        }
+                        hits.push(h);
+                        if hits.len() >= limit {
+                            break;
+                        }
+                    }
+                }
+                if hits.len() >= limit {
+                    break;
+                }
+            }
+            Ok(json!({"pattern": hex, "glob": glob, "files_searched": names.len(), "hits": hits}))
         }
         _ => Err(format!("unknown operation '{op}' (see `ffxii-mod ops`)")),
     }

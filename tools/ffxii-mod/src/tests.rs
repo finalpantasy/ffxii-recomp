@@ -141,7 +141,8 @@ fn archive() -> Option<game::Game> {
 #[test]
 fn archive_shop_data_rebuilds_exactly() {
     let Some(mut g) = archive() else { return };
-    let d = g.read(game::SHOP_PATH).unwrap();
+    let d = g.shop_data().unwrap();
+    assert_eq!(d, g.read(game::SHOP_PATH).unwrap()[..], "section 39 should equal the test copy");
     assert_eq!(shops::build(&shops::parse(&d).unwrap()), d);
 }
 

@@ -38,6 +38,7 @@ else FFXII_GAME_DIR/FFXII_TZA.vbf, else the default Steam path. The game install
   chests [--map NAME] [--item ITEM] [--limit N]
   randomize <mod> --seed S [--settings pool=global,armlet=1,kind=1,spawn=0] [--logic FILE]
   check <mod> [--logic FILE]               lock-out check of a randomizer mod's written patches
+  find-bytes <hex...> [--glob PAT] [--limit N]  search archive files for bytes (research)
   ops                                      operations with their JSON arguments (for MCP and the API)
   call <op> [JSON]                         run any operation with JSON arguments
   mcp                                      MCP server on stdio (any AI client)
@@ -99,6 +100,7 @@ fn run(ctx: &mut ops::Ctx, mut a: Vec<String>, json_out: bool) -> Result<String,
         "item" => ("item_show", json!({"item": a.join(" ")})),
         "item-set" => ("item_set", json!({"mod": pos(&a, 0, "<mod>")?, "item": pos(&a, 1, "<item>")?, "edits": a.get(2..).unwrap_or(&[])})),
         "fields" => ("fields", json!({})),
+        "find-bytes" => ("archive_find", json!({"hex": a.get(0..).map(|v| v.iter().take_while(|s| !s.starts_with("--")).cloned().collect::<Vec<_>>().concat()).unwrap_or_default(), "glob": opt(&mut a, "--glob"), "limit": opt(&mut a, "--limit").and_then(|s| s.parse::<u64>().ok())})),
         "shops" => ("shops_list", json!({"find": opt(&mut a, "--find")})),
         "shop" => ("shop_show", json!({"shop": pos(&a, 0, "<n>")?.parse::<u64>().map_err(|_| "shop: <n> is a number")?})),
         "shop-set" | "shop-add" | "shop-remove" => {

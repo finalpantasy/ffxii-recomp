@@ -101,8 +101,17 @@ impl Mods {
             .unwrap_or_default()
     }
 
+    #[allow(dead_code)] // whole-file copies (textures and other binary files, next slices)
     pub fn write_game_file(&self, id: &str, archive: &str, bytes: &[u8]) -> Result<PathBuf, String> {
         let p = self.require(id)?.join("files").join(archive);
+        write_file(&p, bytes)?;
+        Ok(p)
+    }
+
+    /// A file beside an archive file's patch (`e <k> file <name>` reads it from there).
+    pub fn write_patch_file(&self, id: &str, archive: &str, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+        let dir = Path::new(archive).parent().unwrap_or(Path::new(""));
+        let p = self.require(id)?.join("patch").join(dir).join(name);
         write_file(&p, bytes)?;
         Ok(p)
     }

@@ -30,7 +30,7 @@ original, not from the last output.
 | `mod_new`, `mods_list` | `mod.ini` (id, name, version, priority, kind, description) |
 | `items_list`, `item_show`, `fields` | read only: names, ids and the field catalog |
 | `item_set` | `p 13 r <rec> <off> <type> <op> <value>` lines in every language's `battle_pack.bin` patch |
-| `shops_list`, `shop_show`, `shop_edit` | a whole rebuilt `files/.../shop_data.bin` |
+| `shops_list`, `shop_show`, `shop_edit` | `e 39 file shop_section_039.bin` in every language's `battle_pack.bin` patch |
 | `chests_list`, `randomize`, `check` | `e 0 <off> = <hex>` lines in each map script's patch, plus `spoiler.txt` |
 
 Verified:
@@ -49,7 +49,12 @@ Verified:
 - MCP: `initialize`, `tools/list`, `item_show` and `item_set` work, and `item_set` wrote a patch line. The
   HTTP API answered `shops_list` and returned 403 for a foreign Origin.
 
-Not verified: no chest was opened in game, and no shop was visited.
+Closed on 2026-12-17 (hidden, muted runs; evidence in `A:/AI/ffxii-win/modkit/live1` and `live4`):
+
+- Giza Plains chest 3 gave "You obtain a Dispel Mote!", its randomized item (the original gave a Chronos
+  Tear or a Phoenix Down): `live1/chest3-open.png`.
+- The Clan Provisioner sold Excalibur, added to every stock list by a test mod: `live4/prov.png`. This
+  needed the shop fix below and a recomp built from this branch (`lanes/modkit-build`).
 
 ## Data formats used
 
@@ -58,7 +63,8 @@ Not verified: no chest was opened in game, and no shop was visited.
 - Consumables, section 18: 64 records of 0x0C bytes; price u16 at 0x0A.
 - Names, section 61: word tables.
 - Raw `0xOFF:type=value` edits reach any other byte until it has a name.
-- `shop_data.bin` exists only under `test_battle/in/`. It is a tree of 12-byte nodes:
+- Shop stock is `battle_pack.bin` section 39 (the game never opens `test_battle/*/shop_data.bin`, an identical
+  copy; found with `ffxii-mod find-bytes`). It is a tree of 12-byte nodes:
   - Header: u16 kind (low byte 0x64; high byte 0 map, 1 switch, 2 list), u16 0, u16 element size,
     u16 count, u32 absolute element pointer.
   - Map elements: u32 key and a node pointer.
@@ -99,10 +105,14 @@ Not verified: no chest was opened in game, and no shop was visited.
 - New items: the tables are fixed-count st2e sections. Rebuilt resident tables must not grow past their
   original size (`config-menu-rows.md`), so "add an item" means repurposing unused or test records until
   a runtime table extension exists.
-- Shops: it is not known yet which shop index belongs to which merchant. Keys 679–685 look like the
-  Rabanastre shops.
-- 2,922 patch files (nine languages) for one randomizer is a lot for the index build. Option: write only
-  the languages the game opens.
+- Shops: only shop 2 is placed so far (the Clan Provisioner, Muthru Bazaar 0x122, talk id 300016). Keys
+  679–685 look like the Rabanastre shops. Condition 3 is clan rank: shop 2 unlocks one list per rank
+  (rank 3 Gauntlets, 4 Drain, ...).
+- Index cost (2026-12-17): with the 2,922-file randomizer mod `--mods-list` took 2.1-2.5 s (0.1 s with
+  no mods). The text merge now runs per file on up to 8 threads and the archive inflates outside its
+  lock (`src/text_mods.cpp`, `src/vbf_reader.cpp`; `FFXII_MERGE_THREADS=1` for serial A/B). The merge
+  alone fell from 1.26 s to 0.23 s with byte-identical output (`tests/text_merge_bench.cpp`), and the
+  whole `--mods-list` run to 1.4 s; the rest is scanning the files and opening the archive.
 - Technick and gambit names are not decoded (shown as `technick 40xx`).
 
 ## Next slices

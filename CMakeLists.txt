@@ -34,6 +34,9 @@ add_executable(text_formats_test tests/text_formats_test.cpp ${FFXII_TEXT_SOURCE
 target_compile_features(text_formats_test PRIVATE cxx_std_20)
 target_link_libraries(text_formats_test PRIVATE ZLIB::ZLIB)
 add_test(NAME text_formats COMMAND text_formats_test)
+add_executable(text_merge_bench tests/text_merge_bench.cpp ${FFXII_TEXT_SOURCES} src/mod_index.cpp)
+target_compile_features(text_merge_bench PRIVATE cxx_std_20)
+target_link_libraries(text_merge_bench PRIVATE ZLIB::ZLIB)
 # Split-container section files (<path>.dir/section_NNN.bin) in mod folders.
 add_executable(section_container_test tests/section_container_test.cpp src/text_formats.cpp src/mod_index.cpp)
 target_compile_features(section_container_test PRIVATE cxx_std_20)

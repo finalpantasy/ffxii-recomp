@@ -6,6 +6,8 @@ use std::collections::HashMap;
 pub const DEFAULT_VBF: &str = "E:/SteamLibrary/steamapps/common/FINAL FANTASY XII THE ZODIAC AGE/FFXII_TZA.vbf";
 pub const PACK_DIR: &str = "ps2data/image/ff12/test_battle";
 pub const SHOP_PATH: &str = "ps2data/image/ff12/test_battle/in/binaryfile/shop_data.bin";
+/// battle_pack.bin section holding the shop stock tree.
+pub const SHOP_SECTION: usize = 39;
 /// Language folders the game may read battle_pack.bin from; patches go to every one present in the archive.
 pub const LANGS: &[&str] = &["us", "in", "de", "es", "fr", "it", "ja", "kr", "ch", "cn"];
 
@@ -44,6 +46,18 @@ impl Game {
     /// Languages whose battle_pack.bin is in the archive (us first).
     pub fn pack_langs(&self) -> Vec<&'static str> {
         LANGS.iter().copied().filter(|l| self.vbf.has(&Self::pack_path(l))).collect()
+    }
+
+    /// Shop stock tree the game reads: battle_pack.bin section 39. (test_battle/in/shop_data.bin is an
+    /// identical copy the game never opens.)
+    pub fn shop_data(&mut self) -> Result<Vec<u8>, String> {
+        let sec = self.pack()?.get(SHOP_SECTION).cloned().ok_or("battle_pack.bin has no shop section")?;
+        // The pack pads sections; the tree ends where its rebuild ends.
+        let len = crate::shops::build(&crate::shops::parse(&sec)?).len();
+        if len > sec.len() || sec[len..].iter().any(|&b| b != 0) {
+            return Err("battle_pack.bin section 39 is not a shop tree".into());
+        }
+        Ok(sec[..len].to_vec())
     }
 
     pub fn pack(&mut self) -> Result<Vec<Vec<u8>>, String> {

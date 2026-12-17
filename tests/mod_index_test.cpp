@@ -237,6 +237,8 @@ int main() {
     Put(tr / "hi" / "mod.ini", "id = hi\npriority = 5\n");
     Put(tr / "hi" / "patch" / "dir" / "a.bin.txt", "s 0 = y\n");
     Put(tr / "hi" / "patch" / "dir" / "notes.md", "?");
+    // A section file beside its patch (`e <k> file a.e39.bin`) is not an error.
+    Put(tr / "hi" / "patch" / "dir" / "a.e39.bin", "3");
     Put(tr / "hi" / "files" / "dir" / "b.bin", "2");
     Put(tr / "off" / "mod.ini", "id = off\nenabled = false\n");
     Put(tr / "off" / "patch" / "dir" / "a.bin.txt", "s 0 = z\n");
