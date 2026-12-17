@@ -448,7 +448,29 @@ pub struct AddResult {
     pub ok: bool,
 }
 
-pub fn add(root: &Path, va: u32, name: &str, why: Option<&str>, dry: bool, relift: bool) -> Result<AddResult, String> {
+/// Finds a bash that understands MSYS paths. A bare `bash` on Windows is often WSL's launcher,
+/// which cannot run tools/relift.sh (it needs cygpath), so Git for Windows comes first.
+fn find_bash() -> String {
+    if let Ok(b) = std::env::var("FFXII_BASH") {
+        return b;
+    }
+    for p in ["C:/Program Files/Git/bin/bash.exe", "A:/msys64/usr/bin/bash.exe", "C:/msys64/usr/bin/bash.exe"] {
+        if Path::new(p).exists() {
+            return p.to_string();
+        }
+    }
+    "bash".to_string()
+}
+
+/// How `add` follows the manifest edit: nothing, a real relift, or a relift into a scratch copy.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Relift {
+    No,
+    Real,
+    Dry,
+}
+
+pub fn add(root: &Path, va: u32, name: &str, why: Option<&str>, dry: bool, relift: Relift) -> Result<AddResult, String> {
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return Err("the name must be letters, digits and underscores".into());
     }
@@ -493,10 +515,20 @@ pub fn add(root: &Path, va: u32, name: &str, why: Option<&str>, dry: bool, relif
         std::fs::write(&man_path, format!("{man}{add}")).map_err(|e| e.to_string())?;
         text.push_str(&format!("appended to analysis/maps/lifter.manifest: hook {va:08X} {name}\n"));
         text.push_str("run `bash tools/relift.sh` (about a minute) to lift again; `ffxii-dev hookpoints build` refreshes the catalog\n");
-        if relift {
-            let st = std::process::Command::new("bash").arg("tools/relift.sh").current_dir(root).status().map_err(|e| e.to_string())?;
-            text.push_str(&format!("relift exited with {st}\n"));
+        let mut ok = true;
+        if relift != Relift::No {
+            let mut c = std::process::Command::new(find_bash());
+            c.arg("tools/relift.sh").current_dir(root);
+            if relift == Relift::Dry {
+                c.arg("--dry-run");
+            }
+            let o = c.output().map_err(|e| format!("could not start tools/relift.sh: {e}"))?;
+            text.push_str(&String::from_utf8_lossy(&o.stdout));
+            text.push_str(&String::from_utf8_lossy(&o.stderr));
+            ok = o.status.success();
+            text.push_str(&format!("relift {}\n", if ok { "finished" } else { "FAILED" }));
         }
+        return Ok(AddResult { text, ok });
     }
     Ok(AddResult { text, ok: true })
 }
@@ -606,7 +638,7 @@ pub fn info(va_text: &str) -> Result<String, String> {
 pub fn add_args(va: &str, name: &str, why: Option<&str>, dry: bool) -> Result<String, String> {
     let root = find_root()?;
     let va = parse_va(va).ok_or("bad address")?;
-    add(&root, va, name, why, dry, false).map(|r| r.text)
+    add(&root, va, name, why, dry, Relift::No).map(|r| r.text)
 }
 
 /// Installed hooks from a running game: lines `VA order via owner how`. With `catalog`, each row gets
@@ -664,8 +696,9 @@ pub fn run_hooks(port: u16, args: &[String]) -> Result<String, String> {
         "add" if pos.len() >= 2 => {
             let root = find_root()?;
             let va = parse_va(pos[0]).ok_or("bad address")?;
-            add(&root, va, pos[1], opt(rest, "--why").as_deref(), flag(rest, "--dry-run"), flag(rest, "--relift")).map(|r| r.text)
+            let rl = if flag(rest, "--relift-dry") { Relift::Dry } else if flag(rest, "--relift") { Relift::Real } else { Relift::No };
+            add(&root, va, pos[1], opt(rest, "--why").as_deref(), flag(rest, "--dry-run"), rl).and_then(|r| if r.ok { Ok(r.text) } else { Err(r.text) })
         }
-        _ => Err("usage: hooks search <text> | info <VA> | list --kind K | live [VA] [--catalog] | add <VA> <name> [--why text] [--dry-run] [--relift]".into()),
+        _ => Err("usage: hooks search <text> | info <VA> | list --kind K | live [VA] [--catalog] | add <VA> <name> [--why text] [--dry-run] [--relift | --relift-dry]".into()),
     }
 }
