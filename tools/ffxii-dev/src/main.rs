@@ -4,6 +4,7 @@
 
 mod cheat;
 mod mcp;
+mod analysis;
 mod sheet;
 mod walk;
 
@@ -22,6 +23,11 @@ ffxii-dev [--port N] <command> ...   (port: --port, FFXII_DEVPORT, or 7750)
 Frame capture (offline, no game needed):
   sheet <dir> [--log f] [--only 0,3-9] [--cols 4] [--cell 480] [--out f.png]
                                rt-*.ppm dumps (FFXII_DUMP_TARGETS) -> labeled PNG contact sheet
+  bars <img...> [--thresh 12]    letterbox: black rows/columns at each edge and the content rectangle
+  diff <a> <b> [--out d.png] [--amp 8] [--thresh 8]
+                               mean error, PSNR, % pixels changed, changed bounding box, amplified diff image
+  strip <dir|img...> [--match s] [--cols 4] [--cell 480] [--out f.png]
+                               contact sheet of png/ppm shots labeled with file names
   passes <log> [--frame N] [--detail] [--ps HASH]
                                print the [passlog] pass table (FFXII_D3D_PASSLOG) from a game log
 
@@ -628,6 +634,9 @@ fn main() {
     let need = |i: usize, what: &str| a(i).unwrap_or_else(|| die(format!("{cmd}: missing {what}")));
 
     let result: Result<String, String> = match cmd.as_str() {
+        "bars" => analysis::bars(&args),
+        "diff" => analysis::diff(&args),
+        "strip" => analysis::strip(&args),
         "sheet" => sheet::sheet(&args),
         "passes" => sheet::passes(&args),
         "mcp" => {

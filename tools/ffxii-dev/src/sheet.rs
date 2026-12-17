@@ -59,14 +59,14 @@ fn glyph(c: char) -> [u8; 7] {
     }
 }
 
-struct Img {
-    w: usize,
-    h: usize,
-    rgb: Vec<u8>,
+pub struct Img {
+    pub w: usize,
+    pub h: usize,
+    pub rgb: Vec<u8>,
 }
 
 impl Img {
-    fn new(w: usize, h: usize, bg: u8) -> Img {
+    pub fn new(w: usize, h: usize, bg: u8) -> Img {
         Img { w, h, rgb: vec![bg; w * h * 3] }
     }
     fn put(&mut self, x: usize, y: usize, c: [u8; 3]) {
@@ -75,7 +75,7 @@ impl Img {
             self.rgb[i..i + 3].copy_from_slice(&c);
         }
     }
-    fn text(&mut self, x: usize, y: usize, s: &str, c: [u8; 3]) {
+    pub fn text(&mut self, x: usize, y: usize, s: &str, c: [u8; 3]) {
         for (n, ch) in s.chars().enumerate() {
             let g = glyph(ch);
             for (r, bits) in g.iter().enumerate() {
@@ -89,7 +89,7 @@ impl Img {
     }
 }
 
-fn read_ppm(path: &Path) -> Result<Img, String> {
+pub fn read_ppm(path: &Path) -> Result<Img, String> {
     let d = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut f = Vec::new();
     let mut i = 0;
@@ -116,7 +116,7 @@ fn read_ppm(path: &Path) -> Result<Img, String> {
 }
 
 /// Box-filter resize to fit (cw, ch), keeping aspect ratio.
-fn fit(src: &Img, cw: usize, ch: usize) -> Img {
+pub fn fit(src: &Img, cw: usize, ch: usize) -> Img {
     let s = (cw as f64 / src.w as f64).min(ch as f64 / src.h as f64);
     let (ow, oh) = (((src.w as f64 * s) as usize).max(1), ((src.h as f64 * s) as usize).max(1));
     let mut o = Img::new(ow, oh, 0);
@@ -143,7 +143,7 @@ fn fit(src: &Img, cw: usize, ch: usize) -> Img {
     o
 }
 
-fn write_png(path: &Path, im: &Img) -> Result<(), String> {
+pub fn write_png(path: &Path, im: &Img) -> Result<(), String> {
     let f = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut enc = png::Encoder::new(std::io::BufWriter::new(f), im.w as u32, im.h as u32);
     enc.set_color(png::ColorType::Rgb);

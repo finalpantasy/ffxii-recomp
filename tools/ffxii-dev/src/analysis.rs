@@ -1,0 +1,212 @@
+//! Shot analysis helpers: letterbox measurement (`bars`), image comparison (`diff`) and
+//! contact sheets of shot series (`strip`). All offline; they read PNG or PPM files.
+
+use crate::sheet::{fit, read_ppm, write_png, Img};
+use std::path::{Path, PathBuf};
+
+pub fn load(path: &Path) -> Result<Img, String> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    if ext == "ppm" {
+        return read_ppm(path);
+    }
+    let f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut dec = png::Decoder::new(std::io::BufReader::new(f));
+    dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut r = dec.read_info().map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut buf = vec![0; r.output_buffer_size()];
+    let info = r.next_frame(&mut buf).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (w, h) = (info.width as usize, info.height as usize);
+    let n = match info.color_type {
+        png::ColorType::Rgb => 3,
+        png::ColorType::Rgba => 4,
+        png::ColorType::Grayscale => 1,
+        png::ColorType::GrayscaleAlpha => 2,
+        _ => return Err(format!("{}: unsupported PNG color type", path.display())),
+    };
+    let mut rgb = Vec::with_capacity(w * h * 3);
+    for p in buf[..w * h * n].chunks(n) {
+        match n {
+            1 | 2 => rgb.extend_from_slice(&[p[0], p[0], p[0]]),
+            _ => rgb.extend_from_slice(&p[..3]),
+        }
+    }
+    Ok(Img { w, h, rgb })
+}
+
+fn lum_max(im: &Img, x: usize, y: usize) -> u8 {
+    let p = (y * im.w + x) * 3;
+    im.rgb[p].max(im.rgb[p + 1]).max(im.rgb[p + 2])
+}
+
+/// `bars <img...> [--thresh 12]`: edge rows/columns whose pixels are all at or below the
+/// threshold (a 0.5% stray-pixel allowance, for HUD marks or compression noise).
+pub fn bars(args: &[String]) -> Result<String, String> {
+    let mut thresh = 12u8;
+    let mut files = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--thresh" {
+            thresh = args.get(i + 1).and_then(|s| s.parse().ok()).ok_or("bars: bad --thresh")?;
+            i += 1;
+        } else {
+            files.push(args[i].clone());
+        }
+        i += 1;
+    }
+    if files.is_empty() {
+        return Err("bars: usage: bars <img...> [--thresh 12]".into());
+    }
+    let mut out = String::new();
+    for f in &files {
+        let im = load(Path::new(f))?;
+        let row_dark = |y: usize| (0..im.w).filter(|&x| lum_max(&im, x, y) > thresh).count() * 200 <= im.w;
+        let col_dark = |x: usize| (0..im.h).filter(|&y| lum_max(&im, x, y) > thresh).count() * 200 <= im.h;
+        let top = (0..im.h).take_while(|&y| row_dark(y)).count();
+        let (bot, left, right);
+        if top == im.h {
+            (bot, left, right) = (0, 0, 0);
+        } else {
+            bot = (0..im.h).rev().take_while(|&y| row_dark(y)).count();
+            left = (0..im.w).take_while(|&x| col_dark(x)).count();
+            right = (0..im.w).rev().take_while(|&x| col_dark(x)).count();
+        }
+        let name = Path::new(f).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if top == im.h {
+            out.push_str(&format!("{name}: {}x{} all black\n", im.w, im.h));
+        } else {
+            let (cw, chh) = (im.w - left - right, im.h - top - bot);
+            out.push_str(&format!(
+                "{name}: {}x{} top {top} bottom {bot} left {left} right {right} -> content {cw}x{chh} at {left},{top} (aspect {:.3})\n",
+                im.w, im.h, cw as f64 / chh as f64
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// `diff <a> <b> [--out d.png] [--amp 8] [--thresh 8]`.
+pub fn diff(args: &[String]) -> Result<String, String> {
+    let (mut out, mut amp, mut thresh) = (None::<String>, 8u32, 8i32);
+    let mut files = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let v = args.get(i + 1).cloned();
+        match args[i].as_str() {
+            "--out" => { out = v; i += 1 }
+            "--amp" => { amp = v.and_then(|s| s.parse().ok()).ok_or("diff: bad --amp")?; i += 1 }
+            "--thresh" => { thresh = v.and_then(|s| s.parse().ok()).ok_or("diff: bad --thresh")?; i += 1 }
+            a => files.push(a.to_string()),
+        }
+        i += 1;
+    }
+    if files.len() != 2 {
+        return Err("diff: usage: diff <a> <b> [--out d.png] [--amp 8] [--thresh 8]".into());
+    }
+    let (a, b) = (load(Path::new(&files[0]))?, load(Path::new(&files[1]))?);
+    if (a.w, a.h) != (b.w, b.h) {
+        return Err(format!("diff: sizes differ: {}x{} vs {}x{}", a.w, a.h, b.w, b.h));
+    }
+    let mut d = Img::new(a.w, a.h, 0);
+    let (mut sum, mut sq, mut changed) = (0f64, 0f64, 0u64);
+    let (mut x0, mut y0, mut x1, mut y1) = (a.w, a.h, 0usize, 0usize);
+    for y in 0..a.h {
+        for x in 0..a.w {
+            let p = (y * a.w + x) * 3;
+            let mut m = 0i32;
+            for k in 0..3 {
+                let e = a.rgb[p + k] as i32 - b.rgb[p + k] as i32;
+                sum += e.abs() as f64;
+                sq += (e * e) as f64;
+                m = m.max(e.abs());
+                d.rgb[p + k] = (e.unsigned_abs() * amp).min(255) as u8;
+            }
+            if m > thresh {
+                changed += 1;
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+            }
+        }
+    }
+    let n = (a.w * a.h * 3) as f64;
+    let mse = sq / n;
+    let psnr = if mse == 0.0 { f64::INFINITY } else { 10.0 * (255.0 * 255.0 / mse).log10() };
+    let mut s = format!(
+        "{}x{} mean abs error {:.3}/255, PSNR {:.2} dB, {:.3}% pixels differ by more than {thresh}",
+        a.w, a.h, sum / n, psnr, 100.0 * changed as f64 / (a.w * a.h) as f64
+    );
+    if changed > 0 {
+        s.push_str(&format!(", changed box {x0},{y0} to {x1},{y1}"));
+    }
+    s.push('\n');
+    if let Some(o) = out {
+        write_png(Path::new(&o), &d)?;
+        s.push_str(&format!("{o} (differences x{amp})\n"));
+    }
+    Ok(s)
+}
+
+/// `strip <dir|img...> [--match s] [--cols 4] [--cell 480] [--out f.png]`.
+pub fn strip(args: &[String]) -> Result<String, String> {
+    let (mut cols, mut cell, mut out, mut pat) = (4usize, 480usize, None::<String>, None::<String>);
+    let mut inputs = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let v = args.get(i + 1).cloned();
+        match args[i].as_str() {
+            "--cols" => { cols = v.and_then(|s| s.parse().ok()).ok_or("strip: bad --cols")?; i += 1 }
+            "--cell" => { cell = v.and_then(|s| s.parse().ok()).ok_or("strip: bad --cell")?; i += 1 }
+            "--out" => { out = v; i += 1 }
+            "--match" => { pat = v; i += 1 }
+            a => inputs.push(a.to_string()),
+        }
+        i += 1;
+    }
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut first_dir = None;
+    for inp in &inputs {
+        let p = PathBuf::from(inp);
+        if p.is_dir() {
+            first_dir.get_or_insert(p.clone());
+            let mut v: Vec<PathBuf> = std::fs::read_dir(&p)
+                .map_err(|e| format!("{inp}: {e}"))?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("png" | "ppm")))
+                .filter(|p| p.file_name().map_or(false, |n| n != "strip.png" && n != "sheet.png"))
+                .collect();
+            v.sort();
+            files.extend(v);
+        } else {
+            files.push(p);
+        }
+    }
+    if let Some(m) = &pat {
+        files.retain(|p| p.file_name().map_or(false, |n| n.to_string_lossy().contains(m.as_str())));
+    }
+    if files.is_empty() {
+        return Err("strip: usage: strip <dir|img...> [--match s] [--cols 4] [--cell 480] [--out f.png]".into());
+    }
+    let (label_h, pad) = (12usize, 4usize);
+    let ch = cell * 9 / 16 + 8;
+    let rows = (files.len() + cols - 1) / cols;
+    let (cwid, chei) = (cell + pad, ch + label_h + pad);
+    let mut sheet = Img::new(cols * cwid + pad, rows * chei + pad, 24);
+    for (k, f) in files.iter().enumerate() {
+        let (cx, cy) = (pad + (k % cols) * cwid, pad + (k / cols) * chei);
+        let im = load(f)?;
+        let th = fit(&im, cell, ch);
+        for y in 0..th.h {
+            let d = ((cy + label_h + y) * sheet.w + cx) * 3;
+            sheet.rgb[d..d + th.w * 3].copy_from_slice(&th.rgb[y * th.w * 3..(y + 1) * th.w * 3]);
+        }
+        let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let label: String = format!("{name} {}x{}", im.w, im.h).chars().take(cell / 6).collect();
+        sheet.text(cx, cy + 2, &label, [255, 255, 0]);
+    }
+    let out = out.map(PathBuf::from).unwrap_or_else(|| {
+        first_dir.unwrap_or_else(|| PathBuf::from(".")).join("strip.png")
+    });
+    write_png(&out, &sheet)?;
+    Ok(format!("{} ({} shots, {}x{})\n", out.display(), files.len(), sheet.w, sheet.h))
+}

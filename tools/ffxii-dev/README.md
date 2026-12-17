@@ -218,3 +218,14 @@ ffxii-dev passes <game.log> [--frame N] [--detail] [--ps HASH]
 index, size, DXGI format, percent not black and max value (read from the log's `rt N:` lines).
 `passes` prints the `[passlog]` pass table; `--detail` adds the per-draw viewport lines and `--ps`
 keeps only passes using that pixel-shader hash. Both need no running game.
+
+## Shot analysis (offline, PNG or PPM)
+
+```
+ffxii-dev bars <img...> [--thresh 12]     # black rows/columns at each edge, content rectangle and aspect
+ffxii-dev diff <a> <b> [--out d.png] [--amp 8] [--thresh 8]   # mean error, PSNR, % changed, changed box, amplified diff
+ffxii-dev strip <dir|img...> [--match s] [--cols 4] [--cell 480] [--out f.png]   # labeled contact sheet of a shot series
+```
+
+`bars` ignores a 0.5% stray-pixel allowance per row or column, so HUD marks do not hide a bar.
+`diff` needs equal sizes. `strip` skips its own `strip.png` and `sheet.png`.
