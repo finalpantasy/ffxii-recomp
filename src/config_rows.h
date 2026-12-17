@@ -12,6 +12,11 @@ namespace ffxii::config_rows {
 text::Replacements MenuStrings(const std::string& lang = "us");
 text::Replacements HelpStrings(const std::string& lang = "us");
 
+// Shows `text` for string `key` ("s <index>") of resident text table `table` (1 menu_command,
+// 3 help_menu) from the process heap, for replacements that do not fit in the table's
+// original size. An empty text stops serving the key.
+void ServeText(int table, const std::string& key, const std::string& text);
+
 // Copies `Renderer` and `FpsOverlay` from ffxii_recomp.ini into the
 // FFXII_RENDERER and FFXII_FPS_OVERLAY switches unless the command line or
 // the environment already set them. Call before the runtime starts.

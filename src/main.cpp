@@ -65,6 +65,9 @@ void Usage() {
                "  --shadow-scale K  shadow map at K (0.5 to 4) times the size the Shadows setting picks (overrides the Config choice)\n"
                "         [--shadow-sharpness N]\n"
                "  --shadow-sharpness N  shadow edges: 0 the original, 1 sharp, 2 hard, 3 soft (overrides the Config choice)\n"
+               "         [--char-pbr off|on] [--char-pbr-strength S]\n"
+               "  --char-pbr off|on  character shading: the original shaders or GGX highlights (overrides the Config choice)\n"
+               "  --char-pbr-strength S  strength of the GGX highlights, 0 to 4 (0 matches the original look)\n"
                "  --dof MODE        depth of field: off, story (story scenes only), subtle or on\n"
                "         [--sharpen S]\n"
                "  --sharpen S       sharpen the finished frame, S from 0 (off) to 1 (overrides the Config choice)\n"
@@ -174,6 +177,23 @@ int main(int argc, char** argv) {
         return 2;
       }
       SetSwitch("FFXII_D3D_SHADOW_SHARP", v);
+    } else if (arg == "--char-pbr" && i + 1 < argc) {
+      // config_rows.cpp / SwARc char_pbr.cpp: GGX character shading (overrides the Config choice).
+      const std::string v = argv[++i];
+      if (v != "off" && v != "on") {
+        std::cerr << "--char-pbr takes off or on\n";
+        return 2;
+      }
+      SetSwitch("FFXII_CHAR_PBR", v == "on" ? "1" : "0");
+    } else if (arg == "--char-pbr-strength" && i + 1 < argc) {
+      const std::string v = argv[++i];
+      char* end = nullptr;
+      const double k = std::strtod(v.c_str(), &end);
+      if (end == v.c_str() || *end || !(k >= 0.0 && k <= 4.0)) {
+        std::cerr << "--char-pbr-strength takes 0 to 4\n";
+        return 2;
+      }
+      SetSwitch("FFXII_CHAR_PBR_STRENGTH", v);
     } else if (arg == "--dof" && i + 1 < argc) {
       // config_rows.cpp: depth of field mode (overrides the Config choice).
       const std::string v = argv[++i];

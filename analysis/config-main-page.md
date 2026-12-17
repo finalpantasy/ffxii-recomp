@@ -164,3 +164,6 @@ record on the process heap and the table slot for id 0x26 is repointed. The save
 Original, 1 Sharp, 2 Hard (was Sharpest) and adds 3 Soft; the wrappers map menu index to value
 (Soft is index 0). "Sharpest" was clipped in the fourth column, so it is now Hard. Verified in
 c6730: Soft selected from the menu, logged `shadow sharpness 3`, `ShadowSharpness = 3` saved.
+
+## Fourth and fifth rows: Cinematic Black Bars and Character Shading (2026-12-16)
+Black Bars borrows id 0x1D and Character Shading id 0x1E (type 7 record, settings getter 0x17E430, in no list). Both become heap type-2 records with Off/On choices (1058/1057) and are served at the wrappers 0x240330 and 0x240750, as 0x1C is. Character Shading uses label `s 239` and help `s 300`. With five rows, all three lists (0, 1, 2) are copied to the process heap with room for 40 entries (4 + 6*40 bytes) and repointed in the table at 0x1E0BF60, instead of growing records 1 and 2 in place. The row sets the SwARc `charpbr::g_setting_on` global and saves `CharacterPBR` in `ffxii_recomp.ini`; `CharacterPBRStrength` (0-4) sets the strength. `--char-pbr off|on` and `--char-pbr-strength S` override both (env `FFXII_CHAR_PBR`, `FFXII_CHAR_PBR_STRENGTH`).

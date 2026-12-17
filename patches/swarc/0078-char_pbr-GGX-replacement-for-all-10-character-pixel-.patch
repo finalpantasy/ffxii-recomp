@@ -1,0 +1,421 @@
+From 16893903e80dd8776e4e0ba522655050a4477236 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 22:34:49 -0500
+Subject: [PATCH 78/79] char_pbr: GGX replacement for all 10 character pixel
+ shader variants; setting globals for the Config row
+
+---
+ platforms/win32/src/win32/char_pbr.cpp | 184 +++++++++++++++++--------
+ platforms/win32/src/win32/char_pbr.h   |  27 ++--
+ 2 files changed, 141 insertions(+), 70 deletions(-)
+
+diff --git a/platforms/win32/src/win32/char_pbr.cpp b/platforms/win32/src/win32/char_pbr.cpp
+index c843d0c..b5deef3 100644
+--- a/platforms/win32/src/win32/char_pbr.cpp
++++ b/platforms/win32/src/win32/char_pbr.cpp
+@@ -176,6 +176,13 @@ struct Translator {
+   int cb_size[14] = {};
+   int tmp_id = 0;
+   bool anchor_spec = false, anchor_n = false, anchor_main = false;
++  // The last full-mask movc writes the lit, fogged color (o0, or a temp that a
++  // discard tests and then copies to o0); the GGX term is added right after it.
++  size_t main_pos = 0;
++  int main_depth = 1;
++  std::string main_reg;
++  // Light registers: skinned shaders keep 480 bone registers in front of them.
++  int Base() const { return cb_size[0] == 554 ? 480 : 0; }
+ 
+   void Line(const std::string& s) {
+     out.append(size_t(depth) * 2, ' ');
+@@ -438,8 +445,10 @@ bool Translator::Instruction(uint32_t op, uint32_t tok, Parser& ps, const uint32
+         Assign(lv, AsU("(" + c + " ? " + F(ops[2], pos) + " : " + F(ops[3], pos) + ")", sat));
+       else
+         Assign(lv, "(" + c + " ? " + Raw(ops[2], pos) + " : " + Raw(ops[3], pos) + ")");
+-      if (ops[0].type == kOutput && ops[0].idx[0] == 0 && ops[0].mask == 15) {
+-        if (strength > 0) Line("g_main = true;");
++      if (ops[0].mask == 15 && ((ops[0].type == kOutput && ops[0].idx[0] == 0) || ops[0].type == kTemp)) {
++        main_pos = out.size();
++        main_depth = depth;
++        main_reg = (ops[0].type == kOutput ? "o" : "r") + std::to_string(ops[0].idx[0]);
+         anchor_main = true;
+       }
+       return true;
+@@ -473,7 +482,7 @@ bool Translator::Instruction(uint32_t op, uint32_t tok, Parser& ps, const uint32
+       Line("if (" + U(ops[0], {0}) + (nz ? " != 0u) discard;" : " == 0u) discard;"));
+       return true;
+     case 62:  // ret
+-      if (strength > 0) Line("CHARPBR_GGX");
++      // (the GGX term is inserted after the final color movc)
+       Line("RET");
+       return true;
+     case 63:
+@@ -635,7 +644,7 @@ bool Translator::Run(const uint8_t* blob, size_t size) {
+         if (op == 16 && !anchor_n) {
+           Parser peek{ps.p, iend};
+           Operand d0 = peek.Op(), a = peek.Op(), b = peek.Op();
+-          if (!peek.bad && a.type == kCb && a.idx[0] == 0 && a.idx[1] == 521 && !a.rel[1] && b.type == kTemp) {
++          if (!peek.bad && a.type == kCb && a.idx[0] == 0 && a.idx[1] == uint32_t(41 + Base()) && !a.rel[1] && b.type == kTemp) {
+             std::string s = "g_N = asfloat(r" + std::to_string(b.idx[0]) + ".";
+             for (int i = 0; i < 3; i++) s += kC[b.swz[i]];
+             if (strength > 0) Line(s + ");");
+@@ -649,9 +658,16 @@ bool Translator::Run(const uint8_t* blob, size_t size) {
+     p = iend;
+   }
+   std::swap(out, body);
+-  if (strength > 0 && !(anchor_spec && anchor_n && anchor_main)) {
+-    err = "GGX anchors not found";
+-    return false;
++  if (strength > 0) {
++    if (!(anchor_spec && anchor_n && anchor_main)) {
++      err = "GGX anchors not found";
++      return false;
++    }
++    if (cb_size[0] != 554 && cb_size[0] != 74) {
++      err = "unexpected cb0 size";
++      return false;
++    }
++    body.insert(main_pos, std::string(size_t(main_depth) * 2, ' ') + "CHARPBR_GGX(" + main_reg + ")\n");
+   }
+   out = Header(blob, size) + body + "}\n";
+   return true;
+@@ -702,10 +718,12 @@ std::string Translator::Header(const uint8_t* blob, size_t size) {
+   }
+   h += ret + "return OUT; }\n";
+   if (strength > 0) {
+-    Appendf(h, "#define CHARPBR_STRENGTH %.9g\n", strength);
++    const int b = Base();
++    Appendf(h, "#define CHARPBR_STRENGTH %.9g\n#define CHARPBR_LDIR %d\n#define CHARPBR_LCOL %d\n#define CHARPBR_FOG %d\n",
++            strength, 41 + b, 47 + b, 54 + b);
+     h +=
+-        "#define CHARPBR_GGX \\\n"
+-        "  [branch] if (g_main && asint(cb1[45].y) == 0) { \\\n"
++        "#define CHARPBR_GGX(R) \\\n"
++        "  [branch] if (asint(cb1[45].y) == 0) { \\\n"
+         "    float3 N = normalize(g_N); \\\n"
+         "    float3 V = normalize(asfloat(cb1[20].xyz) - IN.v3.xyz); \\\n"
+         "    float rough = saturate(1.0f - g_spec.y) * 0.95f + 0.05f; \\\n"
+@@ -713,7 +731,7 @@ std::string Translator::Header(const uint8_t* blob, size_t size) {
+         "    float NoV = max(dot(N, V), 1e-4f); \\\n"
+         "    float3 acc = 0; \\\n"
+         "    [unroll] for (int li = 0; li < 6; li++) { \\\n"
+-        "      float3 Lr = asfloat(cb0[521 + li].xyz); \\\n"
++        "      float3 Lr = asfloat(cb0[CHARPBR_LDIR + li].xyz); \\\n"
+         "      float len2 = dot(Lr, Lr); \\\n"
+         "      float3 L = Lr * rsqrt(max(len2, 1e-12f)); \\\n"
+         "      float NoL = saturate(dot(N, L)); \\\n"
+@@ -723,19 +741,19 @@ std::string Translator::Header(const uint8_t* blob, size_t size) {
+         "      float D = a2 / (3.14159265f * dd * dd); \\\n"
+         "      float vis = 0.5f / (NoL * sqrt(NoV * NoV * (1.0f - a2) + a2) + NoV * sqrt(NoL * NoL * (1.0f - a2) + a2) + 1e-5f); \\\n"
+         "      float fr = 0.04f + 0.96f * pow(1.0f - VoH, 5.0f); \\\n"
+-        "      acc += (len2 > 1e-8f ? D * vis * fr * NoL : 0.0f) * asfloat(cb0[527 + li].xyz); \\\n"
++        "      acc += (len2 > 1e-8f ? D * vis * fr * NoL : 0.0f) * asfloat(cb0[CHARPBR_LCOL + li].xyz); \\\n"
+         "    } \\\n"
+-        "    float3 ggx = CHARPBR_STRENGTH * saturate(g_spec.x) * acc * asfloat(cb0[534].w); \\\n";
+-    h += show == 1   ? "    o0.xyz = asuint(float3(1, 0, 1)); \\\n"
+-         : show == 2 ? "    o0.xyz = asuint(ggx); \\\n"
+-                     : "    o0.xyz = asuint(asfloat(o0.xyz) + ggx); \\\n";
++        "    float3 ggx = CHARPBR_STRENGTH * saturate(g_spec.x) * acc * asfloat(cb0[CHARPBR_FOG].w); \\\n";
++    h += show == 1   ? "    R.xyz = asuint(float3(1, 0, 1)); \\\n"
++         : show == 2 ? "    R.xyz = asuint(ggx); \\\n"
++                     : "    R.xyz = asuint(asfloat(R.xyz) + ggx); \\\n";
+     h += "  }\n";
+   }
+   h += "PSOut main(PSIn IN) {\n  PSOut OUT;\n";
+   for (int i = 0; i < ntemps; i++) Appendf(h, "  uint4 r%d = 0;\n", i);
+   for (auto& x : xtemps) Appendf(h, "  uint4 x%d[%d];\n", x.first, x.second);
+   for (const SigElem& e : outs) Appendf(h, "  uint4 o%u = 0;\n", e.reg);
+-  if (strength > 0) h += "  bool g_main = false;\n  float4 g_spec = 0;\n  float3 g_N = float3(0, 0, 1);\n";
++  if (strength > 0) h += "  float4 g_spec = 0;\n  float3 g_N = float3(0, 0, 1);\n";
+   return h;
+ }
+ 
+@@ -779,22 +797,54 @@ bool SameSignatures(const uint8_t* a, size_t an, const uint8_t* b, size_t bn, st
+ }
+ 
+ #ifndef CHARPBR_STANDALONE
++// Set by the game layer (Config row, --char-pbr, ini) before the first shader
++// is created; g_char_pbr_on also changes live. -1 means not set.
++std::atomic<int> g_setting_on{-1};
++std::atomic<float> g_setting_strength{-1.0f};
++
+ namespace {
+ 
+-// Skinned family, variant 001 (same blob in all eight skinned shader sets).
+-constexpr uint8_t kTarget[16] = {0x2d, 0x5c, 0xed, 0x5e, 0xd9, 0xec, 0x36, 0x9d,
+-                                 0xa1, 0xed, 0x69, 0x5a, 0xd6, 0x48, 0xf5, 0x80};
++// The ten large character pixel shaders: variants 001, 002, 007, 008 and 009 of
++// the skinned family (cb0 554 registers) and of the non-skinned one (74).
++struct Variant {
++  uint8_t sum[16];
++  const char* name;
++};
++constexpr Variant kVariants[] = {
++    {{0x2d, 0x5c, 0xed, 0x5e, 0xd9, 0xec, 0x36, 0x9d, 0xa1, 0xed, 0x69, 0x5a, 0xd6, 0x48, 0xf5, 0x80}, "s001"},
++    {{0x20, 0x67, 0x4a, 0x94, 0xdf, 0xdf, 0xfe, 0xee, 0xd9, 0x19, 0xa0, 0xaf, 0x08, 0xcb, 0x8c, 0x22}, "s002"},
++    {{0x20, 0x00, 0x70, 0x7f, 0xf1, 0x22, 0x7e, 0x2c, 0x2b, 0x47, 0x7c, 0x7a, 0xb3, 0x08, 0x81, 0xbe}, "s007"},
++    {{0x60, 0x45, 0x18, 0x67, 0xa6, 0x69, 0xd5, 0x45, 0x06, 0x18, 0xff, 0xef, 0x22, 0xc2, 0x0b, 0x69}, "s008"},
++    {{0x8c, 0x12, 0x7b, 0x0c, 0x1a, 0x0f, 0x1f, 0x6e, 0x9b, 0xc4, 0x02, 0x0e, 0x7b, 0xf7, 0x61, 0x13}, "s009"},
++    {{0x93, 0x6b, 0x31, 0xef, 0xf6, 0x93, 0x00, 0x9e, 0xe8, 0x21, 0x54, 0xc8, 0xb4, 0x6b, 0xb3, 0x21}, "n001"},
++    {{0x99, 0x8b, 0x3c, 0x7c, 0x7f, 0xdb, 0x9d, 0x15, 0x81, 0xac, 0x4d, 0x3b, 0x6c, 0x7d, 0x80, 0x3a}, "n002"},
++    {{0x80, 0xc8, 0xc2, 0x49, 0xde, 0x79, 0x5b, 0x54, 0x1a, 0x33, 0x04, 0x41, 0x1d, 0xbe, 0x26, 0xc9}, "n007"},
++    {{0x97, 0x02, 0x1a, 0xcf, 0xc0, 0x30, 0x91, 0x75, 0xa1, 0xb2, 0xdd, 0xd9, 0x89, 0xf7, 0x5a, 0x84}, "n008"},
++    {{0xc7, 0x47, 0xca, 0xe0, 0xd0, 0xce, 0x10, 0xd7, 0xe7, 0x86, 0x8d, 0x64, 0x7d, 0x76, 0xaa, 0xcf}, "n009"},
++};
++constexpr int kVariantCount = int(sizeof(kVariants) / sizeof(kVariants[0]));
++constexpr float kDefaultStrength = 1.0f;
++
++int FindVariant(const uint8_t* code) {
++  for (int i = 0; i < kVariantCount; i++)
++    if (!std::memcmp(code + 4, kVariants[i].sum, 16)) return i;
++  return -1;
++}
+ 
+ using PD3DCompile = HRESULT(WINAPI*)(const void*, SIZE_T, const char*, const void*, void*, const char*,
+                                      const char*, UINT, UINT, ID3DBlob**, ID3DBlob**);
+ 
++// Strength baked into the replacements; < 0 turns the feature off entirely.
++// FFXII_CHARPBR (tests) wins over the setting and also turns the replacement on.
+ float Strength() {
+   static const float s = [] {
+-    const char* e = Env("CHARPBR");
+-    if (!e || !*e) return -1.0f;
+-    if (!std::strcmp(e, "0")) return -1.0f;
+-    if (!std::strcmp(e, "1")) return 1.0f;
+-    return float(std::atof(e));
++    if (const char* e = Env("CHARPBR"); e && *e) {
++      if (!std::strcmp(e, "0")) return -1.0f;
++      g_setting_on = 1;
++      return !std::strcmp(e, "1") ? 1.0f : float(std::atof(e));
++    }
++    const float v = g_setting_strength.load();
++    return v >= 0 ? v : kDefaultStrength;
+   }();
+   return s;
+ }
+@@ -802,37 +852,42 @@ float Strength() {
+ std::mutex g_mu;
+ std::vector<std::pair<void*, ID3D11PixelShader*>> g_map;  // original -> replacement
+ std::atomic<bool> g_any{false};
+-std::atomic<bool> g_on{true};
+ std::atomic<uint64_t> g_binds{0};
+ bool g_f8_prev = false;
+-
+-// Translation and compile run once; later variants created with the same
+-// bytecode only need CreatePixelShader. g_build_mu serializes the threads.
++int g_last_on = -2;
++
++// Translation and compile run once per variant; later copies created with the
++// same bytecode only need CreatePixelShader. g_build_mu serializes the threads.
++struct Compiled {
++  bool tried = false;
++  std::vector<uint8_t> bytecode;  // empty after a failed compile
++  size_t src_bytes = 0;
++  double ms = 0;
++};
+ std::mutex g_build_mu;
+-bool g_tried = false;
+-std::vector<uint8_t> g_bytecode;  // empty after a failed compile
+-size_t g_src_bytes = 0;
+-double g_compile_ms = 0;
++Compiled g_compiled[kVariantCount];
+ 
+-bool CompileOnce(const std::vector<uint8_t>& blob, float strength) {
+-  if (g_tried) return !g_bytecode.empty();
++bool CompileOnce(int v, const std::vector<uint8_t>& blob, float strength) {
++  Compiled& c = g_compiled[v];
++  if (c.tried) return !c.bytecode.empty();
+   if (const char* e = Env("CHARPBR_SHOW")) g_show = std::atoi(e);
+-  g_tried = true;
++  c.tried = true;
+   std::string err;
+   const auto t0 = std::chrono::steady_clock::now();
+   std::string src = Translate(blob.data(), blob.size(), strength, &err);
+   if (src.empty()) {
+-    WarnF("[charpbr] translation failed (%s); keeping the original shader\n", err.c_str());
++    WarnF("[charpbr] %s: translation failed (%s); keeping the original shader\n", kVariants[v].name, err.c_str());
+     return false;
+   }
+   if (const char* e = Env("CHARPBR_BREAK"); e && *e == '1') src += "\nthis does not compile;\n";
+   if (const char* e = Env("CHARPBR_DUMP"); e && *e == '1') {
+-    if (FILE* f = std::fopen("charpbr-2d5ced5e.hlsl", "wb")) {
++    const std::string name = std::string("charpbr-") + kVariants[v].name + ".hlsl";
++    if (FILE* f = std::fopen(name.c_str(), "wb")) {
+       std::fwrite(src.data(), 1, src.size(), f);
+       std::fclose(f);
+     }
+   }
+-  HMODULE lib = LoadLibraryA("d3dcompiler_47.dll");
++  static HMODULE lib = LoadLibraryA("d3dcompiler_47.dll");
+   auto compile = lib ? reinterpret_cast<PD3DCompile>(GetProcAddress(lib, "D3DCompile")) : nullptr;
+   if (!compile) {
+     WarnF("[charpbr] d3dcompiler_47.dll not available; keeping the original shader\n");
+@@ -848,11 +903,12 @@ bool CompileOnce(const std::vector<uint8_t>& blob, float strength) {
+   ID3DBlob* code = nullptr;
+   ID3DBlob* msgs = nullptr;
+   HRESULT hr = compile(src.data(), src.size(), "charpbr", nullptr, nullptr, "main", "ps_5_0", flags, 0, &code, &msgs);
+-  g_compile_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
++  c.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+   if (FAILED(hr) || !code) {
+     std::string m = msgs ? std::string(static_cast<const char*>(msgs->GetBufferPointer()), msgs->GetBufferSize()) : "";
+     if (m.size() > 600) m.resize(600);
+-    WarnF("[charpbr] D3DCompile failed (0x%08lX): %s; keeping the original shader\n", hr, m.c_str());
++    WarnF("[charpbr] %s: D3DCompile failed (0x%08lX): %s; keeping the original shader\n", kVariants[v].name, hr,
++          m.c_str());
+     if (msgs) msgs->Release();
+     if (code) code->Release();
+     return false;
+@@ -861,28 +917,31 @@ bool CompileOnce(const std::vector<uint8_t>& blob, float strength) {
+   std::string why;
+   const auto* out = static_cast<const uint8_t*>(code->GetBufferPointer());
+   if (!SameSignatures(blob.data(), blob.size(), out, code->GetBufferSize(), &why)) {
+-    WarnF("[charpbr] signature mismatch (%s); keeping the original shader\n", why.c_str());
++    WarnF("[charpbr] %s: signature mismatch (%s); keeping the original shader\n", kVariants[v].name, why.c_str());
+     code->Release();
+     return false;
+   }
+-  g_bytecode.assign(out, out + code->GetBufferSize());
+-  g_src_bytes = src.size();
++  c.bytecode.assign(out, out + code->GetBufferSize());
++  c.src_bytes = src.size();
+   code->Release();
++  WarnF("[charpbr] %s compiled: strength %g, %zu HLSL bytes, %zu DXBC bytes, %.0f ms\n", kVariants[v].name, strength,
++        c.src_bytes, c.bytecode.size(), c.ms);
+   return true;
+ }
+ 
+-void Build(ID3D11Device* device, void* host, std::vector<uint8_t> blob) {
++void Build(ID3D11Device* device, void* host, int v, std::vector<uint8_t> blob) {
+   const float strength = Strength();
+   std::lock_guard<std::mutex> build_lock(g_build_mu);
+-  if (!CompileOnce(blob, strength)) {
++  if (!CompileOnce(v, blob, strength)) {
+     device->Release();
+     return;
+   }
++  const Compiled& c = g_compiled[v];
+   ID3D11PixelShader* ps = nullptr;
+-  HRESULT hr = device->CreatePixelShader(g_bytecode.data(), g_bytecode.size(), nullptr, &ps);
++  HRESULT hr = device->CreatePixelShader(c.bytecode.data(), c.bytecode.size(), nullptr, &ps);
+   device->Release();
+   if (FAILED(hr) || !ps) {
+-    WarnF("[charpbr] CreatePixelShader failed (0x%08lX); keeping the original shader\n", hr);
++    WarnF("[charpbr] %s: CreatePixelShader failed (0x%08lX); keeping the original shader\n", kVariants[v].name, hr);
+     return;
+   }
+   {
+@@ -890,31 +949,36 @@ void Build(ID3D11Device* device, void* host, std::vector<uint8_t> blob) {
+     g_map.push_back({host, ps});
+   }
+   g_any = true;
+-  WarnF("[charpbr] replacement ready for %p: strength %g, %zu HLSL bytes, %zu DXBC bytes, compiled once in %.0f ms\n",
+-        host, strength, g_src_bytes, g_bytecode.size(), g_compile_ms);
+ }
+ 
+ }  // namespace
+ 
+ void OnShader(ID3D11Device* device, const void* host, const void* code, size_t size) {
+-  if (!host || size < 20 || Strength() < 0) return;
+-  if (std::memcmp(static_cast<const uint8_t*>(code) + 4, kTarget, 16)) return;
++  if (!host || size < 20) return;
++  const int v = FindVariant(static_cast<const uint8_t*>(code));
++  if (v < 0 || Strength() < 0) return;
+   static std::atomic<int> seen{0};
+-  WarnF("[charpbr] skinned variant 001 created (%p, %zu bytes, #%d)\n", host, size, ++seen);
++  if (++seen == 1) WarnF("[charpbr] first character shader %s created; building replacements\n", kVariants[v].name);
+   device->AddRef();
+   const uint8_t* b = static_cast<const uint8_t*>(code);
+-  std::thread(Build, device, const_cast<void*>(host), std::vector<uint8_t>(b, b + size)).detach();
++  std::thread(Build, device, const_cast<void*>(host), v, std::vector<uint8_t>(b, b + size)).detach();
+ }
+ 
+ void* OnSetShader(void* host) {
+   if (!g_any.load(std::memory_order_relaxed) || !host) return host;
+-  // F8: toggle between the original and the replacement.
++  // F8: toggle between the original and the replacement (same switch as the Config row).
+   const bool f8 = recomp::g_key_down[0x77].load(std::memory_order_relaxed) != 0;
+   if (f8 && !g_f8_prev) {
+-    g_on = !g_on;
+-    WarnF("[charpbr] F8: %s\n", g_on ? "replacement" : "original");
++    g_setting_on = g_setting_on.load() == 1 ? 0 : 1;
++    WarnF("[charpbr] F8\n");
+   }
+   g_f8_prev = f8;
++  const int on = g_setting_on.load(std::memory_order_relaxed) == 1;
++  if (on != g_last_on) {
++    g_last_on = on;
++    WarnF("[charpbr] character shading: %s\n", on ? "replacement" : "original");
++  }
++  if (!on) return host;
+   void* repl = nullptr;
+   {
+     std::lock_guard<std::mutex> lock(g_mu);
+@@ -923,10 +987,8 @@ void* OnSetShader(void* host) {
+   }
+   if (!repl) return host;
+   const uint64_t n = ++g_binds;
+-  if (n == 1 || n == 1000 || n % 100000 == 0)
+-    WarnF("[charpbr] bind %llu of the skinned variant 001 (%s)\n", (unsigned long long)n,
+-          g_on ? "replacement" : "original");
+-  return g_on ? repl : host;
++  if (n == 1 || n == 1000 || n % 100000 == 0) WarnF("[charpbr] replacement bind %llu\n", (unsigned long long)n);
++  return repl;
+ }
+ #endif
+ 
+diff --git a/platforms/win32/src/win32/char_pbr.h b/platforms/win32/src/win32/char_pbr.h
+index f922893..2e6f01f 100644
+--- a/platforms/win32/src/win32/char_pbr.h
++++ b/platforms/win32/src/win32/char_pbr.h
+@@ -1,16 +1,20 @@
+ #pragma once
+-// Character PBR (milestone 1): the skinned character pixel shader (variant 001
+-// of the skinned family) is rebuilt at runtime from its own DXBC token stream as
+-// HLSL, optionally with a GGX specular term added, compiled with the system
+-// d3dcompiler_47 and bound in place of the original.
++// Character PBR: the ten large character pixel shaders (variants 001, 002, 007,
++// 008 and 009 of the skinned and non-skinned families) are rebuilt at runtime from
++// their own DXBC token stream as HLSL with a GGX specular term added, compiled with
++// the system d3dcompiler_47 and bound in place of the originals while turned on.
+ //
+-// Switches (environment, <ID>_ prefix):
+-//   CHARPBR=0|1|<strength>  off (default), on at strength 1, or on at <strength>.
+-//                           Strength 0 compiles the translation alone (identity check).
+-//   CHARPBR_DUMP=1          write the generated HLSL to charpbr-<hash>.hlsl.
++// The game layer sets g_setting_on (live) and g_setting_strength (read when the
++// first character shader is created). Switches (environment, <ID>_ prefix):
++//   CHARPBR=0|1|<strength>  off entirely, or on at strength 1 or <strength>
++//                           (overrides the setting). Strength 0 compiles the
++//                           translation alone (identity check).
++//   CHARPBR_DUMP=1          write the generated HLSL to charpbr-<variant>.hlsl.
+ //   CHARPBR_BREAK=1         corrupt the generated source (tests the fallback).
+ //   CHARPBR_OPT=0..3        fxc optimization level (default 3).
++//   CHARPBR_SHOW=1          mark the pixels that run the GGX branch.
+ // F8 toggles between the original and the replacement while running.
++#include <atomic>
+ #include <cstddef>
+ #include <cstdint>
+ #include <string>
+@@ -19,6 +23,11 @@ struct ID3D11Device;
+ 
+ namespace recomp::hle::charpbr {
+ 
++// 1 draws the replacements, 0 the originals, -1 not set (original).
++extern std::atomic<int> g_setting_on;
++// GGX strength baked into the replacements; -1 not set (default).
++extern std::atomic<float> g_setting_strength;
++
+ // HLSL for a ps_5_0 DXBC blob, or "" with *err set. strength > 0 adds the GGX
+ // specular term; 0 is a plain translation.
+ std::string Translate(const uint8_t* blob, size_t size, float strength, std::string* err);
+@@ -28,7 +37,7 @@ std::string Translate(const uint8_t* blob, size_t size, float strength, std::str
+ bool SameSignatures(const uint8_t* a, size_t an, const uint8_t* b, size_t bn, std::string* why);
+ 
+ // After a successful CreatePixelShader: starts the replacement build when the
+-// blob is the target variant.
++// blob is one of the character variants.
+ void OnShader(ID3D11Device* device, const void* host, const void* code, size_t size);
+ 
+ // The pixel shader to bind for `host` (the replacement or `host` itself).
+-- 
+2.51.0.windows.1
+

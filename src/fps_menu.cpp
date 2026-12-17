@@ -61,20 +61,33 @@ void WriteLabel(int fps) {
 // garbage ("Graphical Qua" + a stray glyph, 2026-12-16). text::Rebuild packs
 // a grown table tightly; if it still does not fit, replacements are dropped
 // from the end of `order` (least needed first) until it does.
-bool RebuildFitting(const char* what, const text::Bytes& original, text::Replacements rep,
+// Dropped replacements are still shown: config_rows::ServeText puts them on the
+// process heap and points their offset entries there, so the file never grows.
+bool RebuildFitting(const char* what, int table, const text::Bytes& original, text::Replacements rep,
                     const std::vector<std::string>& order, text::Bytes& out) {
   std::string err;
+  const text::Replacements all = rep;
+  auto serve = [&] {
+    for (const std::string& k : order) {
+      auto a = all.find(k);
+      if (a == all.end()) continue;
+      config_rows::ServeText(table, k, rep.count(k) ? std::string() : a->second);
+    }
+  };
   size_t next = order.size();
   for (;;) {
     if (!text::Rebuild(original, rep, out, err)) {
       std::fprintf(stderr, "[fps_menu] %s: %s\n", what, err.c_str());
       return false;
     }
-    if (out.size() <= original.size()) return true;
+    if (out.size() <= original.size()) {
+      serve();
+      return true;
+    }
     if (next == 0) break;
     const std::string& k = order[--next];
     if (rep.erase(k))
-      std::fprintf(stderr, "[fps_menu] %s: %zu bytes over %zu, leaving %s as in the game\n", what, out.size(),
+      std::fprintf(stderr, "[fps_menu] %s: %zu bytes over %zu, serving %s from the heap\n", what, out.size(),
                    original.size(), k.c_str());
   }
   std::fprintf(stderr, "[fps_menu] %s: %zu bytes over %zu; using the game's own text\n", what, out.size(),
@@ -167,8 +180,8 @@ std::shared_ptr<const text::Bytes> Patch(const text::Bytes& original, const std:
   // choice labels of the main-page rows.
   const std::vector<std::string> order = {kUnit,   "s 286", "s 287", "s 292", "s 240", "s 241", "s 242",
                                           "s 235", "s 236", "s 237", "s 238", "s 231", "s 232", "s 233",
-                                          "s 234"};
-  if (!RebuildFitting("menu_command.bin", original, rep, order, *out)) return nullptr;
+                                          "s 234", "s 243", "s 239"};
+  if (!RebuildFitting("menu_command.bin", 1, original, rep, order, *out)) return nullptr;
   if (!text::Units(*out, units, err) || !units.count(kUnit)) return nullptr;
   text::RawUnits now;
   text::Bytes widest;
@@ -213,8 +226,8 @@ std::shared_ptr<const text::Bytes> PatchHelp(const text::Bytes& original, const 
   text::RawUnits units;
   if (!text::Units(original, units, err) || !units.count("s 339")) return nullptr;
   auto out = std::make_shared<text::Bytes>();
-  const std::vector<std::string> order = {"s 339", "s 304", "s 305", "s 306", "s 319", "s 322"};
-  if (!RebuildFitting("help_menu.bin", original, config_rows::HelpStrings(lang), order, *out)) return nullptr;
+  const std::vector<std::string> order = {"s 339", "s 304", "s 305", "s 306", "s 319", "s 322", "s 303", "s 300"};
+  if (!RebuildFitting("help_menu.bin", 3, original, config_rows::HelpStrings(lang), order, *out)) return nullptr;
   return out;
 }
 

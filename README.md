@@ -135,6 +135,7 @@ Format notes: [VBF archive](analysis/formats/vbf.md), [game text](analysis/forma
 - Modding foundation: file overrides, text and data merging, Luau, WebAssembly, native modules, per-mod saves, hot reload, mod reports.
 - Graphics options in the game's menu: render scale, field of view, shadow levels and softness, sharpening, interpolation, renderer choice.
 - Story scenes without the black cinematic bars (Config > Cinematic Black Bars, on by default as in the original).
+- Character Shading (Config, `--char-pbr`): sharper, physically based highlights on the cast, from the existing maps, at no measurable cost
 
 **In progress**
 - Performance: register promotion in the lifter and more hand-tuned overrides, so low-end PCs hold 60 fps and high-end ones hold 240.

@@ -1,0 +1,27 @@
+From adf106a8cc74d955dcf754c1c73d52afce6e1e1d Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 22:39:20 -0500
+Subject: [PATCH 79/79] char_pbr: default GGX strength 1.5, tuned in a bright
+ desert map
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ platforms/win32/src/win32/char_pbr.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/platforms/win32/src/win32/char_pbr.cpp b/platforms/win32/src/win32/char_pbr.cpp
+index b5deef3..085e5f2 100644
+--- a/platforms/win32/src/win32/char_pbr.cpp
++++ b/platforms/win32/src/win32/char_pbr.cpp
+@@ -823,7 +823,7 @@ constexpr Variant kVariants[] = {
+     {{0xc7, 0x47, 0xca, 0xe0, 0xd0, 0xce, 0x10, 0xd7, 0xe7, 0x86, 0x8d, 0x64, 0x7d, 0x76, 0xaa, 0xcf}, "n009"},
+ };
+ constexpr int kVariantCount = int(sizeof(kVariants) / sizeof(kVariants[0]));
+-constexpr float kDefaultStrength = 1.0f;
++constexpr float kDefaultStrength = 1.5f;  // tuned in a bright desert map: 1.0 is subtle at 512x384, 2.0 shows no clipped highlights
+ 
+ int FindVariant(const uint8_t* code) {
+   for (int i = 0; i < kVariantCount; i++)
+-- 
+2.51.0.windows.1
+

@@ -61,6 +61,13 @@ extern uint16_t (*g_pad_buttons_filter)(uint16_t buttons);
 extern std::string (*g_text_panel)();
 }  // namespace recomp::hle
 
+namespace recomp::hle::charpbr {
+// SwARc char_pbr.cpp: 1 draws the GGX character shaders, 0 the originals (F8 flips it);
+// strength is read when the first character shader is created, -1 for the default.
+extern std::atomic<int> g_setting_on;
+extern std::atomic<float> g_setting_strength;
+}  // namespace recomp::hle::charpbr
+
 namespace recomp {
 // SwARc input_state.h: host key state by virtual key.
 extern std::atomic<uint8_t> g_key_down[256];
@@ -68,6 +75,7 @@ extern std::atomic<uint8_t> g_key_down[256];
 
 namespace ffxii::config_rows {
 namespace {
+void PatchResidentText();
 
 using recomp::Ctx;
 
@@ -410,6 +418,7 @@ void SetSharpen(bool on) {
 }
 
 void BuildPage(Ctx& c) {
+  PatchResidentText();
   size_t n;
   const Row* rows = Rows(&n);
   for (size_t i = 0; i < n; i++) {
@@ -610,6 +619,62 @@ int Interp() {
 }
 
 uint8_t* Guest(uint64_t va) { return recomp::g_guest_base + va; }
+
+// ---- Resident text served from the process heap ----
+// The game's text getter 0x2F9860(id) finds string i of table t = id / 1000 through
+// [0x2F973C0 + 8t] -> header (string count at +4, block offset at +0x14) -> block
+// (+4: offset of the string offsets) -> u32 offsets at +4 + 4i, each relative to the
+// base u64 at 0x1F83530 (0x20E600 adds it). menu_command.bin (t = 1) and help_menu.bin
+// (t = 3) are read into buffers of the original size, so strings that do not fit there
+// (fps_menu RebuildFitting) live on the process heap and their offset entries point at
+// them. The entries are checked every frame, because a language change reads the
+// tables again.
+constexpr uint64_t kTextTables = 0x2F973C0, kTextPresent = 0x2EC3D80, kTextBase = 0x1F83530;
+constexpr uint64_t kGuestLimit = 1ull << 36;  // sanity bound for pointers read from guest data
+struct Served {
+  int table;
+  uint32_t index;
+  uint64_t va;
+};
+std::mutex g_served_mu;
+std::vector<Served> g_served;
+std::atomic<bool> g_served_any{false};
+
+uint64_t Load64(uint64_t va) {
+  uint64_t v;
+  std::memcpy(&v, Guest(va), 8);
+  return v;
+}
+
+uint32_t Load32(uint64_t va) {
+  uint32_t v;
+  std::memcpy(&v, Guest(va), 4);
+  return v;
+}
+
+void PatchResidentText() {
+  if (!g_served_any.load(std::memory_order_relaxed)) return;
+  std::lock_guard<std::mutex> lock(g_served_mu);
+  const uint64_t base = Load64(kTextBase);
+  if (base >= kGuestLimit) return;  // 0 in this build: the offsets are guest addresses
+  for (const Served& s : g_served) {
+    if (!Load64(kTextPresent + 8ull * s.table)) continue;
+    const uint64_t hdr = Load64(kTextTables + 8ull * s.table);
+    if (!hdr || hdr >= kGuestLimit || s.index >= Load32(hdr + 4)) continue;
+    const uint64_t blk = base + Load32(hdr + 0x14);
+    const uint64_t offs = base + Load32(blk + 4);
+    if (blk >= kGuestLimit || offs >= kGuestLimit) continue;
+    const uint64_t slot = offs + 4 + 4ull * s.index;
+    if (s.va < base || s.va - base > 0xFFFFFFFFull) {
+      static bool warned = false;
+      if (!warned) std::fprintf(stderr, "[config_rows] text %d:%u out of the text base's reach\n", s.table, s.index);
+      warned = true;
+      continue;
+    }
+    const uint32_t want = uint32_t(s.va - base);
+    if (Load32(slot) != want) std::memcpy(Guest(slot), &want, 4);
+  }
+}
 
 // ---- Field of View row (borrowed main-page id 0x1C) ----
 // Every camera the renderer draws with is copied into one of eight slots at 0x2097300
@@ -962,6 +1027,7 @@ void CardKeys() {
 }
 
 void FovFrame(Ctx& c) {
+  PatchResidentText();
   CardKeys();
   FovKeys();
   ApplyFov();
@@ -1028,20 +1094,58 @@ void SetBars(int v) {
 
 // 0x240330 and 0x240750 turn some ids' values around (0x1C's among them), so the rows are
 // served at those wrappers, the only callers of get and set.
+// ---- Character Shading row (borrowed main-page id 0x1E) ----
+// Id 0x1E (type 7 record, settings getter 0x17E430) is in no list, like 0x1D. The row picks
+// the original character pixel shaders or SwARc char_pbr.cpp's GGX replacements, at once
+// (F8 flips the same switch). Choices Off (the original) then On.
+constexpr uint8_t kPbrRow = 0x1E;
+constexpr uint16_t kPbrLabel = 1239, kPbrHelp = 3300;  // "s 239", help "s 300": empty in retail
+
+int CharPbr() { return ::recomp::hle::charpbr::g_setting_on.load() == 1 ? 1 : 0; }
+
+void SetCharPbr(int v) {
+  if ((v != 0 && v != 1) || v == CharPbr()) return;
+  ::recomp::hle::charpbr::g_setting_on.store(v);
+  IniSet("CharacterPBR", v ? "1" : "0");
+  std::fprintf(stderr, "[config_rows] character shading %s\n", v ? "on" : "off");
+}
+
+// --char-pbr / --char-pbr-strength (FFXII_CHAR_PBR, FFXII_CHAR_PBR_STRENGTH) over the ini.
+void ApplyCharPbr() {
+  const char* e = Env("FFXII_CHAR_PBR");
+  const std::string on = e ? std::string(e) : IniGet("CharacterPBR");
+  ::recomp::hle::charpbr::g_setting_on.store(on == "1" || on == "on" ? 1 : 0);
+  const char* s = Env("FFXII_CHAR_PBR_STRENGTH");
+  const std::string k = s ? std::string(s) : IniGet("CharacterPBRStrength");
+  if (!k.empty()) {
+    const float f = float(std::atof(k.c_str()));
+    if (f >= 0.0f && f <= 4.0f) ::recomp::hle::charpbr::g_setting_strength.store(f);
+    else std::fprintf(stderr, "[config_rows] character shading strength %s out of 0-4, using the default\n", k.c_str());
+  }
+  std::fprintf(stderr, "[config_rows] character shading %s, strength %s\n", CharPbr() ? "on" : "off",
+               k.empty() ? "default" : k.c_str());
+}
+
+bool OurRow(uint32_t id) { return id == kFovRow || id == kSharpRow || id == kBarsRow || id == kPbrRow; }
+
 void GetWrap(Ctx& c) {
+  PatchResidentText();
   const uint32_t id = uint32_t(c.ecx);
-  if (id != kFovRow && id != kSharpRow && id != kBarsRow) return g_get_wrap(c);
-  const int32_t v = id == kFovRow ? FovIndex() : id == kBarsRow ? (Bars() ? 0 : 1) : SharpToMenu(ShadowSharp());
+  if (!OurRow(id)) return g_get_wrap(c);
+  const int32_t v = id == kFovRow ? FovIndex() : id == kBarsRow ? (Bars() ? 0 : 1)
+                  : id == kPbrRow ? CharPbr() : SharpToMenu(ShadowSharp());
   std::memcpy(recomp::g_guest_base + c.rdx, &v, 4);
   c.rsp += 8;
 }
 
 void SetWrap(Ctx& c) {
   const uint32_t id = uint32_t(c.ecx);
-  if (id != kFovRow && id != kSharpRow && id != kBarsRow) return g_set_wrap(c);
+  if (!OurRow(id)) return g_set_wrap(c);
   int32_t v;
   std::memcpy(&v, recomp::g_guest_base + c.rdx, 4);
-  if (id == kBarsRow) {
+  if (id == kPbrRow) {
+    SetCharPbr(v);
+  } else if (id == kBarsRow) {
     if (v == 0 || v == 1) SetBars(v == 0 ? 1 : 0);
   } else if (id == kSharpRow) {
     if (v >= 0 && v < kSharpCount) SetShadowSharp(MenuToSharp(v));
@@ -1073,29 +1177,33 @@ bool PatchMainRecords() {
     return n;
   };
   const uint64_t row = rec(kInterpRow), fov = rec(kFovRow), sharp = rec(kSharpRow), bars = rec(kBarsRow),
-                 lists[] = {rec(0), rec(1), rec(2)};
+                 pbr = rec(kPbrRow), lists[] = {rec(0), rec(1), rec(2)};
   if (!row || Guest(row)[0] != 0x0C || count(row) != 0) return false;
   if (!fov || Guest(fov)[0] != 0x08) return false;
   if (!sharp || Guest(sharp)[0] != 0x08) return false;
-  if (!bars) return false;
+  if (!bars || !pbr) return false;
   int at[3];
   for (int i = 0; i < 3; i++) {
     const uint64_t r = lists[i];
     const uint16_t n = r ? count(r) : 28;
     at[i] = -1;
-    if (n > (i == 0 ? 27 : 24)) return false;  // records 1 and 2 grow in place (28 at most)
+    if (n > 30) return false;  // each list moves to a heap copy with room for 40
     for (int k = 0; k < n; k++) {
       const uint8_t id = Guest(r + 4 + 6 * k)[0];
-      if (id == kInterpRow || id == kFovRow || id == kSharpRow || id == kBarsRow) return false;
+      if (id == kInterpRow || id == kFovRow || id == kSharpRow || id == kBarsRow || id == kPbrRow) return false;
       if (id == kInsertAfter) at[i] = k + 1;
     }
     if (at[i] < 0) return false;
   }
-  const uint64_t big = recomp::HeapAllocProcess(4 + 6 * 32, true);
-  if (!big) return false;
-  std::memcpy(Guest(big), Guest(lists[0]), 4 + 6u * count(lists[0]));
-  std::memcpy(Guest(kMainTable), &big, 8);
-  const uint64_t dst[] = {big, lists[1], lists[2]};
+  uint64_t dst[3];
+  for (int i = 0; i < 3; i++) {
+    dst[i] = recomp::HeapAllocProcess(4 + 6 * 40, true);
+    if (!dst[i]) return false;
+  }
+  for (int i = 0; i < 3; i++) {
+    std::memcpy(Guest(dst[i]), Guest(lists[i]), 4 + 6u * count(lists[i]));
+    std::memcpy(Guest(kMainTable + 8ull * i), &dst[i], 8);
+  }
   Guest(row)[0] = 2;  // option row; byte +1 (cursor slot) is already its own id
   const uint16_t two = 2;
   std::memcpy(Guest(row + 2), &two, 2);
@@ -1126,16 +1234,27 @@ bool PatchMainRecords() {
   PutEntry(Guest(bars2 + 4), 0x3F, 1057, kBarsHelp);   // On
   PutEntry(Guest(bars2 + 10), 0x3F, 1058, kBarsHelp);  // Off
   std::memcpy(Guest(kMainTable + 8ull * kBarsRow), &bars2, 8);
+  // Character Shading: Off (the original shaders) then On.
+  const uint64_t pbr2 = recomp::HeapAllocProcess(4 + 6 * 2, true);
+  if (!pbr2) return false;
+  std::memcpy(Guest(pbr2), Guest(pbr), 2);
+  Guest(pbr2)[0] = 2;
+  Guest(pbr2)[1] = kPbrRow;
+  std::memcpy(Guest(pbr2 + 2), &nb, 2);
+  PutEntry(Guest(pbr2 + 4), 0x3F, 1058, kPbrHelp);   // Off
+  PutEntry(Guest(pbr2 + 10), 0x3F, 1057, kPbrHelp);  // On
+  std::memcpy(Guest(kMainTable + 8ull * kPbrRow), &pbr2, 8);
   for (int i = 0; i < 3; i++) {
     const uint64_t r = dst[i];
     const uint16_t n = count(r);
     uint8_t* base = Guest(r + 4);
-    std::memmove(base + 6 * (at[i] + 4), base + 6 * at[i], 6u * (n - at[i]));
+    std::memmove(base + 6 * (at[i] + 5), base + 6 * at[i], 6u * (n - at[i]));
     PutEntry(base + 6 * at[i], kInterpRow, kInterpLabel, kInterpHelp);
     PutEntry(base + 6 * (at[i] + 1), kFovRow, kFovLabel, kFovHelp);
     PutEntry(base + 6 * (at[i] + 2), kSharpRow, kSharpLabel, kSharpHelp);
     PutEntry(base + 6 * (at[i] + 3), kBarsRow, kBarsLabel, kBarsHelp);
-    const uint16_t n2 = uint16_t(n + 4);
+    PutEntry(base + 6 * (at[i] + 4), kPbrRow, kPbrLabel, kPbrHelp);
+    const uint16_t n2 = uint16_t(n + 5);
     std::memcpy(Guest(r + 2), &n2, 2);
   }
   return true;
@@ -1161,27 +1280,56 @@ void MainSet(Ctx& c) {
 }
 }  // namespace
 
+void ServeText(int table, const std::string& key, const std::string& txt) {
+  if (key.size() < 3 || key.compare(0, 2, "s ") != 0) return;
+  const uint32_t index = uint32_t(std::strtoul(key.c_str() + 2, nullptr, 10));
+  uint64_t va = 0;
+  if (!txt.empty()) {
+    text::Bytes enc;
+    std::string err;
+    if (!text::Encode(txt, false, enc, err)) {
+      std::fprintf(stderr, "[config_rows] text %s: %s\n", key.c_str(), err.c_str());
+      return;
+    }
+    enc.push_back(0);
+    va = recomp::HeapAllocProcess(enc.size(), true);
+    if (!va) return;
+    std::memcpy(Guest(va), enc.data(), enc.size());
+  }
+  std::lock_guard<std::mutex> lock(g_served_mu);
+  auto it = std::find_if(g_served.begin(), g_served.end(),
+                         [&](const Served& s) { return s.table == table && s.index == index; });
+  if (!va) {
+    if (it != g_served.end()) g_served.erase(it);
+    return;
+  }
+  if (it != g_served.end()) it->va = va;  // the old copy stays: a menu may still hold it
+  else g_served.push_back({table, index, va});
+  g_served_any.store(true);
+}
+
 text::Replacements MenuStrings(const std::string& lang) {
   text::Replacements r = {{"s 286", "Render Scale"}, {"s 287", "FPS Overlay"}, {"s 292", "Renderer"},
                           {"s 240", "Frame Interpolation"}, {"s 241", "Field of View"},
                           {"s 235", "100%"}, {"s 236", "115%"}, {"s 237", "130%"}, {"s 238", "150%"},
                           {"s 242", "Shadow Sharpness"}, {"s 231", "Soft"}, {"s 232", "Original"}, {"s 233", "Sharp"},
-                          {"s 234", "Hard"}, {"s 243", "Cinematic Black Bars"}};
+                          {"s 234", "Hard"}, {"s 243", "Cinematic Black Bars"},
+                          {"s 239", "Character Shading"}};
   // Row labels stay within about 21 characters, the width of "Speed Mode Multiplier".
   // Only accented letters the game's font is known to have (analysis/formats/text.md).
   struct L {
     const char* lang;
-    const char *scale, *overlay, *renderer, *interp, *fov, *sharp, *orig, *sharp1, *sharp2, *soft, *bars;
+    const char *scale, *overlay, *renderer, *interp, *fov, *sharp, *orig, *sharp1, *sharp2, *soft, *bars, *pbr;
   };
   static const L kL[] = {
       {"fr", "Échelle de rendu", "Affichage des FPS", "Moteur de rendu", "Interpolation images", "Champ de vision",
-       "Netteté des ombres", "Original", "Net", "Dur", "Doux", "Bandes noires"},
+       "Netteté des ombres", "Original", "Net", "Dur", "Doux", "Bandes noires", "Rendu des personnages"},
       {"de", "Renderskalierung", "FPS-Anzeige", "Renderer", "Bildinterpolation", "Sichtfeld",
-       "Schattenschärfe", "Original", "Scharf", "Hart", "Weich", "Kinobalken"},
+       "Schattenschärfe", "Original", "Scharf", "Hart", "Weich", "Kinobalken", "Figurenschattierung"},
       {"es", "Escala de renderizado", "Mostrar FPS", "Renderizador", "Interpolar fotogramas", "Campo de visión",
-       "Nitidez de sombras", "Original", "Nítido", "Duro", "Suave", "Franjas negras"},
+       "Nitidez de sombras", "Original", "Nítido", "Duro", "Suave", "Franjas negras", "Sombreado personajes"},
       {"it", "Scala di rendering", "Mostra FPS", "Renderer", "Interpolazione frame", "Campo visivo",
-       "Nitidezza ombre", "Originale", "Nitido", "Duro", "Morbido", "Bande nere"}};
+       "Nitidezza ombre", "Originale", "Nitido", "Duro", "Morbido", "Bande nere", "Shading personaggi"}};
   for (const L& l : kL)
     if (lang == l.lang) {
       r["s 286"] = l.scale;
@@ -1195,12 +1343,13 @@ text::Replacements MenuStrings(const std::string& lang) {
       r["s 234"] = l.sharp2;
       r["s 231"] = l.soft;
       r["s 243"] = l.bars;
+      r["s 239"] = l.pbr;
     }
   return r;
 }
 
 text::Replacements HelpStrings(const std::string& lang) {
-  struct L { const char *lang, *renderer, *scale, *overlay, *interp, *fov, *sharp, *bars; };
+  struct L { const char *lang, *renderer, *scale, *overlay, *interp, *fov, *sharp, *bars, *pbr; };
   static const L kL[] = {
       {"us", "Choose the graphics API, and the GPU on PCs with more than one. "
              "Takes effect at the next start.",
@@ -1211,7 +1360,8 @@ text::Replacements HelpStrings(const std::string& lang) {
        "shown at a Frame Rate Limit of 60 or less. Takes effect at the next start.",
        "Widen the camera's view. 100% is the original game.",
        "Soften or sharpen shadow edges. Original is the game's own edge.",
-       "Show or hide the black bars at the top and bottom of story scenes."},
+       "Show or hide the black bars at the top and bottom of story scenes.",
+       "Light the characters with sharper, more natural highlights. Off is the original game."},
       {"fr", "Choisissez l'API graphique, et le GPU sur les PC qui en ont plusieurs. "
              "Prend effet au prochain démarrage.",
        "Affiche le jeu à une résolution plus basse ou plus haute que la fenêtre. "
@@ -1221,7 +1371,8 @@ text::Replacements HelpStrings(const std::string& lang) {
        "avec une limite de 60 ou moins. Prend effet au prochain démarrage.",
        "Élargit le champ de la caméra. 100 % correspond au jeu d'origine.",
        "Adoucit ou affine les bords des ombres. Original correspond au bord du jeu.",
-       "Affiche ou masque les bandes noires en haut et en bas des scènes."},
+       "Affiche ou masque les bandes noires en haut et en bas des scènes.",
+       "Éclaire les personnages avec des reflets plus nets et plus naturels. Non correspond au jeu d'origine."},
       {"de", "Wählen Sie die Grafik-API und, bei mehreren, die GPU. Wirkt ab dem nächsten Start.",
        "Zeichnet das Spiel in niedrigerer oder höherer Auflösung als das Fenster. "
        "Werte über 100 % wirken ab dem nächsten Start.",
@@ -1230,7 +1381,8 @@ text::Replacements HelpStrings(const std::string& lang) {
        "bei einer Bildratenbegrenzung von 60 oder weniger. Wirkt ab dem nächsten Start.",
        "Erweitert das Sichtfeld der Kamera. 100 % entspricht dem Originalspiel.",
        "Macht Schattenkanten weicher oder schärfer. Original ist die Kante des Spiels.",
-       "Zeigt oder entfernt die schwarzen Balken oben und unten in Szenen."},
+       "Zeigt oder entfernt die schwarzen Balken oben und unten in Szenen.",
+       "Beleuchtet die Figuren mit schärferen, natürlicheren Glanzlichtern. Aus entspricht dem Originalspiel."},
       {"es", "Elige la API gráfica y, en PC con varias, la GPU. Se aplica al volver a iniciar.",
        "Dibuja el juego a una resolución menor o mayor que la ventana. "
        "Por encima del 100 %, se aplica al volver a iniciar.",
@@ -1239,7 +1391,8 @@ text::Replacements HelpStrings(const std::string& lang) {
        "con un límite de 60 o menos. Se aplica al volver a iniciar.",
        "Amplía la vista de la cámara. 100 % es el juego original.",
        "Suaviza o afina los bordes de las sombras. Original es el borde del juego.",
-       "Muestra u oculta las franjas negras de arriba y abajo en las escenas."},
+       "Muestra u oculta las franjas negras de arriba y abajo en las escenas.",
+       "Ilumina a los personajes con brillos más nítidos y naturales. No es el juego original."},
       {"it", "Scegli l'API grafica e, sui PC con più GPU, la GPU. Ha effetto al prossimo avvio.",
        "Disegna il gioco a una risoluzione più bassa o più alta della finestra. "
        "Sopra il 100% ha effetto al prossimo avvio.",
@@ -1248,12 +1401,13 @@ text::Replacements HelpStrings(const std::string& lang) {
        "con un limite di 60 o meno. Ha effetto al prossimo avvio.",
        "Allarga la visuale della telecamera. 100% è il gioco originale.",
        "Ammorbidisce o affina i bordi delle ombre. Originale è il bordo del gioco.",
-       "Mostra o nasconde le bande nere in alto e in basso nelle scene."}};
+       "Mostra o nasconde le bande nere in alto e in basso nelle scene.",
+       "Illumina i personaggi con riflessi più nitidi e naturali. No è il gioco originale."}};
   const L* l = &kL[0];
   for (const L& x : kL)
     if (lang == x.lang) l = &x;
   return {{"s 339", l->renderer}, {"s 304", l->scale}, {"s 305", l->overlay}, {"s 306", l->interp},
-          {"s 319", l->fov}, {"s 322", l->sharp}, {"s 303", l->bars}};
+          {"s 319", l->fov}, {"s 322", l->sharp}, {"s 303", l->bars}, {"s 300", l->pbr}};
 }
 
 bool DxvkPresent() {
@@ -1339,11 +1493,12 @@ void Install() {
                     recomp::SetEntryHook(kMainSet, MainSet, &g_main_set) &&
                     recomp::SetEntryHook(kMainGetWrap, GetWrap, &g_get_wrap) &&
                     recomp::SetEntryHook(kMainSetWrap, SetWrap, &g_set_wrap);
+  ApplyCharPbr();
   const bool fov = recomp::SetEntryHook(kFovFrame, FovFrame, &g_fov_frame);
   if (fov) recomp::hle::g_pad_buttons_filter = &FovPadFilter, recomp::hle::g_text_panel = &CardText;
   if (FovScale() != 1.0f) std::fprintf(stderr, "[config_rows] field of view %g\n", FovScale());
   std::fprintf(stderr, "[config_rows] %s\n", ok ? "Renderer, Render Scale, FPS Overlay rows" : "not installed");
-  std::fprintf(stderr, "[config_rows] main page: %s\n", main ? "Frame Interpolation, Field of View and Shadow Sharpness rows" : "records not as expected, rows not added");
+  std::fprintf(stderr, "[config_rows] main page: %s\n", main ? "Frame Interpolation, Field of View, Shadow Sharpness, Black Bars and Character Shading rows" : "records not as expected, rows not added");
   if (!fov) std::fprintf(stderr, "[config_rows] field of view hook not installed\n");
 }
 
