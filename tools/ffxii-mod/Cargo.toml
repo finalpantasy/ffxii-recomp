@@ -1,0 +1,14 @@
+[package]
+name = "ffxii-mod"
+version = "0.1.0"
+edition = "2021"
+description = "Player modding toolkit for the FFXII recomp: edit items, shops and treasure, randomize with lock-out checks; CLI, MCP server and local JSON API. Output is always a normal mod folder."
+license = "MIT"
+
+[dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+debug = false

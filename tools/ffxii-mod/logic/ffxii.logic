@@ -1,0 +1,12 @@
+# Built-in randomizer logic for ffxii-mod (compiled into the binary; a user file given with --logic adds to it).
+#
+#   gate <story value> <item id> ...   the story cannot pass <story value> unless the player holds these items
+#   progression <item id> ...          items that must stay certain to find (in addition to key items 8000-81FF)
+#   sphere <map or area> <story>       when a map (sav_d01) or area (sav) is first reachable
+#
+# Item ids are hex. Map spheres come from tools/storyrun/mapstages.tsv (the first story stage that loads each map);
+# maps the story never loads are optional and count as reachable only after the last gate.
+#
+# No chest in the original game holds a key item, and every known story gate is passed through events rather than
+# by holding a chest item, so the shipped gate list is empty. Add lines here when a gate is confirmed (for example a
+# shuffled key item, or an item a scripted check consumes); the solver and the lock-out check already enforce them.

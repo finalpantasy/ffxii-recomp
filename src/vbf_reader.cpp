@@ -77,23 +77,34 @@ bool Archive::Read(const std::string& path, std::vector<uint8_t>& out, std::stri
   if (!r.size) return true;
   const uint64_t nblocks = (r.size + kBlock - 1) / kBlock;
   if (r.block + nblocks > blocks_.size()) return err = "bad block index for " + path, false;
-  std::lock_guard lock(mu_);
-  if (Seek(f_, r.offset) != 0) return err = "seek failed for " + path, false;
-  std::vector<uint8_t> stored;
+  // Read the stored blocks under the lock, then inflate without it, so
+  // parallel callers (the mod text merge) only share the file position.
+  std::vector<uint64_t> sizes(nblocks);
+  uint64_t total = 0;
+  for (uint64_t i = 0; i < nblocks; ++i) {
+    const uint16_t v = blocks_[r.block + i];
+    sizes[i] = v == 0 ? kBlock : v;
+    total += sizes[i];
+  }
+  std::vector<uint8_t> stored(total);
+  {
+    std::lock_guard lock(mu_);
+    if (Seek(f_, r.offset) != 0) return err = "seek failed for " + path, false;
+    if (!ReadAll(f_, stored.data(), total)) return err = "short read in " + path, false;
+  }
+  const uint8_t* src = stored.data();
   for (uint64_t i = 0; i < nblocks; ++i) {
     const uint64_t want = std::min(kBlock, r.size - i * kBlock);
-    const uint16_t v = blocks_[r.block + i];
-    const uint64_t n = v == 0 ? kBlock : v;
-    stored.resize(n);
-    if (!ReadAll(f_, stored.data(), n)) return err = "short read in " + path, false;
+    const uint64_t n = sizes[i];
     uint8_t* dst = out.data() + i * kBlock;
     if (n == want) {
-      std::memcpy(dst, stored.data(), n);
-      continue;
+      std::memcpy(dst, src, n);
+    } else {
+      uLongf got = uLongf(want);
+      if (uncompress(dst, &got, src, uLong(n)) != Z_OK || got != want)
+        return err = "bad zlib block " + std::to_string(i) + " in " + path, false;
     }
-    uLongf got = uLongf(want);
-    if (uncompress(dst, &got, stored.data(), uLong(n)) != Z_OK || got != want)
-      return err = "bad zlib block " + std::to_string(i) + " in " + path, false;
+    src += n;
   }
   return true;
 }

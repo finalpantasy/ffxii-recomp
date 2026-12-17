@@ -604,6 +604,9 @@ Index Build(const std::string& root_s, const std::unordered_set<std::string>& di
     std::map<std::string, std::vector<std::pair<size_t, std::string>>> mine;
     Collect(text, text, i, mine);
     for (auto& [key, list] : mine) {
+      // `e <k> file <name>.bin` section files sit beside their patch; the
+      // merge reads them through that line, so they are not patches.
+      if (key.size() >= 4 && key.compare(key.size() - 4, 4, ".bin") == 0) continue;
       if (key.size() < 5 || key.compare(key.size() - 4, 4, ".txt") != 0) {
         ix.errors.push_back(ix.mods[i].id + ": patch/" + key + " is not a .txt patch");
         continue;

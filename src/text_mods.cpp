@@ -3,12 +3,16 @@
 #include "text_mods.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <map>
 #include <set>
 #include <sstream>
+#include <thread>
+#include <vector>
 
 #include "section_container.h"
 #include "text_merge.h"
@@ -30,13 +34,21 @@ ModTextMerges MergeModText(const mods::Index& ix, vbf::Archive& archive, Resourc
   std::set<std::string> paths;
   for (const auto& kv : ix.copies) paths.insert(kv.first);
   for (const auto& kv : ix.patches) paths.insert(kv.first);
-  std::ostringstream rep;
-  for (const std::string& path : paths) {
+  // One merge job per path. Jobs share only the archive (its own lock) and,
+  // with stable ids, the registry; without a registry they run in parallel,
+  // which matters for mods that patch thousands of map scripts.
+  struct One {
+    std::ostringstream rep;
+    int problems = 0;
+    std::shared_ptr<const Bytes> file;
+  };
+  auto merge_one = [&](const std::string& path, One& o) {
+    std::ostringstream& rep = o.rep;
     const auto pit = ix.patches.find(path);
     const bool patched = pit != ix.patches.end();
     auto problem = [&](const std::string& what) {
       rep << "  text " << path << ": " << what << "\n";
-      ++res.problems;
+      ++o.problems;
     };
     if (!archive.IsOpen() || !archive.Has(path)) {
       // Nothing to merge against: copies stay whole-file, patches cannot apply.
@@ -44,7 +56,7 @@ ModTextMerges MergeModText(const mods::Index& ix, vbf::Archive& archive, Resourc
       if (ix.sections.count(path))
         problem(archive.IsOpen() ? "not in the archive; section files not applied"
                                  : "archive not open; section files not applied");
-      continue;
+      return;
     }
     // One source per mod: its whole copy (if any) and its patch (if any).
     std::map<size_t, Source> by_mod;
@@ -78,7 +90,7 @@ ModTextMerges MergeModText(const mods::Index& ix, vbf::Archive& archive, Resourc
     std::string err;
     if (!archive.Read(path, base, err)) {
       problem(err);
-      continue;
+      return;
     }
     // Section files (section_container.h): the highest-ranked whole copy (or
     // the original) with the winning sections written in, then text patches.
@@ -111,7 +123,7 @@ ModTextMerges MergeModText(const mods::Index& ix, vbf::Archive& archive, Resourc
           rep << "        needs-patch: whole copies from";
           for (size_t k = 1; k < copies.size(); k++) rep << " " << ix.mods[copies[k].mod].id;
           rep << " are not merged with section files; only the top copy is used\n";
-          ++res.problems;
+          ++o.problems;
         }
         if (patched) {
           if (Detect(built) == Kind::kNone && !IsEbp(built)) {
@@ -135,19 +147,19 @@ ModTextMerges MergeModText(const mods::Index& ix, vbf::Archive& archive, Resourc
               rep << " over section files\n";
               for (const auto& n : mr.notes) {
                 rep << "        " << n << "\n";
-                if (n.find("skipped") != std::string::npos || n.find("failed") != std::string::npos) ++res.problems;
+                if (n.find("skipped") != std::string::npos || n.find("failed") != std::string::npos) ++o.problems;
               }
               built = std::move(mr.out);
             }
           }
         }
-        res.files[path] = std::make_shared<const Bytes>(std::move(built));
-        continue;
+        o.file = std::make_shared<const Bytes>(std::move(built));
+        return;
       }
     }
     if (Detect(base) == Kind::kNone && !IsEbp(base)) {
       if (patched) problem("not a text or data file this tool can patch; patch not applied");
-      continue;  // a clash between whole binary files: the winner serves
+      return;  // a clash between whole binary files: the winner serves
     }
     std::vector<size_t> order;
     for (const auto& kv : by_mod) order.push_back(kv.first);
@@ -162,16 +174,41 @@ ModTextMerges MergeModText(const mods::Index& ix, vbf::Archive& archive, Resourc
     MergeResult mr;
     if (!Merge(base, sources, mr, err, registry)) {
       problem(err);
-      continue;
+      return;
     }
     rep << "  merge " << path << ": " << mr.changed << " units changed by";
     for (const auto& s : sources) rep << " " << s.mod;
     rep << " (" << (IsEbp(base) ? "ebp" : KindName(Detect(base))) << ")\n";
     for (const auto& n : mr.notes) {
       rep << "        " << n << "\n";
-      if (n.find("skipped") != std::string::npos || n.find("failed") != std::string::npos) ++res.problems;
+      if (n.find("skipped") != std::string::npos || n.find("failed") != std::string::npos) ++o.problems;
     }
-    res.files[path] = std::make_shared<const Bytes>(std::move(mr.out));
+    o.file = std::make_shared<const Bytes>(std::move(mr.out));
+  };
+  std::ostringstream rep;
+  const std::vector<std::string> list(paths.begin(), paths.end());
+  std::vector<One> outs(list.size());
+  // FFXII_MERGE_THREADS=N caps the workers (1: serial, for A/B checks).
+  size_t workers = registry ? 1 : std::min<size_t>(8, std::max(1u, std::thread::hardware_concurrency()));
+  if (const char* t = std::getenv("FFXII_MERGE_THREADS"); t && std::atoi(t) > 0) workers = std::min<size_t>(workers, size_t(std::atoi(t)));
+  workers = std::min(workers, list.size() / 16 + 1);  // a few files: no threads
+  if (workers <= 1) {
+    for (size_t i = 0; i < list.size(); ++i) merge_one(list[i], outs[i]);
+  } else {
+    std::atomic<size_t> next{0};
+    auto work = [&] {
+      for (size_t i; (i = next.fetch_add(1)) < list.size();) merge_one(list[i], outs[i]);
+    };
+    std::vector<std::thread> pool;
+    for (size_t t = 1; t < workers; ++t) pool.emplace_back(work);
+    work();
+    for (auto& t : pool) t.join();
+  }
+  // Same report order and content as a serial run.
+  for (size_t i = 0; i < list.size(); ++i) {
+    rep << outs[i].rep.str();
+    res.problems += outs[i].problems;
+    if (outs[i].file) res.files[list[i]] = std::move(outs[i].file);
   }
   res.report = rep.str();
   return res;
