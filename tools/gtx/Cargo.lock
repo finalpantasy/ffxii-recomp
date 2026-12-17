@@ -84,6 +84,7 @@ dependencies = [
  "gtx-lifter-diff",
  "gtx-modlint",
  "gtx-oracle-fuzz",
+ "gtx-parity",
  "gtx-perfdiff",
  "gtx-savediff",
  "gtx-scenario",
@@ -143,6 +144,15 @@ name = "gtx-oracle-fuzz"
 version = "0.1.0"
 dependencies = [
  "gtx-core",
+ "serde_json",
+]
+
+[[package]]
+name = "gtx-parity"
+version = "0.1.0"
+dependencies = [
+ "gtx-core",
+ "gtx-scenario",
  "serde_json",
 ]
 

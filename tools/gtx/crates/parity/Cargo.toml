@@ -1,0 +1,10 @@
+[package]
+name = "gtx-parity"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+gtx-core = { path = "../core" }
+gtx-scenario = { path = "../scenario" }
+serde_json = "1"
