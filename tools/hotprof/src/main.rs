@@ -48,6 +48,9 @@ struct Args {
     depth: usize,
     top: usize,
     out: String,
+    // --stacks: sample every thread, waiting ones too, and report each thread's
+    // most common whole stack (where a hung process waits).
+    stacks: bool,
 }
 
 fn parse_args() -> Args {
@@ -61,12 +64,18 @@ fn parse_args() -> Args {
         depth: 48,
         top: 30,
         out: "hotprof".into(),
+        stacks: false,
     };
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < v.len() {
         let val = || v.get(i + 1).cloned().unwrap_or_else(|| die(&format!("{} needs a value", v[i])));
         match v[i].as_str() {
+            "--stacks" => {
+                a.stacks = true;
+                i += 1;
+                continue;
+            }
             "--exe" => a.exe = val(),
             "--pid" => a.pid = Some(val().parse().unwrap_or_else(|_| die("bad --pid"))),
             "--pidfile" => a.pidfile = Some(val()),
@@ -77,7 +86,7 @@ fn parse_args() -> Args {
             "--top" => a.top = val().parse().unwrap_or_else(|_| die("bad --top")),
             "--out" => a.out = val(),
             "-h" | "--help" => {
-                println!("hotprof --exe EXE (--pid N | --pidfile F) [--delay S] [--secs N] [--hz H] [--depth D] [--top K] --out PREFIX");
+                println!("hotprof --exe EXE (--pid N | --pidfile F) [--delay S] [--secs N] [--hz H] [--depth D] [--top K] [--stacks] --out PREFIX");
                 std::process::exit(0);
             }
             o => die(&format!("unknown argument {o}")),
@@ -259,6 +268,7 @@ struct ThreadStats {
     leaf: HashMap<String, u64>,
     owner: HashMap<String, u64>,
     incl: HashMap<String, u64>,
+    stacks: HashMap<String, u64>,
 }
 
 fn main() {
@@ -344,7 +354,7 @@ fn main() {
                 if let Some(&prev) = cpu_last.get(&tid) {
                     let d = t.saturating_sub(prev);
                     *cpu_sum.entry(tid).or_default() += d;
-                    if dt > 0 && d * 50 > dt {
+                    if dt > 0 && d * 50 > dt || a.stacks {
                         active.push(tid); // over 2% of a core
                     }
                 }
@@ -387,6 +397,9 @@ fn main() {
             let st = stats.entry(tid).or_default();
             st.total += 1;
             let Some(leaf) = names.first() else { continue };
+            if a.stacks {
+                *st.stacks.entry(names.join(" < ")).or_default() += 1;
+            }
             if is_wait(leaf) {
                 st.wait += 1;
                 continue;
@@ -453,6 +466,19 @@ fn main() {
             }
             for (n, c) in v.iter() {
                 let _ = writeln!(tsv, "{tid}\t{kind}\t{n}\t{c}\t{:.3}", 100.0 * **c as f64 / busy as f64);
+            }
+        }
+    }
+    if a.stacks {
+        let mut ids: Vec<&u32> = stats.keys().collect();
+        ids.sort();
+        for tid in ids {
+            let s = &stats[tid];
+            let mut v: Vec<(&String, &u64)> = s.stacks.iter().collect();
+            v.sort_by(|x, y| y.1.cmp(x.1));
+            let _ = writeln!(txt, "\n== thread {tid}: {} samples, {} waiting ==", s.total, s.wait);
+            for (n, c) in v.iter().take(3) {
+                let _ = writeln!(txt, "{c:6}  {n}");
             }
         }
     }

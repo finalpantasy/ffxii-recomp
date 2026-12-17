@@ -93,8 +93,18 @@ void Install() {
 void Frame() {
   if (!g_on || g_phase == 2) return;
   ++g_frame;
-  if (const uint64_t mv = Rd<uint64_t>(kMovie); mv && Rd<uint32_t>(mv + 4) == 3) Wr<uint32_t>(mv + 4, 5);
+  const uint64_t mv = Rd<uint64_t>(kMovie);
+  const uint32_t mstate = mv ? Rd<uint32_t>(mv + 4) : 0xFFFFFFFFu;
   const uint32_t map = Rd<uint32_t>(kMap);
+  // Every boot-phase change is logged, so a start that hangs shows where.
+  static uint64_t s_mv = 1;
+  static uint32_t s_ms = 1, s_map = 1;
+  if (mv != s_mv || mstate != s_ms || map != s_map) {
+    std::fprintf(stderr, "[quick] frame %llu (%.1f s): movie %llX state %d, map %X\n", (unsigned long long)g_frame, Secs(),
+                 (unsigned long long)mv, int(mstate), map);
+    s_mv = mv, s_ms = mstate, s_map = map;
+  }
+  if (mv && mstate == 3) Wr<uint32_t>(mv + 4, 5);
   const bool menu = map == 0 || map == 0xFFFFFFFFu || map == 0xC;
   if (g_phase == 0) {
     if (menu) {

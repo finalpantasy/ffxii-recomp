@@ -447,3 +447,9 @@ patch 0023F934 83f92e
 patch 0023FCDC 4183f92e
 patch 0023FD04 4183f92e
 patch 002405B0 83f92e
+
+# Sound-file load callback 0x1D6D70 (analysis/retail-bugs.md, "Boot hang at the logos"): clear the
+# shared result pointer 0x1F82CC0 before writing the result, not after. Retail wrote first, so the
+# game thread could see the result, start the next load and set the pointer, and the late clear then
+# dropped that load's result: the boot loop 0x32E520 waited forever on 0x215EFF4 = -1.
+patch 001D6D70 488b0549bfda014885c0740d48c70539bfda01000000008908c3

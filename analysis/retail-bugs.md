@@ -39,6 +39,15 @@ All on by default. Config > Bug Fixes turns all of them on or off while playing 
 - Fix: hook on the VBF reader 0x215110; after a read, patch only when the entry size matches, the bytes lie inside the read and the original bytes match exactly. No game data is stored in the repository beyond the few changed bytes.
 - Cost: S (done). More typos can be added as table rows.
 
+## Fixed in the lifter manifest (always on)
+
+### Boot hang at the logos: a lost sound-file load result
+
+- Symptom: about one start in 20 with several games starting at once stayed on black or the boot logos forever, with frames still presented.
+- Cause: the sound-file loads 0x1D6D90 and 0x1D6FB0 store the caller's result slot in one global, 0x1F82CC0, set the slot to -1 and queue the read. The completion callback 0x1D6D70 runs on the loader thread and wrote the result first and cleared the global second. The boot task list (pool 0x22C31C0, runner 0x32E070, wait loop 0x32E520) waits in state 3 until 0x46DFE0 sees the slot 0x215EFF4 leave -1, then starts the next entry's load at once, which sets the global again. When the loader thread was preempted between its two stores, its late clear erased the new load's pointer, so that result was never written and the game thread spun in 0x32E520 forever. A stuck game showed exactly this: global 0, slot -1, the head task in state 3. Retail has the same race, but the window there is two adjacent stores, so it rarely if ever shows.
+- Fix: a `patch 001D6D70` line in `analysis/maps/lifter.manifest` rewrites the callback in the same 26 bytes to clear the global before writing the result, so the next load can only start after the clear.
+- Recomp: proven by the stuck process's memory and the disassembly. Before the fix 2 of about 50 starts (6 at a time) hung; with it 72 of 72 starts (12 rounds of 6) reached the field.
+
 ## Confirmed, not fixed
 
 | Bug | Source | Repro | Recomp | Location | Cost |
