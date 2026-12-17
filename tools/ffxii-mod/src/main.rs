@@ -12,7 +12,9 @@ mod codec;
 mod chests;
 mod gamedata;
 mod gambits;
+mod equip;
 mod gui;
+mod gui_equip;
 mod gui_save;
 mod save;
 mod faces;
@@ -193,6 +195,7 @@ fn run(ctx: &mut ops::Ctx, mut a: Vec<String>, json_out: bool) -> Result<String,
             match pos(&a, 0, "<what>")?.as_str() {
                 "gambits" => for g in &d.gambits { o += &format!("{:04X} {:?} {:04X?} {} gil {}\n", g.id, g.targets, g.conds, g.cost, g.name); },
                 "abilities" => for x in &d.abilities { o += &format!("{:04X} t={:02X} b8={} {}\n", x.id, x.target, x.mp, x.name); },
+                "gear" => { let s = ctx.game_mut()?.pack()?[13].clone(); for i in 0..557usize { let r = &s[0x20 + i * 0x34..0x20 + i * 0x34 + 0x34]; o += &format!("{:04X} c{:02x} s{:02x} b6={:02x} 18={:02x?} 24={:02x?} 28={:04x} 2c={:02x?} {}\n", 0x1000 + i, r[4], r[7], r[6], &r[0x18..0x20], &r[0x24..0x28], u16::from_le_bytes([r[0x28], r[0x29]]), &r[0x2C..0x30], d.words.get(1).and_then(|w| w.get(i)).cloned().unwrap_or_default()); } }
                 "licenses" => for l in &d.licenses { o += &format!("{:3} cost {:3} {:02x?} {:04X?} {}\n", l.index, l.cost, l.raw, l.contents, l.name); },
                 w => { let t: usize = w.parse().map_err(|_| "what")?; for (i, s) in d.words.get(t).cloned().unwrap_or_default().iter().enumerate() { o += &format!("{i:3} {s}\n"); } }
             }

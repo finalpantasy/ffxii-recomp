@@ -34,6 +34,7 @@ pub struct Data {
     pub abilities: Vec<Ability>,
     pub licenses: Vec<License>,
     pub words: Vec<Vec<String>>,
+    pub gear: Vec<crate::equip::Gear>,
 }
 
 fn rd16(d: &[u8], o: usize) -> u16 {
@@ -93,7 +94,8 @@ impl Data {
                 licenses.push(License { index: i, name: w(10, i), cost: s12[r + 4], raw: s12[r..r + 8].try_into().unwrap(), contents });
             }
         }
-        Ok(Data { gambits, abilities, licenses, words })
+        let gear = crate::equip::parse(&secs[13], words.get(1).map(|v| v.as_slice()).unwrap_or(&[]));
+        Ok(Data { gambits, abilities, licenses, words, gear })
     }
 
     pub fn gambit(&self, id: u16) -> Option<&Gambit> {

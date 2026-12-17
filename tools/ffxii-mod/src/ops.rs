@@ -65,6 +65,9 @@ pub fn catalog() -> Vec<(&'static str, &'static str, Value)> {
         ("gambit_options", "What one character can put in gambit slots: owned gambits, learned magicks and technicks, items in the bag.", s(json!({"save": str_("save path"), "character": str_("0-5 or Vaan, Ashe, Fran, Balthier, Basch, Penelo")}), &["save", "character"])),
         ("gambit_set", "Write one gambit set of one character into a save (backs the save up first). Slots: [{condition, action, on}] by id or name, up to 12; pairs the game refuses are rejected.", s(json!({"save": str_("save path"), "character": str_("0-5 or name"), "set": json!({"type": "integer", "description": "1-3 (default: the active set)"}), "slots": json!({"type": "array", "items": {"type": "object"}})}), &["save", "character", "slots"])),
         ("gambit_auto", "Build gambit sets from what each character has unlocked. Presets: balanced, cover, healer, damage, items. Preview unless write=true (backs the save up first).", s(json!({"save": str_("save path"), "preset": str_("balanced, cover, healer, damage or items"), "characters": arr("characters (default: all six)"), "set": json!({"type": "integer"}), "write": json!({"type": "boolean"})}), &["save"])),
+        ("equip_options", "Gear one character can equip from a save: owned, licensed and free, per slot, with stats and effects.", s(json!({"save": str_("save path"), "character": str_("0-5 or a name")}), &["save", "character"])),
+        ("equip_optimize", "Equip characters from their inventory and licenses for a goal (damage, balanced, defense, magick, evade, hp, speed), meeting needs {immune:[statuses], resist:[elements], boost:[elements]} first. Damage uses the game's formula per weapon type against foe_defense/foe_magick_resist. Preview unless write=true (backs the save up first).", s(json!({"save": str_("save path"), "goal": str_("damage, balanced, defense, magick, evade, hp or speed"), "characters": arr("characters (default: the party)"), "needs": json!({"type": "object"}), "foe_defense": json!({"type": "number"}), "foe_magick_resist": json!({"type": "number"}), "write": json!({"type": "boolean"})}), &["save"])),
+        ("equip_set", "Equip one character by hand: weapon, offhand, head, body, accessory (name, hex id, or \"none\"; omitted slots stay). Checks stock, licenses, shields and ammunition, then writes (backs the save up first).", s(json!({"save": str_("save path"), "character": str_("0-5 or a name"), "weapon": str_("item"), "offhand": str_("item"), "head": str_("item"), "body": str_("item"), "accessory": str_("item")}), &["save", "character"])),
         ("archive_find", "Search the archive for a byte pattern (research: where does the game keep this data?). Returns file and offset of each hit.", s(json!({"hex": str_("bytes as hex, spaces allowed"), "glob": str_("archive path glob (default ps2data/image/ff12/*)"), "limit": json!({"type": "integer"})}), &["hex"])),
     ]
 }
@@ -362,6 +365,125 @@ pub fn call(ctx: &mut Ctx, op: &str, a: &Value) -> Result<Value, String> {
             let backup = s.write()?;
             Ok(json!({"save": s.path.display().to_string(), "backup": backup.display().to_string(), "character": crate::gambits::char_name(c), "set": set + 1,
                       "slots": crate::gambits::set_json(d, &g), "warnings": warnings}))
+        }
+        "equip_options" => {
+            let s = crate::save::SaveFile::open(std::path::Path::new(&need("save")?))?;
+            let c = character(a.get("character"))?;
+            let d = ctx.data()?;
+            let db = crate::equip::Db::new(d.gear.clone(), &d.licenses);
+            let stock = crate::equip::free_stock(&db, &s, &[c]);
+            let mut slots = serde_json::Map::new();
+            for (k, name) in crate::equip::SLOTS.iter().enumerate() {
+                let v: Vec<Value> = db
+                    .gear
+                    .iter()
+                    .filter(|g| g.slot == k && stock.get(&g.id).copied().unwrap_or(0) > 0 && db.licensed(&s, c, g.id))
+                    .map(|g| {
+                        let mut j = crate::equip::gear_json(g);
+                        j["free"] = json!(stock[&g.id]);
+                        j
+                    })
+                    .collect();
+                slots.insert(name.to_string(), json!(v));
+            }
+            let base = db.base(&s, c);
+            let foe = crate::equip::Foe { defense: 0.0, magick_resist: 0.0 };
+            Ok(json!({"character": c, "name": crate::gambits::char_name(c), "level": base.level, "current": crate::equip::loadout_json(&db, &db.loadout(&s, c)), "stats": crate::equip::totals_json(&db.totals(&base, &db.loadout(&s, c), foe)), "slots": slots}))
+        }
+        "equip_optimize" => {
+            let mut s = crate::save::SaveFile::open(std::path::Path::new(&need("save")?))?;
+            let goal = arg("goal").unwrap_or_else(|| "balanced".into());
+            if !crate::equip::GOALS.iter().any(|g| g.0 == goal) {
+                return Err(format!("equip_optimize: goal is one of {}", crate::equip::GOALS.iter().map(|g| g.0).collect::<Vec<_>>().join(", ")));
+            }
+            let chars: Vec<usize> = match a.get("characters") {
+                Some(Value::Array(v)) if !v.is_empty() => v.iter().map(|x| character(Some(x))).collect::<Result<_, _>>()?,
+                _ => s.party().into_iter().filter(|&c| c < 6).collect(),
+            };
+            let needs = crate::equip::parse_needs(a.get("needs").unwrap_or(&Value::Null))?;
+            let foe = crate::equip::Foe {
+                defense: a.get("foe_defense").and_then(Value::as_f64).unwrap_or(10.0),
+                magick_resist: a.get("foe_magick_resist").and_then(Value::as_f64).unwrap_or(10.0),
+            };
+            let write = a.get("write").and_then(Value::as_bool).unwrap_or(false);
+            let d = ctx.data()?;
+            let db = crate::equip::Db::new(d.gear.clone(), &d.licenses);
+            let mut stock = crate::equip::free_stock(&db, &s, &chars);
+            let mut picks = vec![];
+            for &c in &chars {
+                let p = crate::equip::optimize(&db, &s, c, &goal, &needs, foe, &mut stock);
+                picks.push((c, p));
+            }
+            let mut out = vec![];
+            for (c, p) in &picks {
+                let cur = db.loadout(&s, *c);
+                out.push(json!({
+                    "character": c, "name": crate::gambits::char_name(*c), "level": s.level(*c),
+                    "current": crate::equip::loadout_json(&db, &cur), "new": crate::equip::loadout_json(&db, &p.loadout),
+                    "changed": cur != p.loadout, "before": crate::equip::totals_json(&p.before), "after": crate::equip::totals_json(&p.after),
+                    "needs_met": p.met, "needs_total": needs.total(), "notes": p.notes,
+                }));
+            }
+            if write {
+                for (c, p) in &picks {
+                    crate::equip::apply(&db, &mut s, *c, &p.loadout);
+                }
+            }
+            let mut r = json!({"goal": goal, "written": write, "characters": out});
+            if write {
+                r["backup"] = json!(s.write()?.display().to_string());
+            }
+            Ok(r)
+        }
+        "equip_set" => {
+            let mut s = crate::save::SaveFile::open(std::path::Path::new(&need("save")?))?;
+            let c = character(a.get("character"))?;
+            let d = ctx.data()?;
+            let db = crate::equip::Db::new(d.gear.clone(), &d.licenses);
+            let mut l = db.loadout(&s, c);
+            for (k, slot) in crate::equip::SLOTS.iter().enumerate() {
+                let Some(v) = a.get(*slot).and_then(Value::as_str) else { continue };
+                let t = v.trim();
+                l[k] = if t.eq_ignore_ascii_case("none") || t.is_empty() {
+                    0xFFFF
+                } else if let Some(id) = crate::items::parse_int(t).filter(|_| t.starts_with("0x") || t.len() == 4).map(|x| x as u16) {
+                    id
+                } else {
+                    db.gear.iter().find(|g| g.name.eq_ignore_ascii_case(t)).map(|g| g.id).ok_or(format!("{slot}: no gear named '{t}'"))?
+                };
+                if l[k] != 0xFFFF && db.get(l[k]).map(|g| g.slot) != Some(k) {
+                    return Err(format!("{slot}: '{}' does not go in this slot", db.name(l[k])));
+                }
+            }
+            let stock = crate::equip::free_stock(&db, &s, &[c]);
+            for (k, &id) in l.iter().enumerate() {
+                if id == 0xFFFF {
+                    continue;
+                }
+                let need_n = l.iter().filter(|&&x| x == id).count() as i32;
+                if stock.get(&id).copied().unwrap_or(0) < need_n {
+                    return Err(format!("{}: no free '{}' in this save", crate::equip::SLOTS[k], db.name(id)));
+                }
+                if !db.licensed(&s, c, id) {
+                    return Err(format!("{}: {} lacks the license for '{}'", crate::equip::SLOTS[k], crate::gambits::char_name(c), db.name(id)));
+                }
+            }
+            if let Some(w) = db.get(l[0]) {
+                let off = db.get(l[1]);
+                match w.needs_ammo() {
+                    Some(kind) if off.and_then(|o| o.ammo_kind()) != Some(kind) => return Err(format!("{} needs {} in the off-hand", w.name, ["arrows", "bolts", "shot", "bombs"][(kind - 0x21) as usize])),
+                    None if off.is_some_and(|o| o.ammo_kind().is_some()) => return Err("ammunition goes only with its weapon".into()),
+                    None if !w.holds_shield() && off.is_some_and(|o| o.is_shield()) => return Err(format!("{} is two-handed: no shield", w.name)),
+                    _ => {}
+                }
+            } else if db.get(l[1]).is_some_and(|o| o.ammo_kind().is_some()) {
+                return Err("ammunition needs its weapon".into());
+            }
+            let base = db.base(&s, c);
+            let foe = crate::equip::Foe { defense: 0.0, magick_resist: 0.0 };
+            crate::equip::apply(&db, &mut s, c, &l);
+            let backup = s.write()?;
+            Ok(json!({"character": c, "name": crate::gambits::char_name(c), "equipment": crate::equip::loadout_json(&db, &l), "stats": crate::equip::totals_json(&db.totals(&base, &l, foe)), "backup": backup.display().to_string()}))
         }
         "gambit_auto" => {
             let mut s = crate::save::SaveFile::open(std::path::Path::new(&need("save")?))?;

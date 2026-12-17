@@ -17,6 +17,8 @@ pub const OWNED_GAMBITS: usize = 0xBEE4;
 pub const OWNED_TECHNICKS: usize = 0xC0E4;
 pub const OWNED_MAGICKS: usize = 0xC114;
 pub const INVENTORY: usize = 0x6948;
+/// The live inventory copy (VA 0x21B7054) the game reads; INVENTORY is the save copy (VA 0x216ABC8).
+pub const INVENTORY_LIVE: usize = 0x52DD4;
 pub const GIL: usize = 0x08;
 pub const PARTY_NAMES: [&str; 6] = ["Vaan", "Ashe", "Fran", "Balthier", "Basch", "Penelo"];
 
@@ -62,8 +64,39 @@ impl SaveFile {
     pub fn u32(&self, o: usize) -> u32 {
         u32::from_le_bytes(self.image[o..o + 4].try_into().unwrap())
     }
-    fn put16(&mut self, o: usize, v: u16) {
+    pub fn put16(&mut self, o: usize, v: u16) {
         self.image[o..o + 2].copy_from_slice(&v.to_le_bytes());
+    }
+    pub fn put32(&mut self, o: usize, v: u32) {
+        self.image[o..o + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    fn inv_index(id: u16) -> Option<usize> {
+        match id >> 12 {
+            0 if id < 0x40 => Some(id as usize),
+            1 => Some((id - 0x1000) as usize + 0x40),
+            2 => Some((id - 0x2000) as usize + 0x1E4),
+            _ => None,
+        }
+    }
+    /// Move the equipped count (high 6 bits of the inventory word) of a gear id by `d`.
+    pub fn add_equipped(&mut self, id: u16, d: i32) {
+        let Some(i) = Self::inv_index(id) else { return };
+        if id == 0xFFFF {
+            return;
+        }
+        for base in [INVENTORY, INVENTORY_LIVE] {
+            let o = base + 2 * i;
+            if o + 2 > self.image.len() {
+                continue;
+            }
+            let w = self.u16(o);
+            let n = ((w >> 10) as i32 + d).clamp(0, 63) as u16;
+            self.put16(o, (w & 0x3FF) | (n << 10));
+        }
+    }
+    /// Equipped count of a gear id.
+    pub fn equipped(&self, id: u16) -> u16 {
+        Self::inv_index(id).map(|i| self.u16(INVENTORY_LIVE + 2 * i) >> 10).unwrap_or(0)
     }
 
     /// Record start in the live table (fields as in save.md: +0x58 equipment, +0x1CA level ...).
@@ -140,7 +173,7 @@ impl SaveFile {
             2 => (id - 0x2000) as usize + 0x1E4,
             _ => return 0,
         };
-        let o = INVENTORY + 2 * idx;
+        let o = INVENTORY_LIVE + 2 * idx;
         if o + 2 > self.image.len() {
             return 0;
         }

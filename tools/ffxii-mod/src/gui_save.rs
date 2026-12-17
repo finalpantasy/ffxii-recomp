@@ -20,7 +20,7 @@ struct SlotEdit {
 pub struct SaveUi {
     pub path: String,
     saves: Vec<Value>,
-    show: Option<Value>,
+    pub show: Option<Value>,
     ch: usize,
     set: usize,
     opts: Vec<Option<Value>>,
@@ -83,6 +83,9 @@ pub fn finish(s: &mut Studio, tag: &str, v: Value) {
                 if let Some(p) = g.saves.iter().rev().find(|x| x.get("error").is_none()).and_then(|x| x["save"].as_str()) {
                     g.path = p.to_string();
                 }
+            }
+            if s.gam.show.is_none() && !s.gam.path.is_empty() {
+                load(s);
             }
         }
         "save_show" => {
@@ -179,32 +182,7 @@ fn picker(ui: &mut egui::Ui, id: (usize, &str), value: &mut String, choices: &[(
 
 pub fn gambits_tab(s: &mut Studio, ui: &mut egui::Ui) {
     heading(ui, "Gambits", "Edit a save's gambit sets, or let auto-setup build them from what each character has unlocked. The save is backed up before every write.");
-    card(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Save").color(MUTED));
-            let fname = |p: &str| p.rsplit(['/', '\\']).next().unwrap_or(p).to_string();
-            let label = s.gam.saves.iter().find(|x| x["save"].as_str().map(fname) == Some(fname(&s.gam.path))).map(save_label).unwrap_or_else(|| fname(&s.gam.path));
-            let mut pick = None;
-            egui::ComboBox::from_id_salt("savepick").selected_text(label).width(420.0).height(400.0).show_ui(ui, |ui| {
-                for x in &s.gam.saves {
-                    let p = x["save"].as_str().unwrap_or("");
-                    if ui.selectable_label(p == s.gam.path, save_label(x)).clicked() {
-                        pick = Some(p.to_string());
-                    }
-                }
-            });
-            let r = ui.add(egui::TextEdit::singleline(&mut s.gam.path).hint_text("or paste a save path").desired_width(280.0));
-            if let Some(p) = pick {
-                s.gam.path = p;
-                load(s);
-            } else if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                load(s);
-            }
-            if ui.button("Reload").clicked() {
-                load(s);
-            }
-        });
-    });
+    save_picker(s, ui);
     let Some(show) = s.gam.show.clone() else {
         ui.add_space(8.0);
         ui.label(RichText::new("Pick a save to start. Close the game first, or load the save again after writing.").color(MUTED));
@@ -328,4 +306,34 @@ fn save_label(x: &Value) -> String {
         return format!("Save {}  ·  {}", x["slot"].as_str().unwrap_or("?"), if e.contains("older layout") { "older layout" } else { "unreadable" });
     }
     format!("Save {}  ·  Lv {}  ·  {}  ·  {} gil", x["slot"].as_str().unwrap_or("?"), x["level"], x["play_time"].as_str().unwrap_or(""), x["gil"])
+}
+
+/// The save picker card shared by the save tabs (Gambits, Equipment).
+pub fn save_picker(s: &mut Studio, ui: &mut egui::Ui) {
+    card(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Save").color(MUTED));
+            let fname = |p: &str| p.rsplit(['/', '\\']).next().unwrap_or(p).to_string();
+            let label = s.gam.saves.iter().find(|x| x["save"].as_str().map(fname) == Some(fname(&s.gam.path))).map(save_label).unwrap_or_else(|| fname(&s.gam.path));
+            let mut pick = None;
+            egui::ComboBox::from_id_salt("savepick").selected_text(label).width(420.0).height(400.0).show_ui(ui, |ui| {
+                for x in &s.gam.saves {
+                    let p = x["save"].as_str().unwrap_or("");
+                    if ui.selectable_label(p == s.gam.path, save_label(x)).clicked() {
+                        pick = Some(p.to_string());
+                    }
+                }
+            });
+            let r = ui.add(egui::TextEdit::singleline(&mut s.gam.path).hint_text("or paste a save path").desired_width(280.0));
+            if let Some(p) = pick {
+                s.gam.path = p;
+                load(s);
+            } else if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                load(s);
+            }
+            if ui.button("Reload").clicked() {
+                load(s);
+            }
+        });
+    });
 }
