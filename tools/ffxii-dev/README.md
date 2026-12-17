@@ -355,3 +355,7 @@ Files that hold no text or records (images, script code, `.ard` sections) are li
 (`src/textfmt.rs`) and reports each input as `exact` (same bytes), `padding` (same up to trailing zeros),
 `units` (same strings/records, different layout) or `FAIL`. `datadiff --cat <archive path> -o file` extracts a
 file from the archive. Output is game-derived: keep it local.
+
+### classic build
+
+`ffxii-dev classic build <Past .zip or folder> <mods dir> [--vbf P] [--force]` builds a `classic` content mod (mod.ini with `profiles = classic`) from the player's own copy of The Insurgent's Past, Classic option: `patch/` lines (text, data fields, `e` code ranges, `e K file` section files, `remove`) and `files/` for the pieces that cannot be patch lines (.ard sections, .tm2, .dat, board_*.bin). The tool is built from the player's own downloads; nothing from the Past or the game is stored in this repository. A folder it did not write is never overwritten without `--force`.
