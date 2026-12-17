@@ -29,7 +29,7 @@ PRIVATE_PATH_PATTERNS = {
 ALLOWED_PATH_MARKERS = ("<", ">", "$HOME", "${HOME}", "%USERPROFILE%", "runneradmin")
 PE_SYSTEM_DLLS = {
     "advapi32.dll", "bcrypt.dll", "bcryptprimitives.dll", "combase.dll",
-    "d3d11.dll", "dxgi.dll", "gdi32.dll", "imm32.dll", "iphlpapi.dll",
+    "d3d11.dll", "d3dcompiler_47.dll", "dwmapi.dll", "dxgi.dll", "gdi32.dll", "imm32.dll", "iphlpapi.dll",
     "kernel32.dll", "ntdll.dll", "ole32.dll", "oleaut32.dll", "setupapi.dll",
     "shell32.dll", "user32.dll", "userenv.dll", "version.dll", "winmm.dll",
     "ws2_32.dll",
