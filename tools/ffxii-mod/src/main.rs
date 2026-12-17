@@ -9,12 +9,14 @@ mod textfmt;
 #[allow(dead_code)]
 #[path = "../../ffxii-story/src/codec.rs"]
 mod codec;
+mod balance;
 mod board;
 mod chests;
 mod gamedata;
 mod gambits;
 mod equip;
 mod gui;
+mod gui_balance;
 mod gui_board;
 mod gui_equip;
 mod gui_save;

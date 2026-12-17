@@ -72,6 +72,7 @@ pub fn catalog() -> Vec<(&'static str, &'static str, Value)> {
         ("board_edit", "Edit a license board in a mod: moves [{from:[x,y], to:[x,y]}] swap two cells (an empty target is a move), set [{x, y, license}] places a license (id, name or null to clear). Writes the whole board file; reports licenses cut off from the rest.", s(json!({"mod": str_("mod id"), "board": json!({"type": "integer"}), "moves": json!({"type": "array"}), "set": json!({"type": "array"})}), &["mod", "board"])),
         ("license_cost", "Set the LP cost of licenses in a mod: costs [{license, cost}] (license id or name, cost 0-255). Operation patches, so they merge with other mods.", s(json!({"mod": str_("mod id"), "costs": json!({"type": "array"})}), &["mod", "costs"])),
         ("equip_set", "Equip one character by hand: weapon, offhand, head, body, accessory (name, hex id, or \"none\"; omitted slots stay). Checks stock, licenses, shields and ammunition, then writes (backs the save up first).", s(json!({"save": str_("save path"), "character": str_("0-5 or a name"), "weapon": str_("item"), "offhand": str_("item"), "head": str_("item"), "body": str_("item"), "accessory": str_("item")}), &["save", "character"])),
+        ("balance", "Global balance multipliers in a mod, as percentages (100 = unchanged): enemy_hp, enemy_strength, xp, lp (a runtime Luau script, also adjustable in the launcher and in-game Mods menu) and prices (operation patches on shop prices). Omitted values keep the mod's current ones; show: true only reads them.", s(json!({"mod": str_("mod id"), "show": json!({"type": "boolean"}), "enemy_hp": json!({"type": "integer"}), "enemy_strength": json!({"type": "integer"}), "xp": json!({"type": "integer"}), "lp": json!({"type": "integer"}), "prices": json!({"type": "integer"})}), &["mod"])),
         ("archive_find", "Search the archive for a byte pattern (research: where does the game keep this data?). Returns file and offset of each hit.", s(json!({"hex": str_("bytes as hex, spaces allowed"), "glob": str_("archive path glob (default ps2data/image/ff12/*)"), "limit": json!({"type": "integer"})}), &["hex"])),
     ]
 }
@@ -440,6 +441,7 @@ pub fn call(ctx: &mut Ctx, op: &str, a: &Value) -> Result<Value, String> {
             Ok(r)
         }
         "boards_list" | "board_show" | "board_edit" | "license_cost" => board_op(ctx, op, a),
+        "balance" => balance_op(ctx, a),
         "equip_set" => {
             let mut s = crate::save::SaveFile::open(std::path::Path::new(&need("save")?))?;
             let c = character(a.get("character"))?;
@@ -782,4 +784,80 @@ fn board_op(ctx: &mut Ctx, op: &str, a: &Value) -> Result<Value, String> {
             Ok(json!({"mod": m, "lines": lines, "files": files}))
         }
     }
+}
+
+fn balance_op(ctx: &mut Ctx, a: &Value) -> Result<Value, String> {
+    use crate::balance;
+    let m = a.get("mod").and_then(Value::as_str).ok_or("mod is required")?.to_string();
+    let targets = crate::items::pack_targets(ctx.game()?);
+    let show = a.get("show").and_then(Value::as_bool).unwrap_or(false);
+    let dir = ctx.mods()?.dir(&m)?;
+    // Current values: settings.ini, else mod.ini defaults, else 100; prices from the patch.
+    let ini = std::fs::read_to_string(dir.join("mod.ini")).unwrap_or_default();
+    let sets = std::fs::read_to_string(dir.join("settings.ini")).unwrap_or_default();
+    let kv = |text: &str, key: &str| -> Option<u64> {
+        text.lines().find_map(|l| {
+            let (k, v) = l.split_once('=')?;
+            (k.trim() == key).then(|| v.trim().parse().ok()).flatten()
+        })
+    };
+    let default_of = |key: &str| -> Option<u64> {
+        ini.lines().find_map(|l| {
+            let f: Vec<&str> = l.split_once('=')?.1.split('|').map(str::trim).collect();
+            (l.trim_start().starts_with("setting") && f.len() >= 4 && f[0] == key).then(|| f[3].parse().ok()).flatten()
+        })
+    };
+    let mut cur = serde_json::Map::new();
+    for (k, _, lo, hi, _) in balance::sliders() {
+        let old = if *k == "prices" {
+            targets.first().and_then(|t| {
+                ctx.mods().ok()?.read_patch_lines(&m, t).iter().find_map(|l| l.strip_prefix("p 13 r 0 0x12 u16 *= ").and_then(|v| v.trim().parse::<f64>().ok()))
+            }).map(|f| (f * 100.0).round() as u64)
+        } else {
+            kv(&sets, k).or_else(|| default_of(k))
+        }
+        .unwrap_or(100);
+        let v = match a.get(*k) {
+            None | Some(Value::Null) => old,
+            Some(v) => v.as_u64().filter(|v| (*lo as u64..=*hi as u64).contains(v)).ok_or(format!("{k}: a whole number {lo}-{hi}"))?,
+        };
+        cur.insert(k.to_string(), json!(v));
+    }
+    let cur = Value::Object(cur);
+    if show {
+        return Ok(json!({"mod": m, "values": cur, "exists": dir.join("balancer.luau").exists(), "sliders": balance::describe()}));
+    }
+    ctx.mods()?.ensure(&m, Some("Balancer"), Some("gameplay"), Some("Global multipliers for enemies, rewards and prices"))?;
+    let ini = std::fs::read_to_string(dir.join("mod.ini")).unwrap_or_default();
+    // mod.ini: our script and slider lines replace any earlier ones.
+    let keys = balance::runtime_keys();
+    let mut lines: Vec<String> = ini
+        .lines()
+        .filter(|l| {
+            let t = l.trim_start();
+            let ours = t.starts_with("scripts") || (t.starts_with("setting") && keys.iter().any(|k| t.split_once('=').is_some_and(|(_, r)| r.trim_start().starts_with(&format!("{k} ")) || r.trim_start().starts_with(&format!("{k}|")))));
+            !ours
+        })
+        .map(str::to_string)
+        .collect();
+    lines.push("scripts = balancer.luau".into());
+    lines.extend(balance::ini_lines(&cur));
+    let mods = ctx.mods()?;
+    mods.write_text(&m, "mod.ini", &(lines.join("\n") + "\n"))?;
+    mods.write_text(&m, "balancer.luau", balance::SCRIPT)?;
+    let s: String = keys.iter().map(|k| format!("{k} = {}\n", cur[*k])).collect();
+    mods.write_text(&m, "settings.ini", &s)?;
+    // Prices: one *= line per gear and item record, in every battle_pack language.
+    let pack = ctx.game()?.pack()?;
+    let k = cur["prices"].as_u64().unwrap_or(100) as f64 / 100.0;
+    let mut pl = vec![];
+    for (sec, off) in [(13usize, 0x12), (18, 0x0A)] {
+        let n = pack.get(sec).and_then(|d| crate::game::st2e(d)).map(|(_, c, _)| c).unwrap_or(0);
+        pl.extend((0..n).map(|i| format!("p {sec} r {i} {off:#X} u16 *= {k}").replace("0X", "0x")));
+    }
+    let mods = ctx.mods()?;
+    for t in &targets {
+        mods.set_patch_lines(&m, t, &pl)?;
+    }
+    Ok(json!({"mod": m, "values": cur, "price_records": pl.len(), "sliders": balance::describe()}))
 }

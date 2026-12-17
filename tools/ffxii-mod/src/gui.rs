@@ -32,7 +32,7 @@ const TABS: &[(Tab, &str, &str)] = &[
     (Tab::Gambits, "Gambits", "Edit or auto-build a save's gambit sets"),
     (Tab::Equipment, "Equipment", "Optimize each character's gear"),
     (Tab::Licenses, "License Board", "Move licenses and change their cost"),
-    (Tab::Balancer, "Balancer", "Global sliders for HP, damage, XP, gil"),
+    (Tab::Balancer, "Balancer", "Enemies, EXP, LP and prices"),
     (Tab::Placement, "Placement", "Put chests and items anywhere"),
 ];
 
@@ -72,6 +72,7 @@ pub struct Studio {
     pub(crate) gam: crate::gui_save::SaveUi,
     pub(crate) eq: crate::gui_equip::EquipUi,
     pub(crate) lb: crate::gui_board::BoardUi,
+    pub(crate) bal: crate::gui_balance::BalanceUi,
     shot: Option<(String, u32)>,
     shot_img: Arc<Mutex<Option<Arc<egui::ColorImage>>>>,
     started: bool,
@@ -245,6 +246,7 @@ impl Studio {
             gam: crate::gui_save::SaveUi::default(),
             eq: crate::gui_equip::EquipUi::default(),
             lb: crate::gui_board::BoardUi::default(),
+            bal: crate::gui_balance::BalanceUi::default(),
             shot,
             shot_img: Arc::new(Mutex::new(None)),
             started: false,
@@ -334,6 +336,7 @@ impl Studio {
                 self.run_op("mods", "mods_list", json!({}));
             }
             "board_show" | "board_edit" | "license_cost" => crate::gui_board::finish(self, &tag, v),
+            "balance_show" | "balance_save" => crate::gui_balance::finish(self, &tag, v),
             t if t.starts_with("save_eq") => crate::gui_equip::finish(self, t, v),
             t if t.starts_with("save") => crate::gui_save::finish(self, t, v),
             _ => {}
@@ -702,7 +705,7 @@ impl eframe::App for Studio {
             Tab::Gambits => { egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| crate::gui_save::gambits_tab(self, ui)); }
             Tab::Equipment => { egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| crate::gui_equip::equip_tab(self, ui)); }
             Tab::Licenses => crate::gui_board::board_tab(self, ui),
-            Tab::Balancer => self.later_tab(ui, "Balancer", "Global sliders for enemy HP and damage, XP, LP, gil, drops and prices."),
+            Tab::Balancer => { egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| crate::gui_balance::balance_tab(self, ui)); }
             Tab::Placement => self.later_tab(ui, "Placement", "Put any chest or item anywhere on a map."),
         });
     }
