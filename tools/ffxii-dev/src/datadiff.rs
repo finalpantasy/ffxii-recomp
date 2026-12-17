@@ -574,6 +574,7 @@ pub(crate) fn batch(orig: &str, modroot: &str, out: Option<&str>, vbf: Option<&s
     let mut ebp_code_hashes: BTreeSet<u64> = BTreeSet::new();
     let mut cache: BTreeMap<String, Option<Bytes>> = BTreeMap::new();
     let mut bin_sections: BTreeMap<String, BTreeMap<usize, Bytes>> = BTreeMap::new();
+    let mut slot_secs: BTreeMap<String, BTreeMap<usize, Bytes>> = BTreeMap::new();
     let mut plain_copies: Vec<(String, Bytes)> = vec![];
 
     for f in &files {
@@ -673,6 +674,16 @@ pub(crate) fn batch(orig: &str, modroot: &str, out: Option<&str>, vbf: Option<&s
                 let secs = match pack_sections(&orig_c) {
                     Some(s) => s,
                     None => {
+                        if tail.is_none() {
+                            if let Some(lay) = slot_layout(&orig_c) {
+                                let (s, e) = slot_range(&orig_c, &lay, k).ok_or(format!("{} section {k} is empty or out of range in the original", lay.name))?;
+                                if orig_c[s..e] == modb[..] {
+                                    return Ok(("unchanged".into(), 0));
+                                }
+                                slot_secs.entry(base.to_string()).or_default().insert(k, modb.clone());
+                                return Ok((format!("copy: {} section {k} ({} -> {} bytes), merged into a whole container file under files/", lay.name, e - s, modb.len()), 0));
+                            }
+                        }
                         if tail.is_none() && plain_pack_offsets(&orig_c).is_some() {
                             bin_sections.entry(base.to_string()).or_default().insert(k, modb.clone());
                             return Ok(("copy: binary section, merged into a whole container file".into(), 0));
@@ -801,7 +812,7 @@ pub(crate) fn batch(orig: &str, modroot: &str, out: Option<&str>, vbf: Option<&s
     }
 
     // Whole-file copies: files with no text or records, new files, and plain packs with replaced sections.
-    let (mut files_written, mut bin_ok, mut bin_fail) = (0usize, 0usize, 0usize);
+    let (mut files_written, mut bin_ok, mut bin_fail, mut slot_ok, mut slot_fail) = (0usize, 0usize, 0usize, 0usize, 0usize);
     let put_file = |rel: &str, bytes: &[u8]| -> Result<(), String> {
         let p = Path::new(out).join("files").join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
@@ -823,6 +834,26 @@ pub(crate) fn batch(orig: &str, modroot: &str, out: Option<&str>, vbf: Option<&s
             }
             None => bin_fail += repl.len(),
         }
+    }
+    for (path, repl) in &slot_secs {
+        let orig_b = src.read(path).ok_or(format!("{path}: original not found"))?;
+        let lay = slot_layout(&orig_b).ok_or(format!("{path}: no slot table"))?;
+        let mut cur = orig_b.clone();
+        let mut fail = false;
+        for (k, sec) in repl {
+            match slot_replace(&cur, &lay, *k, sec) {
+                Ok(b) => cur = b,
+                Err(_) => fail = true,
+            }
+        }
+        let ok = !fail
+            && slot_check(&cur, &lay).is_ok()
+            && repl.iter().all(|(k, want)| {
+                slot_range(&cur, &lay, *k).map_or(false, |(s, e)| cur[s..e].starts_with(want) && cur[s + want.len()..e].iter().all(|&b| b == 0))
+            });
+        if ok { slot_ok += repl.len() } else { slot_fail += repl.len() }
+        put_file(path, &cur)?;
+        files_written += 1;
     }
     // Write the patch files.
     let mut written = 0;
@@ -935,7 +966,7 @@ pub(crate) fn batch(orig: &str, modroot: &str, out: Option<&str>, vbf: Option<&s
     }
     s += &format!("\nwhole files under files/: {files_written} ({} plain copies, {} plain-pack containers with {} spliced sections)", plain_copies.len(), bin_sections.len(), bin_sections.values().map(|v| v.len()).sum::<usize>());
     if verify {
-        s += &format!("; spliced sections verified: {bin_ok} ok, {bin_fail} failed");
+        s += &format!("; spliced sections verified: {bin_ok} ok, {bin_fail} failed; slot-table containers rebuilt: {} files, {} sections ({slot_ok} ok, {slot_fail} failed)", slot_secs.len(), slot_secs.values().map(|v| v.len()).sum::<usize>());
     }
     if !copies_by_ext.is_empty() {
         s += &format!("\ncopies by extension: {}", copies_by_ext.iter().map(|(e, n)| format!(".{e} {n}")).collect::<Vec<_>>().join(", "));

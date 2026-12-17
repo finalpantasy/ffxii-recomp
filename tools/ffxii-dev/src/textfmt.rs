@@ -892,7 +892,7 @@ pub fn ebp_replace_section(d: &[u8], k: usize, sec: &[u8]) -> Result<Bytes, Stri
     let mut slot = 8;
     while slot < EBP_HEADER_END {
         let v = u32at(&out, slot);
-        if v as usize > t {
+        if v as usize > t && v != 0xFFFF_FFFF {
             put32(&mut out, slot, (v as i64 + delta) as u32);
         }
         slot += 4;
@@ -983,7 +983,7 @@ pub fn set_st2_records(d: &[u8], records: &[Bytes]) -> Result<Bytes, String> {
     let mut extra = 0usize;
     for slot in [0x10, 0x18, 0x1C] {
         let v = u32at(d, slot) as usize;
-        if v == 0 {
+        if v == 0 || v == 0xFFFF_FFFF {
             continue;
         }
         if v < end || v > d.len() {
@@ -1116,4 +1116,112 @@ pub fn splice_pack(d: &[u8], repl: &BTreeMap<usize, Bytes>) -> Option<Bytes> {
         put32(&mut out, 4 + 4 * k, *v as u32);
     }
     Some(out)
+}
+
+/// Containers whose header is a table of u32 section start offsets (External File Loader `X.dir/section_NNN.*`).
+/// Section n has its slot at `base + 4n` (slots below `first` are not sections), ends at the next larger slot
+/// value or the file end, and is padded to `align` when replaced.
+#[derive(Clone, Copy, Debug)]
+pub struct SlotLayout {
+    pub name: &'static str,
+    pub base: usize,
+    pub first: usize,
+    pub hdr_end: usize,
+    pub align: usize,
+}
+
+/// FF12AR03 (.ard): slots 0x08..0x30, section n at 0x08 + 4n; sections 0 and 1 are empty or a tail.
+/// Packed pack (e.g. mrppack_ys.bin): no magic; u32 0 is the table size, section n at 4n.
+pub fn slot_layout(d: &[u8]) -> Option<SlotLayout> {
+    if d.len() >= 0x30 && &d[..8] == b"FF12AR03" {
+        return Some(SlotLayout { name: "ard", base: 0x08, first: 0x08, hdr_end: 0x30, align: 0x10 });
+    }
+    if d.len() >= 16 {
+        let h = u32at(d, 0) as usize;
+        if h >= 0x20 && h <= 0x1000 && h % 4 == 0 && h <= d.len() {
+            let mut prev = 0;
+            for s in (0..h).step_by(4) {
+                let v = u32at(d, s) as usize;
+                if v == 0xFFFF_FFFF {
+                    continue;
+                }
+                if v < prev || v > d.len() {
+                    return None;
+                }
+                prev = v;
+            }
+            return Some(SlotLayout { name: "pack", base: 0, first: 0, hdr_end: h, align: 0x40 });
+        }
+    }
+    None
+}
+
+pub fn slot_range(d: &[u8], lay: &SlotLayout, n: usize) -> Option<(usize, usize)> {
+    let at = lay.base + 4 * n;
+    if at + 4 > lay.hdr_end || at < lay.first {
+        return None;
+    }
+    let start = u32at(d, at) as usize;
+    if start == 0 || start > d.len() {
+        return None;
+    }
+    let mut end = d.len();
+    let mut s = lay.first;
+    while s < lay.hdr_end {
+        let v = u32at(d, s) as usize;
+        if v > start && v < end {
+            end = v;
+        }
+        s += 4;
+    }
+    Some((start, end))
+}
+
+pub fn slot_replace(d: &[u8], lay: &SlotLayout, n: usize, sec: &[u8]) -> Result<Bytes, String> {
+    let (t, end) = slot_range(d, lay, n).ok_or(format!("no {} section {n} (empty or out of range)", lay.name))?;
+    let mut padded = sec.to_vec();
+    while (t + padded.len()) % lay.align != 0 {
+        padded.push(0);
+    }
+    let delta = padded.len() as i64 - (end - t) as i64;
+    let mut out = d[..t].to_vec();
+    out.extend_from_slice(&padded);
+    out.extend_from_slice(&d[end..]);
+    let mut s = lay.first;
+    while s < lay.hdr_end {
+        let v = u32at(&out, s);
+        if v as usize > t && v != 0xFFFF_FFFF {
+            put32(&mut out, s, (v as i64 + delta) as u32);
+        }
+        s += 4;
+    }
+    Ok(out)
+}
+
+/// Structure check of a rebuilt slot container: all slots in range, nonzero slots in order.
+pub fn slot_check(d: &[u8], lay: &SlotLayout) -> Result<(), String> {
+    let mut prev = 0usize;
+    let mut tail = 0usize;
+    for s in (lay.first..lay.hdr_end).step_by(4) {
+        let v = u32at(d, s) as usize;
+        if v == 0 || v == 0xFFFF_FFFF {
+            continue;
+        }
+        if v > d.len() {
+            return Err(format!("slot at 0x{s:X} = 0x{v:X} beyond the file"));
+        }
+        // The ard's section 1 slot (0x0C) points at the tail and is the largest.
+        if lay.name == "ard" && s == 0x0C {
+            tail = v;
+            continue;
+        }
+        if v < prev {
+            return Err(format!("slot at 0x{s:X} = 0x{v:X} is out of order"));
+        }
+        prev = v;
+    }
+    if tail != 0 && tail < prev {
+        return Err("tail slot is before the last section".into());
+    }
+    Ok(())
 }
