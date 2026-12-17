@@ -24,6 +24,11 @@ pub const HELP: &str = "scenario <name> --base <data dir> [options]
                   S seconds after the first Present (the field is up around 20-30 s with --quick);
                   after the run writes sheet.png, passes.txt and shaders/ into the run folder
   --shaders       with --capture-at: also dump and disassemble the shaders
+  --preset NAME   a named setup (list below); your other flags override it, and --base defaults to FFXII_SCEN_BASE
+                  or A:/AI/ffxii-win/lanes/coverage-run/data-029
+  --orbit S       after the warp, hold the right stick S seconds (negative turns the other way) before the shots
+  presets: party (Golmore, story 1700), field (map 3F0, story 3000), late (map 29C, story 5500),
+           zoom (party, FFXII_FOV=0.5), face (zoom plus a 10 s right-stick camera turn, about 25 degrees: a 3/4 view, not a front view)
 Writes s1.png.. and strip.png into the run folder; prints their paths.";
 
 fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
@@ -78,6 +83,7 @@ pub fn run(port: u16, args: &[String]) -> Result<String, String> {
     if args.is_empty() || args[0] == "--help" {
         return Ok(format!("{HELP}\n"));
     }
+    let args = &expand_presets(args)?;
     let name = args[0].clone();
     let root_default = std::env::var("FFXII_SCEN_ROOT").unwrap_or_else(|_| "A:/AI/ffxii-win/lanes/scenarios".into());
     let (mut root, mut base, mut map, mut story) = (root_default, None::<String>, None::<String>, None::<u32>);
@@ -87,6 +93,7 @@ pub fn run(port: u16, args: &[String]) -> Result<String, String> {
     let (mut luas, mut envs) = (Vec::<String>::new(), Vec::<(String, String)>::new());
     let mut keep = false;
     let (mut capture_at, mut shaders) = (None::<f64>, false);
+    let mut orbit = 0.0f64;
     let mut i = 1;
     while i < args.len() {
         let flag = args[i].as_str();
@@ -106,6 +113,7 @@ pub fn run(port: u16, args: &[String]) -> Result<String, String> {
             "--root" => root = v,
             "--base" => base = Some(v),
             "--map" => map = Some(v),
+            "--orbit" => orbit = v.parse::<f64>().map_err(|_| "bad --orbit")?,
             "--story" => story = Some(num(&v)? as u32),
             "--story-addr" => story_addr = v,
             "--shots" => shots = num(&v)? as u32,
@@ -186,6 +194,20 @@ pub fn run(port: u16, args: &[String]) -> Result<String, String> {
                 walk::warp_any(&mut wc, mid, ent, false, false)
             }));
         }
+        let mut warp_res = None;
+        if orbit != 0.0 {
+            // turn the camera with the right stick once the warp has landed (face close-ups)
+            if let Some(h) = warp.take() {
+                warp_res = Some(h.join());
+            }
+            std::thread::sleep(Duration::from_secs(2));
+            let mut c = Client::connect(port)?;
+            c.req(&format!("pad 0 0 0 {} 0", if orbit > 0.0 { 32767 } else { -32767 }), None)?;
+            std::thread::sleep(Duration::from_secs_f64(orbit.abs()));
+            c.req("pad 0 0 0 0 0", None)?;
+            drop(c);
+            std::thread::sleep(Duration::from_secs(1));
+        }
         let mut made = Vec::new();
         for k in 1..=shots {
             std::thread::sleep(Duration::from_secs(gap));
@@ -204,6 +226,13 @@ pub fn run(port: u16, args: &[String]) -> Result<String, String> {
             }
         }
         let mut out = String::new();
+        if let Some(r) = warp_res {
+            match r {
+                Ok(Ok(s)) => out.push_str(&format!("warp: {}\n", s.trim_end())),
+                Ok(Err(e)) => out.push_str(&format!("warp failed: {e}\n")),
+                Err(_) => out.push_str("warp thread panicked\n"),
+            }
+        }
         if let Some(h) = warp {
             match h.join() {
                 Ok(Ok(s)) => out.push_str(&format!("warp: {}\n", s.trim_end())),
@@ -241,4 +270,46 @@ pub fn run(port: u16, args: &[String]) -> Result<String, String> {
     })();
     eprintln!("{}", stop(port).unwrap_or_else(|e| e).trim_end());
     result
+}
+
+const PRESETS: &[(&str, &[&str])] = &[
+    ("party", &["--map", "1BF:2", "--story", "1700"]),
+    ("field", &["--map", "3F0:0", "--story", "3000"]),
+    ("late", &["--map", "29C:0", "--story", "5500"]),
+    ("zoom", &["--map", "1BF:2", "--story", "1700", "--env", "FFXII_FOV=0.5"]),
+    ("face", &["--map", "1BF:2", "--story", "1700", "--env", "FFXII_FOV=0.5", "--orbit", "10"]),
+];
+
+/// `--preset NAME` becomes the preset's flags placed right after the scenario name, so flags the user
+/// gives later win; `--base` falls back to FFXII_SCEN_BASE or the coverage-run copy of save 029.
+fn expand_presets(args: &[String]) -> Result<Vec<String>, String> {
+    let mut out = vec![args[0].clone()];
+    let mut later = Vec::new();
+    let mut i = 1;
+    let (mut has_base, mut has_preset) = (false, false);
+    while i < args.len() {
+        if args[i] == "--preset" {
+            let n = args.get(i + 1).ok_or("--preset needs a name")?;
+            let Some((_, p)) = PRESETS.iter().find(|(k, _)| k == n) else {
+                let names: Vec<&str> = PRESETS.iter().map(|(k, _)| *k).collect();
+                return Err(format!("unknown preset {n} (have: {})", names.join(", ")));
+            };
+            out.extend(p.iter().map(|s| s.to_string()));
+            has_preset = true;
+            i += 2;
+            continue;
+        }
+        if args[i] == "--base" {
+            has_base = true;
+        }
+        later.push(args[i].clone());
+        i += 1;
+    }
+    if has_preset && !has_base {
+        let b = std::env::var("FFXII_SCEN_BASE").unwrap_or_else(|_| "A:/AI/ffxii-win/lanes/coverage-run/data-029".into());
+        out.push("--base".into());
+        out.push(b);
+    }
+    out.extend(later);
+    Ok(out)
 }
