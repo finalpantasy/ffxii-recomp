@@ -772,7 +772,7 @@ bool SetSt2Records(const Bytes& d, const std::vector<Bytes>& records, Bytes& res
   } else {
     out.resize(out.size() + (d.size() - end), 0);
   }
-  Pad(out, d.size() % 8 ? 4 : 8);
+  Pad(out, d.size() % 8 == 0 ? 8 : d.size() % 4 == 0 ? 4 : 1);  // keep the original end alignment
   result = std::move(out);
   return true;
 }

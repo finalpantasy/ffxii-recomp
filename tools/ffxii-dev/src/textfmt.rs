@@ -1039,7 +1039,7 @@ pub fn set_st2_records(d: &[u8], records: &[Bytes]) -> Result<Bytes, String> {
     } else {
         out.resize(out.len() + (d.len() - end), 0);
     }
-    pad(&mut out, if d.len() % 8 != 0 { 4 } else { 8 });
+    pad(&mut out, if d.len() % 8 == 0 { 8 } else if d.len() % 4 == 0 { 4 } else { 1 }); // keep the original end alignment
     Ok(out)
 }
 
