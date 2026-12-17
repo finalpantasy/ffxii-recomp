@@ -692,6 +692,28 @@ fn main() {
         "hookpoints" if args.first().map(|s| s.as_str()) == Some("build") => hookpoints::run_build(&args[1..]),
         "hooks" => hookpoints::run_hooks(&args),
         "bench" => bench::run(port, &args),
+        "vbf-extract" if args.len() >= 3 && args[0] == "--glob" => {
+            // vbf-extract --glob PATTERN OUTDIR [vbf]: every matching archive file, under OUTDIR with its archive path.
+            let v = args.get(3).map(|s| s.as_str()).unwrap_or(datadiff::DEFAULT_VBF);
+            (|| -> Result<String, String> {
+            let mut x = vbf::Vbf::open(v)?;
+            let (mut n, mut bytes) = (0usize, 0usize);
+            for name in x.names() {
+                if !vbf::glob_match(&args[1], &name) {
+                    continue;
+                }
+                let b = x.read(&name)?;
+                let dest = std::path::Path::new(&args[2]).join(&name);
+                if let Some(p) = dest.parent() {
+                    std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+                }
+                std::fs::write(&dest, &b).map_err(|e| e.to_string())?;
+                n += 1;
+                bytes += b.len();
+            }
+            Ok(format!("extracted {n} files ({bytes} bytes) to {}", args[2]))
+            })()
+        }
         "vbf-extract" if args.len() >= 2 => {
             let v = args.get(2).map(|s| s.as_str()).unwrap_or(datadiff::DEFAULT_VBF);
             let r = vbf::Vbf::open(v).and_then(|mut x| x.read(&args[0])).and_then(|b| std::fs::write(&args[1], b).map_err(|e| e.to_string()));

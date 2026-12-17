@@ -47,6 +47,12 @@ impl Vbf {
         Ok(Vbf { f, files, blocks })
     }
 
+    pub fn names(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.files.keys().cloned().collect();
+        v.sort();
+        v
+    }
+
     pub fn has(&self, path: &str) -> bool {
         self.files.contains_key(&norm(path))
     }
@@ -81,4 +87,25 @@ impl Vbf {
 
 fn norm(p: &str) -> String {
     p.replace('\\', "/").trim_start_matches('/').to_lowercase()
+}
+
+/// `*` matches any run of characters (slashes too); `{a,b}` offers alternatives. Case-insensitive.
+pub fn glob_match(pat: &str, text: &str) -> bool {
+    fn expand(p: &str) -> Vec<String> {
+        if let (Some(a), Some(b)) = (p.find('{'), p.find('}')) {
+            if a < b {
+                return p[a + 1..b].split(',').flat_map(|alt| expand(&format!("{}{}{}", &p[..a], alt, &p[b + 1..]))).collect();
+            }
+        }
+        vec![p.to_string()]
+    }
+    fn m(p: &[u8], t: &[u8]) -> bool {
+        match p.split_first() {
+            None => t.is_empty(),
+            Some((b'*', rest)) => (0..=t.len()).any(|i| m(rest, &t[i..])),
+            Some((c, rest)) => t.first() == Some(c) && m(rest, &t[1..]),
+        }
+    }
+    let t = text.to_lowercase();
+    expand(&pat.to_lowercase()).iter().any(|p| m(p.as_bytes(), t.as_bytes()))
 }
