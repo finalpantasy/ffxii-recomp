@@ -8,7 +8,7 @@ Sources: Nexus mod descriptions are summarized in `analysis/nexus-mods-review.md
 
 ## Fixed in `src/retail_fixes.cpp`
 
-All on by default. `--no-retail-fixes` or `FFXII_NO_RETAIL_FIXES=1` turns all of them off; `FFXII_RETAIL_FIXES_OFF=id1,id2` turns single ones off. Each start logs `[retail-fixes] <id>: on|off`.
+All on by default. Config > Bug Fixes turns all of them on or off while playing (ini `RetailFixes`); `--retail-fixes on|off` overrides it, and `--no-retail-fixes` is off; `FFXII_RETAIL_FIXES_OFF=id1,id2` turns single ones off. Each start logs `[retail-fixes] <id>: on|off`.
 
 ### evade-display: shown Evade leaves out the parry and shield augments
 

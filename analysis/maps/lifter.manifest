@@ -414,3 +414,36 @@ hook 0043F1C2 par_emit_43ef40
 hook 001D4965 fps_menu_limit
 # Six-channel WebM: correct Vorbis BR/LFE selection before the interleave load.
 hook 0067980D movie51_67980d
+
+# Config main page: raise the row-id bound of every table read (0x1E0BF60) from 0x2D to 0x2E,
+# so id 0x2D (Bug Fixes, src/config_rows.cpp) is a real row; table slot 0x2D is unused padding.
+patch 0023D514 83f92e
+patch 0023D53C 83f92e
+patch 0023D635 4183f82e
+patch 0023D658 4183f82e
+patch 0023DA29 83f92e
+patch 0023DA59 83f92e
+patch 0023DEA9 83f92e
+patch 0023DED9 83f92e
+patch 0023E47A 83f82e
+patch 0023E7D9 83f92e
+patch 0023E80E 83f82e
+patch 0023E901 83f82e
+patch 0023EB14 83f82e
+patch 0023EDB4 83f82e
+patch 0023EE17 83f82e
+patch 0023EE4D 83f82e
+patch 0023F09F 4183f92e
+patch 0023F0CD 83f92e
+patch 0023F0E8 4183f92e
+patch 0023F111 4183f92e
+patch 0023F13F 83fa2e
+patch 0023F1CF 83f82e
+patch 0023F201 83f92e
+patch 0023F214 83f92e
+patch 0023F8DE 83f82e
+patch 0023F912 83f92e
+patch 0023F934 83f92e
+patch 0023FCDC 4183f92e
+patch 0023FD04 4183f92e
+patch 002405B0 83f92e

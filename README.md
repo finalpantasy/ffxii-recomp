@@ -175,6 +175,7 @@ Format notes: [VBF archive](analysis/formats/vbf.md), [game text](analysis/forma
 - Subtitle size, background box and outline.
 - HD texture folders per mod, with live reload while the game runs.
 - Player support: log file, game version check, crash message, Steam save import.
+- Fixes for bugs in the original game: Evade shows the real chance, the HP bar only empties at 0 HP, and text typos (Config > Bug Fixes, off for the original behavior).
 - Model viewer, mod-writing toolkit with a lock-out-safe randomizer, and a catalog of every hook point.
 
 **In progress**
@@ -183,7 +184,6 @@ Format notes: [VBF archive](analysis/formats/vbf.md), [game text](analysis/forma
 
   ![Mod Studio, in progress: the live game, chest placement, gambits, the simple view, the license board and the equipment optimizer](https://github.com/finalpantasy/ffxii-recomp/releases/download/screenshots/v4-studio.jpg)
 
-- Fixes for bugs in the original game, each one switchable off for purists.
 - Performance: register promotion in the lifter and more hand-tuned overrides, so low-end PCs hold 60 fps and high-end ones hold 240.
 - Vulkan: today it runs through DXVK; next is a native Vulkan renderer with D3D11 kept as the reference.
 - One-exe first-run builder: the same exe builds the game from your installation on first start, then plays.
@@ -230,6 +230,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first: it covers the build, the checks e
 | `--launcher` | Show the launcher (otherwise shown at start unless turned off; hold Shift to force it) |
 | `--dof off\|story\|subtle\|on` | Depth of field mode |
 | `--no-letterbox`, `--letterbox` | Story scenes without or with the black bars |
+| `--retail-fixes on\|off` | Fixes for bugs of the original game, as Config > Bug Fixes |
 | `--char-pbr off\|on\|high`, `--char-pbr-strength S`, `--char-pbr-parallax K` | Character shading, highlight strength, parallax depth |
 | `--subtitle-size 0-2`, `--subtitle-bg 0\|1`, `--subtitle-outline 0\|1` | Subtitle size, background box and outline |
 | `--profile vanilla\|modded\|classic\|NAME` | Play profile (which mods are on) |

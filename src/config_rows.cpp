@@ -33,6 +33,7 @@
 #endif
 
 #include "render_scale.h"
+#include "retail_fixes.h"
 #include "dxvk_embed.h"
 #include "fps_menu.h"
 #include "settings.h"
@@ -1169,6 +1170,33 @@ void ApplyCharPbr() {
                k.empty() ? "default" : k.c_str());
 }
 
+// ---- Bug Fixes row (main-page id 0x2D, one past the retail table) ----
+// Every id in 0x18-0x1E and 0x26 is taken, so this row uses id 0x2D: the qword after the
+// 45-entry table at 0x1E0BF60 is zero padding (no instruction addresses it; 0x1E0C0D0 is the
+// next variable), the table is read only as table[id], and get/set reach the wrappers below
+// first. Off/On switch src/retail_fixes.cpp at once; ini RetailFixes, --retail-fixes.
+// A new id past the 45 retail ones: the manifest's `patch` lines raise the menu code's
+// `cmp id, 0x2d` bounds to 0x2e, and table slot 0x2D (0x1E0C0C8) is unused zero padding.
+constexpr uint8_t kFixRow = 0x2D;
+constexpr uint16_t kFixLabel = 1229, kFixHelp = 3290;  // "s 229", help "s 290": empty in retail
+
+int Fixes() { return ::ffxii::retail_fixes::Enabled() ? 1 : 0; }
+
+void SetFixes(int v) {
+  if ((v != 0 && v != 1) || v == Fixes()) return;
+  ::ffxii::retail_fixes::SetEnabled(v == 1);
+  IniSet("RetailFixes", std::to_string(v));
+}
+
+// --retail-fixes / --no-retail-fixes (FFXII_RETAIL_FIXES, FFXII_NO_RETAIL_FIXES) over the ini.
+void ApplyFixes() {
+  const char* e = Env("FFXII_RETAIL_FIXES");
+  const char* no = Env("FFXII_NO_RETAIL_FIXES");
+  const bool on = e ? (*e && *e != '0') : no && *no && *no != '0' ? false : IniGet("RetailFixes") != "0";
+  ::ffxii::retail_fixes::SetEnabled(on);
+  std::fprintf(stderr, "[config_rows] bug fixes %s\n", on ? "on" : "off");
+}
+
 // ---- Subtitle rows (borrowed main-page ids 0x18, 0x19, 0x1A) ----
 // Ids 0x18-0x1A are in list 1 only (not the page the game shows) and have no get or set case.
 // Their confirm case in 0x240050's switch plays a sound and opens another screen, so
@@ -1218,7 +1246,7 @@ void SubConfirm(Ctx& c) {
 bool SubRow(uint32_t id) { return id == kSubSizeRow || id == kSubBgRow || id == kSubOutlineRow; }
 
 bool OurRow(uint32_t id) {
-  return id == kFovRow || id == kSharpRow || id == kBarsRow || id == kPbrRow || SubRow(id);
+  return id == kFovRow || id == kSharpRow || id == kBarsRow || id == kPbrRow || id == kFixRow || SubRow(id);
 }
 
 void GetWrap(Ctx& c) {
@@ -1227,7 +1255,7 @@ void GetWrap(Ctx& c) {
   if (!OurRow(id)) return g_get_wrap(c);
   const int32_t v = id == kSubSizeRow ? SubSize() : id == kSubBgRow ? SubBg() : id == kSubOutlineRow ? SubOutline()
                   : id == kFovRow ? FovIndex() : id == kBarsRow ? (Bars() ? 0 : 1)
-                  : id == kPbrRow ? CharPbr() : SharpToMenu(ShadowSharp());
+                  : id == kPbrRow ? CharPbr() : id == kFixRow ? Fixes() : SharpToMenu(ShadowSharp());
   std::memcpy(recomp::g_guest_base + c.rdx, &v, 4);
   c.rsp += 8;
 }
@@ -1241,6 +1269,8 @@ void SetWrap(Ctx& c) {
     SetSub(id, v);
   } else if (id == kPbrRow) {
     SetCharPbr(v);
+  } else if (id == kFixRow) {
+    SetFixes(v);
   } else if (id == kBarsRow) {
     if (v == 0 || v == 1) SetBars(v == 0 ? 1 : 0);
   } else if (id == kSharpRow) {
@@ -1288,7 +1318,8 @@ bool PatchMainRecords() {
     if (n > 30) return false;  // each list moves to a heap copy with room for 40
     for (int k = 0; k < n; k++) {
       const uint8_t id = Guest(r + 4 + 6 * k)[0];
-      if (id == kInterpRow || id == kFovRow || id == kSharpRow || id == kBarsRow || id == kPbrRow) return false;
+      if (id == kInterpRow || id == kFovRow || id == kSharpRow || id == kBarsRow || id == kPbrRow || id == kFixRow)
+        return false;
       if (id == kInsertAfter) at[i] = k + 1;
     }
     if (at[i] < 0) return false;
@@ -1344,6 +1375,18 @@ bool PatchMainRecords() {
   PutEntry(Guest(pbr2 + 10), 0x3F, 1057, kPbrHelp);  // On
   PutEntry(Guest(pbr2 + 16), 0x3F, 1230, kPbrHelp);  // Maximum
   std::memcpy(Guest(kMainTable + 8ull * kPbrRow), &pbr2, 8);
+  // Bug Fixes: Off (the original game), On. The table slot must still be the zero padding
+  // (and the `patch` lines must be lifted, or the menu code drops the row's choices).
+  if (rec(kFixRow)) return false;
+  const uint64_t fix2 = recomp::HeapAllocProcess(4 + 6 * 2, true);
+  if (!fix2) return false;
+  Guest(fix2)[0] = 2;
+  Guest(fix2)[1] = kFixRow;
+  const uint16_t nx = 2;
+  std::memcpy(Guest(fix2 + 2), &nx, 2);
+  PutEntry(Guest(fix2 + 4), 0x3F, 1058, kFixHelp);   // Off
+  PutEntry(Guest(fix2 + 10), 0x3F, 1057, kFixHelp);  // On
+  std::memcpy(Guest(kMainTable + 8ull * kFixRow), &fix2, 8);
   // Subtitle Size 100/130/150%, Subtitle Background Off/On, Subtitle Outline Original/Strong.
   const uint8_t sub_ids[] = {kSubSizeRow, kSubBgRow, kSubOutlineRow};
   const uint16_t sub_help[] = {kSubSizeHelp, kSubBgHelp, kSubOutlineHelp};
@@ -1362,7 +1405,7 @@ bool PatchMainRecords() {
     const uint64_t r = dst[i];
     const uint16_t n = count(r);
     uint8_t* base = Guest(r + 4);
-    std::memmove(base + 6 * (at[i] + 8), base + 6 * at[i], 6u * (n - at[i]));
+    std::memmove(base + 6 * (at[i] + 9), base + 6 * at[i], 6u * (n - at[i]));
     PutEntry(base + 6 * at[i], kInterpRow, kInterpLabel, kInterpHelp);
     PutEntry(base + 6 * (at[i] + 1), kFovRow, kFovLabel, kFovHelp);
     PutEntry(base + 6 * (at[i] + 2), kSharpRow, kSharpLabel, kSharpHelp);
@@ -1371,7 +1414,8 @@ bool PatchMainRecords() {
     PutEntry(base + 6 * (at[i] + 5), kSubSizeRow, kSubSizeLabel, kSubSizeHelp);
     PutEntry(base + 6 * (at[i] + 6), kSubBgRow, kSubBgLabel, kSubBgHelp);
     PutEntry(base + 6 * (at[i] + 7), kSubOutlineRow, kSubOutlineLabel, kSubOutlineHelp);
-    const uint16_t n2 = uint16_t(n + 8);
+    PutEntry(base + 6 * (at[i] + 8), kFixRow, kFixLabel, kFixHelp);
+    const uint16_t n2 = uint16_t(n + 9);
     std::memcpy(Guest(r + 2), &n2, 2);
   }
   return true;
@@ -1433,26 +1477,26 @@ text::Replacements MenuStrings(const std::string& lang) {
                           {"s 234", "Hard"}, {"s 243", "Cinematic Black Bars"},
                           {"s 239", "Character Shading"}, {"s 230", "Maximum"},
                           {"s 225", "Subtitle Size"}, {"s 226", "Subtitle Background"},
-                          {"s 227", "Subtitle Outline"}, {"s 228", "Strong"}};
+                          {"s 227", "Subtitle Outline"}, {"s 228", "Strong"}, {"s 229", "Bug Fixes"}};
   // Row labels stay within about 21 characters, the width of "Speed Mode Multiplier".
   // Only accented letters the game's font is known to have (analysis/formats/text.md).
   struct L {
     const char* lang;
-    const char *scale, *overlay, *renderer, *interp, *fov, *sharp, *orig, *sharp1, *sharp2, *soft, *bars, *pbr, *ssize, *sbg, *sline, *strong;
+    const char *scale, *overlay, *renderer, *interp, *fov, *sharp, *orig, *sharp1, *sharp2, *soft, *bars, *pbr, *ssize, *sbg, *sline, *strong, *fixes;
   };
   static const L kL[] = {
       {"fr", "Échelle de rendu", "Affichage des FPS", "Moteur de rendu", "Interpolation images", "Champ de vision",
        "Netteté des ombres", "Original", "Net", "Dur", "Doux", "Bandes noires", "Rendu des personnages",
-       "Taille sous-titres", "Fond sous-titres", "Contour sous-titres", "Renforcé"},
+       "Taille sous-titres", "Fond sous-titres", "Contour sous-titres", "Renforcé", "Correctifs du jeu"},
       {"de", "Renderskalierung", "FPS-Anzeige", "Renderer", "Bildinterpolation", "Sichtfeld",
        "Schattenschärfe", "Original", "Scharf", "Hart", "Weich", "Kinobalken", "Figurenschattierung",
-       "Untertitel-Skalierung", "Untertitelhintergrund", "Untertitelkontur", "Stark"},
+       "Untertitel-Skalierung", "Untertitelhintergrund", "Untertitelkontur", "Stark", "Fehlerkorrekturen"},
       {"es", "Escala de renderizado", "Mostrar FPS", "Renderizador", "Interpolar fotogramas", "Campo de visión",
        "Nitidez de sombras", "Original", "Nítido", "Duro", "Suave", "Franjas negras", "Sombreado personajes",
-       "Tamaño de subtítulos", "Fondo de subtítulos", "Contorno subtítulos", "Marcado"},
+       "Tamaño de subtítulos", "Fondo de subtítulos", "Contorno subtítulos", "Marcado", "Correcciones"},
       {"it", "Scala di rendering", "Mostra FPS", "Renderer", "Interpolazione frame", "Campo visivo",
        "Nitidezza ombre", "Originale", "Nitido", "Duro", "Morbido", "Bande nere", "Shading personaggi",
-       "Grandezza sottotitoli", "Sfondo sottotitoli", "Bordo sottotitoli", "Marcato"}};
+       "Grandezza sottotitoli", "Sfondo sottotitoli", "Bordo sottotitoli", "Marcato", "Correzioni bug"}};
   for (const L& l : kL)
     if (lang == l.lang) {
       r["s 286"] = l.scale;
@@ -1471,6 +1515,7 @@ text::Replacements MenuStrings(const std::string& lang) {
       r["s 226"] = l.sbg;
       r["s 227"] = l.sline;
       r["s 228"] = l.strong;
+      r["s 229"] = l.fixes;
     }
   static const std::pair<const char*, const char*> kMax[] = {{"fr", "Maximum"}, {"de", "Maximal"}, {"es", "Máximo"}, {"it", "Massimo"}};
   for (const auto& m : kMax)
@@ -1479,7 +1524,7 @@ text::Replacements MenuStrings(const std::string& lang) {
 }
 
 text::Replacements HelpStrings(const std::string& lang) {
-  struct L { const char *lang, *renderer, *scale, *overlay, *interp, *fov, *sharp, *bars, *pbr, *ssize, *sbg, *sline; };
+  struct L { const char *lang, *renderer, *scale, *overlay, *interp, *fov, *sharp, *bars, *pbr, *ssize, *sbg, *sline, *fixes; };
   static const L kL[] = {
       {"us", "Choose the graphics API, and the GPU on PCs with more than one. "
              "Takes effect at the next start.",
@@ -1495,7 +1540,9 @@ text::Replacements HelpStrings(const std::string& lang) {
        "Off is the original game.",
        "Make story-scene subtitles larger. 100% is the original game.",
        "Draw a dark box behind story-scene subtitles.",
-       "Give story-scene subtitles a strong dark outline. Original is the game's own look."},
+       "Give story-scene subtitles a strong dark outline. Original is the game's own look.",
+       "Fix bugs of the original game: Evade shows the real chance, the HP bar empties only at 0 HP, "
+       "and text typos. Off is the original game."},
       {"fr", "Choisissez l'API graphique, et le GPU sur les PC qui en ont plusieurs. "
              "Prend effet au prochain démarrage.",
        "Affiche le jeu à une résolution plus basse ou plus haute que la fenêtre. "
@@ -1509,7 +1556,8 @@ text::Replacements HelpStrings(const std::string& lang) {
        "Éclaire les personnages avec des reflets plus nets et plus naturels. Non correspond au jeu d'origine.",
        "Agrandit les sous-titres des scènes. 100 % correspond au jeu d'origine.",
        "Affiche un fond sombre derrière les sous-titres des scènes.",
-       "Entoure les sous-titres des scènes d'un contour sombre marqué."},
+       "Entoure les sous-titres des scènes d'un contour sombre marqué.",
+       "Corrige des bugs du jeu d'origine (Esquive, jauge de PV). Non correspond au jeu d'origine."},
       {"de", "Wählen Sie die Grafik-API und, bei mehreren, die GPU. Wirkt ab dem nächsten Start.",
        "Zeichnet das Spiel in niedrigerer oder höherer Auflösung als das Fenster. "
        "Werte über 100 % wirken ab dem nächsten Start.",
@@ -1522,7 +1570,8 @@ text::Replacements HelpStrings(const std::string& lang) {
        "Beleuchtet die Figuren mit schärferen, natürlicheren Glanzlichtern. Aus entspricht dem Originalspiel.",
        "Vergrößert die Untertitel in Szenen. 100 % entspricht dem Originalspiel.",
        "Zeigt einen dunklen Kasten hinter den Untertiteln in Szenen.",
-       "Gibt den Untertiteln in Szenen eine kräftige dunkle Kontur."},
+       "Gibt den Untertiteln in Szenen eine kräftige dunkle Kontur.",
+       "Behebt Fehler des Originalspiels (Ausweichen, HP-Leiste). Aus entspricht dem Originalspiel."},
       {"es", "Elige la API gráfica y, en PC con varias, la GPU. Se aplica al volver a iniciar.",
        "Dibuja el juego a una resolución menor o mayor que la ventana. "
        "Por encima del 100 %, se aplica al volver a iniciar.",
@@ -1535,7 +1584,8 @@ text::Replacements HelpStrings(const std::string& lang) {
        "Ilumina a los personajes con brillos más nítidos y naturales. No es el juego original.",
        "Agranda los subtítulos de las escenas. 100 % es el juego original.",
        "Muestra un fondo oscuro detrás de los subtítulos de las escenas.",
-       "Da a los subtítulos de las escenas un contorno oscuro marcado."},
+       "Da a los subtítulos de las escenas un contorno oscuro marcado.",
+       "Corrige errores del juego original (Evasión, barra de PV). No es el juego original."},
       {"it", "Scegli l'API grafica e, sui PC con più GPU, la GPU. Ha effetto al prossimo avvio.",
        "Disegna il gioco a una risoluzione più bassa o più alta della finestra. "
        "Sopra il 100% ha effetto al prossimo avvio.",
@@ -1548,13 +1598,14 @@ text::Replacements HelpStrings(const std::string& lang) {
        "Illumina i personaggi con riflessi più nitidi e naturali. No è il gioco originale.",
        "Ingrandisce i sottotitoli delle scene. 100% è il gioco originale.",
        "Mostra uno sfondo scuro dietro i sottotitoli delle scene.",
-       "Dà ai sottotitoli delle scene un bordo scuro marcato."}};
+       "Dà ai sottotitoli delle scene un bordo scuro marcato.",
+       "Corregge bug del gioco originale (Evasione, barra PV). No è il gioco originale."}};
   const L* l = &kL[0];
   for (const L& x : kL)
     if (lang == x.lang) l = &x;
   return {{"s 339", l->renderer}, {"s 304", l->scale}, {"s 305", l->overlay}, {"s 306", l->interp},
           {"s 319", l->fov}, {"s 322", l->sharp}, {"s 303", l->bars}, {"s 300", l->pbr},
-          {"s 301", l->ssize}, {"s 302", l->sbg}, {"s 307", l->sline}};
+          {"s 301", l->ssize}, {"s 302", l->sbg}, {"s 307", l->sline}, {"s 290", l->fixes}};
 }
 
 bool DxvkPresent() {
@@ -1648,6 +1699,7 @@ void Install() {
                     ::ffxii::hooks::Install(kMainSetWrap, SetWrap, &g_set_wrap, "config_rows") &&
                     ::ffxii::hooks::Install(kEntryLookup, SubConfirm, &g_entry_lookup, "config_rows");
   ApplyCharPbr();
+  ApplyFixes();
   SubSize(), SubBg(), SubOutline();
   if (SubSize() || SubBg() || SubOutline())
     std::fprintf(stderr, "[config_rows] subtitles: size %d, background %d, outline %d\n", SubSize(), SubBg(), SubOutline());
@@ -1655,7 +1707,7 @@ void Install() {
   if (fov) recomp::hle::g_pad_buttons_filter = &FovPadFilter, recomp::hle::g_text_panel = &CardText;
   if (FovScale() != 1.0f) std::fprintf(stderr, "[config_rows] field of view %g\n", FovScale());
   std::fprintf(stderr, "[config_rows] %s\n", ok ? "Renderer, Render Scale, FPS Overlay rows" : "not installed");
-  std::fprintf(stderr, "[config_rows] main page: %s\n", main ? "Frame Interpolation, Field of View, Shadow Sharpness, Black Bars, Character Shading and Subtitle rows" : "records not as expected, rows not added");
+  std::fprintf(stderr, "[config_rows] main page: %s\n", main ? "Frame Interpolation, Field of View, Shadow Sharpness, Black Bars, Character Shading, Subtitle and Bug Fixes rows" : "records not as expected, rows not added");
   if (!fov) std::fprintf(stderr, "[config_rows] field of view hook not installed\n");
 }
 

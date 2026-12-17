@@ -1,0 +1,40 @@
+From 385d09b72d7f20e1d73493a2e4cca714e8a7313a Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 16:11:29 -0500
+Subject: [PATCH] Lifter: manifest `patch <VA> <hex bytes>` replaces
+ instruction bytes before lifting
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ tools/lifter_x86/program.cpp | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/tools/lifter_x86/program.cpp b/tools/lifter_x86/program.cpp
+index aac1121..93f7e46 100644
+--- a/tools/lifter_x86/program.cpp
++++ b/tools/lifter_x86/program.cpp
+@@ -195,6 +195,21 @@ bool Program::LoadManifest(const std::string& path, std::string* err) {
+       // that the exported jump tables list as a switch with only the targets
+       // Ghidra saw; drop the row so it dispatches to any lifted function.
+       jumptables.erase(va);
++    } else if (kind == "patch") {
++      // patch <VA> <hex bytes>: lift these bytes instead of the image's at
++      // VA (same length, so no instruction moves), e.g. to raise a bound
++      // in a `cmp reg, imm` without replacing the whole function.
++      std::string hex;
++      for (char ch : name)
++        if (!std::isspace(static_cast<unsigned char>(ch))) hex += ch;
++      if (hex.empty() || hex.size() % 2 ||
++          hex.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos ||
++          !TextOf(va) || va + hex.size() / 2 > TextOf(va)->text_hi) {
++        *err = path + ":" + std::to_string(no) + ": patch needs hex bytes inside .text";
++        return false;
++      }
++      for (size_t i = 0; i < hex.size() / 2; i++)
++        *mem.ptr<uint8_t>(va + i) = static_cast<uint8_t>(std::stoul(hex.substr(2 * i, 2), nullptr, 16));
+     } else if (kind == "probe") {
+       entries.insert(va);
+       probes[va] = name.empty() ? "probe" : name;
+-- 
+2.51.0.windows.1
+

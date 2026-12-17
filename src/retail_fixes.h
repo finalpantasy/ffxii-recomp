@@ -12,4 +12,6 @@ struct Fix {
 
 void Install();                // before the game's entry point
 const Fix* List(int* count);   // every fix and whether it is on
+bool Enabled();                // the master switch (Config > Bug Fixes)
+void SetEnabled(bool on);      // takes effect at once
 }  // namespace ffxii::retail_fixes

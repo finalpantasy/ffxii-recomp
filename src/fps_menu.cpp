@@ -226,7 +226,8 @@ std::shared_ptr<const text::Bytes> PatchHelp(const text::Bytes& original, const 
   text::RawUnits units;
   if (!text::Units(original, units, err) || !units.count("s 339")) return nullptr;
   auto out = std::make_shared<text::Bytes>();
-  const std::vector<std::string> order = {"s 339", "s 304", "s 305", "s 306", "s 319", "s 322", "s 303", "s 300"};
+  const std::vector<std::string> order = {"s 339", "s 304", "s 305", "s 306", "s 319", "s 322", "s 303",
+                                         "s 300", "s 301", "s 302", "s 307", "s 290"};
   if (!RebuildFitting("help_menu.bin", 3, original, config_rows::HelpStrings(lang), order, *out)) return nullptr;
   return out;
 }

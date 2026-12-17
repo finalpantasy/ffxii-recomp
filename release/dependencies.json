@@ -16,12 +16,12 @@
       "kind": "git-fork",
       "upstream_url": "https://github.com/JTM-rootstorm/SwARc.git",
       "upstream_base": "9170ecc1ebea55ef48a0a7b9c10882711dd3c213",
-      "required_head": "af61e338186abe952efb8102dbc13e9b120c8e73",
-      "commits_after_base": 84,
+      "required_head": "385d09b72d7f20e1d73493a2e4cca714e8a7313a",
+      "commits_after_base": 85,
       "patch_directory": "patches/swarc",
-      "patch_count": 84,
-      "last_patch": "0084-Subtitle-readability-size-translucent-box-and-strong.patch",
-      "patched_tree": "aa08f4a3ebbb4a2954d178208c6f126ecf6da29f",
+      "patch_count": 85,
+      "last_patch": "0085-Lifter-manifest-patch-directive.patch",
+      "patched_tree": "160e5090190fc4d3402145d8cc27fbb0bf73222a",
       "publication_required": false
     },
     "wasmtime": {

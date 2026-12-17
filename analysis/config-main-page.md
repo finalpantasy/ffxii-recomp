@@ -167,3 +167,16 @@ c6730: Soft selected from the menu, logged `shadow sharpness 3`, `ShadowSharpnes
 
 ## Fourth and fifth rows: Cinematic Black Bars and Character Shading (2026-12-16)
 Black Bars borrows id 0x1D and Character Shading id 0x1E (type 7 record, settings getter 0x17E430, in no list). Both become heap type-2 records with Off/On choices (1058/1057) and are served at the wrappers 0x240330 and 0x240750, as 0x1C is. Character Shading uses label `s 239` and help `s 300`. With five rows, all three lists (0, 1, 2) are copied to the process heap with room for 40 entries (4 + 6*40 bytes) and repointed in the table at 0x1E0BF60, instead of growing records 1 and 2 in place. The row sets the SwARc `charpbr::g_setting_on` global and saves `CharacterPBR` in `ffxii_recomp.ini`; `CharacterPBRStrength` (0-4) sets the strength. `--char-pbr off|on` and `--char-pbr-strength S` override both (env `FFXII_CHAR_PBR`, `FFXII_CHAR_PBR_STRENGTH`).
+
+## Ninth row: Bug Fixes, the first id past the retail 45 (2026-12-17)
+Every id 0-0x2C is taken, so Bug Fixes is id 0x2D. The menu code bounds every read of table
+0x1E0BF60 with `cmp id, 0x2d` (30 sites, 0x23D514-0x2405B0); with the retail bound the row's label
+showed but not its choices. The manifest's `patch <VA> <bytes>` directive (SwARc 0085) lifts those
+compares as `cmp id, 0x2e`; slot 0x2D (0x1E0C0C8) is zero padding that nothing else references.
+More rows can take 0x2E the same way only if the next slot is free: 0x1E0C0D0 is a used variable,
+so the table must move first. Sharing a header's id does not work: headers pick their picture by id
+(0x23F8B0), so a borrowed SOUND id turned that header into BATTLE.
+Help lines beyond the table's size come from the heap only for keys in the `order` list of
+`PatchHelp` (`src/fps_menu.cpp`); a missing key there made the rebuild fail and drop every custom
+help line, so add each new help key to it. Verified in game: Off logs `[retail-fixes] off`, saves
+`RetailFixes = 0`, and the next start keeps it; `FFXII_RETAIL_FIXES=1` (`--retail-fixes on`) overrides.

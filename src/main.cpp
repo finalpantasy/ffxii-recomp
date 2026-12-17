@@ -85,7 +85,7 @@ void Usage() {
                "         [--quick] [--map HEX[:ENT]]\n"
                "  --launcher        show the launcher window (also when started with no arguments)\n"
                "  --play            start at once with the saved settings and game folder\n"
-               "  --no-retail-fixes  keep the bugs of the original game that this build fixes\n"
+               "  --retail-fixes on|off  fixes for bugs of the original game (Config > Bug Fixes); --no-retail-fixes = off\n"
                "  --quick           skip the boot movies and go straight from the title into the newest save\n"
                "  --map HEX[:ENT]   with --quick, load that save into map HEX at entrance ENT (e.g. 1BF:2)\n"
                "         [--fov K]\n"
@@ -263,7 +263,15 @@ int main(int argc, char** argv) {
       SetSwitch("FFXII_QUICK", "1");
     } else if (arg == "--no-retail-fixes") {
       // src/retail_fixes.cpp: run with the original game's bugs, for comparisons.
-      SetSwitch("FFXII_NO_RETAIL_FIXES", "1");
+      SetSwitch("FFXII_RETAIL_FIXES", "0");
+    } else if (arg == "--retail-fixes" && i + 1 < argc) {
+      // Config > Bug Fixes (src/config_rows.cpp), over the saved choice.
+      const std::string v = argv[++i];
+      if (v != "on" && v != "off" && v != "1" && v != "0") {
+        std::cerr << "--retail-fixes takes on or off\n";
+        return 2;
+      }
+      SetSwitch("FFXII_RETAIL_FIXES", v == "on" || v == "1" ? "1" : "0");
     } else if (arg == "--map" && i + 1 < argc) {
       // src/quickstart.cpp: load the save into map HEX (entrance ENT); implies --quick.
       SetSwitch("FFXII_QUICK_MAP", argv[++i]);

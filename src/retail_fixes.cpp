@@ -1,9 +1,11 @@
 // Fixes for bugs that ship in the original game (Steam 1.0.4.0). The whole list,
 // with the bugs that are not fixed here, is analysis/retail-bugs.md.
 //
-// On by default. --no-retail-fixes (FFXII_NO_RETAIL_FIXES=1) installs nothing, so
-// the original behavior stays available for comparisons, and
-// FFXII_RETAIL_FIXES_OFF=id1,id2 turns single fixes off.
+// On by default. Config > Bug Fixes (ini RetailFixes) switches all of them at once: the hooks
+// stay installed and pass straight to the original while off, so the original behavior stays
+// available for comparisons. --retail-fixes on|off and --no-retail-fixes (FFXII_RETAIL_FIXES,
+// FFXII_NO_RETAIL_FIXES=1) override the saved choice (src/config_rows.cpp applies it), and
+// FFXII_RETAIL_FIXES_OFF=id1,id2 leaves single fixes out entirely.
 //
 // evade-display  The Evade number in the menus and the shops is the plain sum of
 //                parry, weapon and shield evade. Battle (0x3896B0) rolls the
@@ -18,6 +20,7 @@
 //                (var_b01). Only the original bytes at the original place in a
 //                file of the original size are touched, so a mod's copy is kept.
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -39,6 +42,8 @@
 
 namespace ffxii::retail_fixes {
 namespace {
+
+std::atomic<bool> g_enabled{true};
 
 enum { kEvade, kHpBar, kText, kFixCount };
 Fix g_fixes[kFixCount] = {
@@ -105,13 +110,14 @@ void ShowRealEvade(recomp::Ctx& c, uint64_t rec, uint64_t stats) {
 void StatsHook(recomp::Ctx& c) {
   const uint64_t rec = c.rcx, stats = c.rdx ? c.rdx : c.rcx + 0x24;
   g_orig_stats(c);
-  if (rec && Rd<uint8_t>(rec + 5) == 0) ShowRealEvade(c, rec, stats);
+  if (g_enabled.load(std::memory_order_relaxed) && rec && Rd<uint8_t>(rec + 5) == 0) ShowRealEvade(c, rec, stats);
 }
 
 // 0x233C10, the first save function after the load copy: a save holds the number
 // the game stored, so work it out again.
 void LoadHook(recomp::Ctx& c) {
   g_orig_load(c);
+  if (!g_enabled.load(std::memory_order_relaxed)) return;
   for (int i = 0; i < kRecords; ++i) {
     const uint64_t rec = kParty + i * kRecord;
     if (Rd<uint8_t>(rec + 5) == 0 && Rd<uint32_t>(rec + 0x24)) ShowRealEvade(c, rec, rec + 0x24);
@@ -125,7 +131,9 @@ recomp::GuestFn g_orig_bar = nullptr;
 
 // 0x2C8310(?, actor, shown, ...): draws one bar. 0x320640(actor, 0, 0) is its HP.
 void BarHook(recomp::Ctx& c) {
-  if (uint16_t(c.r8)) {
+  if (!g_enabled.load(std::memory_order_relaxed)) {
+    Wr<uint8_t>(kBarImages, kBarEmpty);
+  } else if (uint16_t(c.r8)) {
     const bool alive = int32_t(Call(c, 0x320640, {c.rdx, 0, 0})) > 0;
     Wr<uint8_t>(kBarImages, alive ? kBarSliver : kBarEmpty);
   }
@@ -178,6 +186,7 @@ void ReadHook(recomp::Ctx& c) {
   const uint64_t size = reader->entry ? guest::At<guest::VbfEntry>(reader->entry)->size : 0;
   g_orig_read(c);
   const uint64_t got = uint32_t(c.rax);
+  if (!g_enabled.load(std::memory_order_relaxed)) return;
   for (const Typo& t : kTypos) {
     if (size != t.size || t.offset < pos || t.offset + t.len > pos + got) continue;
     uint8_t* p = recomp::g_guest_base + dst + (t.offset - pos);
@@ -198,11 +207,15 @@ const Fix* List(int* count) {
   return g_fixes;
 }
 
+bool Enabled() { return g_enabled.load(); }
+
+void SetEnabled(bool on) {
+  if (g_enabled.exchange(on) != on) std::fprintf(stderr, "[retail-fixes] %s\n", on ? "on" : "off");
+}
+
 void Install() {
-  const char* none = std::getenv("FFXII_NO_RETAIL_FIXES");
-  const bool all_off = none && *none && std::strcmp(none, "0") != 0;
   const char* off = std::getenv("FFXII_RETAIL_FIXES_OFF");
-  for (Fix& f : g_fixes) f.on = !all_off && !Listed(off, f.id);
+  for (Fix& f : g_fixes) f.on = !Listed(off, f.id);
 
   constexpr const char* kOwner = "retail_fixes";
   if (g_fixes[kEvade].on)
@@ -212,7 +225,7 @@ void Install() {
     g_fixes[kHpBar].on = MakeWritable(kBarImages) && hooks::Install(0x2C8310, BarHook, &g_orig_bar, kOwner);
   if (g_fixes[kText].on) g_fixes[kText].on = hooks::Install(0x215110, ReadHook, &g_orig_read, kOwner);
 
-  for (const Fix& f : g_fixes) std::fprintf(stderr, "[retail-fixes] %s: %s\n", f.id, f.on ? "on" : "off");
+  for (const Fix& f : g_fixes) std::fprintf(stderr, "[retail-fixes] %s: %s\n", f.id, f.on ? "installed" : "left out");
 }
 
 }  // namespace ffxii::retail_fixes
