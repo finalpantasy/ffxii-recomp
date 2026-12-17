@@ -4,6 +4,20 @@
 
 mod cheat;
 mod mcp;
+mod analysis;
+mod dxbc;
+mod logtl;
+mod phyre;
+mod texmap;
+mod texcheck;
+mod classic;
+mod datadiff;
+mod textfmt;
+mod vbf;
+mod texpack;
+mod recap;
+mod scenario;
+mod sheet;
 mod walk;
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -17,6 +31,44 @@ pub const DEFAULT_PORT: u16 = 7750;
 
 const USAGE: &str = "\
 ffxii-dev [--port N] <command> ...   (port: --port, FFXII_DEVPORT, or 7750)
+
+DXBC shaders (offline):
+  shaders <dir> [--log game.log] [--hash H] [--sort size|draws]
+                               table of dumped shaders (stage, size, cbuffers, textures, passes using each); --hash prints one
+  dxbc <file|dir> [--out DIR] [--grep TEXT]
+                               fxc-style disassembly of sh-*.dxbc (FFXII_D3D_DUMP_SHADERS=1); --grep keeps shaders containing TEXT
+
+Session recap (offline):
+  recap <transcript.jsonl> [--max 12]
+                               what changed, what was checked, what is open, from a Claude Code transcript
+
+Scenario (starts a hidden muted game, warps, shoots, stops, builds strip.png):
+  scenario <name> --base <data dir> [--map HEX[:ENT]] [--story N] [--shots 12] [--gap 3] ...
+                               scenario --help lists every option
+
+Frame capture (offline, no game needed):
+  sheet <dir> [--log f] [--only 0,3-9] [--cols 4] [--cell 480] [--out f.png]
+                               rt-*.ppm dumps (FFXII_DUMP_TARGETS) -> labeled PNG contact sheet
+  bars <img...> [--thresh 12]    letterbox: black rows/columns at each edge and the content rectangle
+  diff <a> <b> [--out d.png] [--amp 8] [--thresh 8]
+                               mean error, PSNR, % pixels changed, changed bounding box, amplified diff image
+  barscan <dir|img...> [--thresh 12] [--min-bar 4]
+                               letterbox bars across a shot series in natural order; marks changes, names the first shot with bars
+  timeline <game.log> [--all]    run log as events, frame rate between shots and problem lines
+  phyre <info|png|pack|verify> ...  PhyreEngine .dds.phyre textures to PNG and back (phyre --help)
+  texmap <root> [--dump DIR] [--out texmap.tsv]  engine texture hash of every .dds.phyre (texmap --help)
+  texmap coverage <root> --base DATA --dump DIR [--runs MAP@STORY,..]  scenario runs with a texture dump, coverage per character
+  texcheck <mod dir> --map texmap.tsv [--log game.log]  validate a mod's textures (hash, format, mips, applied in a run)
+  datadiff <orig> <mod> [-o patch.txt] [--verify] | --dir <orig root|vbf> <mod root> -o OUT  turn whole-file data mods into patch lines
+  classic build <Past .zip or folder> <mods dir> [--vbf P] [--force]  build the Classic rules mod from the player's own copy of The Insurgent's Past
+  texdiff <name> --mods DIR [scenario flags]  run a scenario without and with a mods folder, diff the shots
+  texpack <png> <orig.dds.phyre> --mod DIR | --masters DIR --orig DIR --mod DIR  pack a texture mod (texpack --help)
+  regress <baseline dir> <new dir> [--max-changed 1.0] [--min-psnr 35] [--out r.png] [--bless]
+                               compare two shot series by file name; PASS or FAIL, failing pairs as a sheet
+  strip <dir|img...> [--match s] [--cols 4] [--cell 480] [--out f.png]
+                               contact sheet of png/ppm shots labeled with file names
+  passes <log> [--frame N] [--detail] [--ps HASH]
+                               print the [passlog] pass table (FFXII_D3D_PASSLOG) from a game log
 
 Live game (needs a recomp started with FFXII_DEVPORT):
   ping                         frames so far, paused or not
@@ -621,6 +673,25 @@ fn main() {
     let need = |i: usize, what: &str| a(i).unwrap_or_else(|| die(format!("{cmd}: missing {what}")));
 
     let result: Result<String, String> = match cmd.as_str() {
+        "bars" => analysis::bars(&args),
+        "texpack" => texpack::run(&args),
+        "texmap" => texmap::run_p(port, &args),
+        "texcheck" => texcheck::run(&args),
+        "datadiff" => datadiff::run(&args),
+        "classic" => classic::run(&args),
+        "texdiff" => texcheck::texdiff(port, &args),
+        "phyre" => phyre::run(&args),
+        "timeline" => logtl::run(&args),
+        "barscan" => analysis::barscan(&args),
+        "regress" => analysis::regress(&args),
+        "diff" => analysis::diff(&args),
+        "strip" => analysis::strip(&args),
+        "scenario" => scenario::run(port, &args),
+        "recap" => recap::run(&args),
+        "dxbc" => dxbc::run(&args),
+        "shaders" => dxbc::shaders(&args),
+        "sheet" => sheet::sheet(&args),
+        "passes" => sheet::passes(&args),
         "mcp" => {
             mcp::serve(port);
             return;

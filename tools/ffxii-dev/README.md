@@ -204,3 +204,158 @@ screens; give them 0.5 s or more under load.
 - `ffxii-dev foes [all]` lists field foes nearest first from the actor table (0x236820: base [0x208E688], 0xF50 bytes each, count 0x208E6A0; foe = byte +5 is 1 and word +0 has bit 0x04000000; x y z at +0xF0). `ffxii-dev tpfoe [k] [gap]` teleports to 3 units (or gap) short of the k-th nearest foe, so the party engages at once; `tpfoe slot <s>` picks an actor slot from `foes all`. Checked in Golmore 0x1BF (c8100): tpfoe from 28 units away, and the gambits killed the foe within seconds. Also MCP `game_cheat` ops `foes` and `tpfoe`.
 - `ffxii-dev talk <id> [open [shot.png]]` stands at that talk point and turns until `id` is the talk target. `open` presses B, saves the shot, then closes the dialog: A first (it cancels a menu or choice), B only when A changed nothing (plain text). A blind B after a talk accepts the default, which buys a fare or a shop quantity.
 - `state` ends with `map X entrance N` from the save block, which the game keeps current on every map change. The flag word (fourth field) in the field differs by map: 0 on Ozmone Plain, 400 in aerodromes and on the Skyferry; dialogs show 12DF...., shops and fades 139603.
+
+## Frame capture (offline)
+
+Run the game with `FFXII_DUMP_TARGETS=<secs>` and/or `FFXII_D3D_PASSLOG=<secs>`, then:
+
+```
+ffxii-dev sheet <run dir> --log <game.log> [--only 0,3-9] [--cols 4] [--cell 480] [--out sheet.png]
+ffxii-dev passes <game.log> [--frame N] [--detail] [--ps HASH]
+```
+
+`sheet` turns every `rt-*.ppm` in the folder into one PNG contact sheet, each cell labeled with its
+index, size, DXGI format, percent not black and max value (read from the log's `rt N:` lines).
+`passes` prints the `[passlog]` pass table; `--detail` adds the per-draw viewport lines and `--ps`
+keeps only passes using that pixel-shader hash. Both need no running game.
+
+## Shot analysis (offline, PNG or PPM)
+
+```
+ffxii-dev bars <img...> [--thresh 12]     # black rows/columns at each edge, content rectangle and aspect
+ffxii-dev diff <a> <b> [--out d.png] [--amp 8] [--thresh 8]   # mean error, PSNR, % changed, changed box, amplified diff
+ffxii-dev strip <dir|img...> [--match s] [--cols 4] [--cell 480] [--out f.png]   # labeled contact sheet of a shot series
+```
+
+`bars` ignores a 0.5% stray-pixel allowance per row or column, so HUD marks do not hide a bar.
+`diff` needs equal sizes. `strip` skips its own `strip.png` and `sheet.png`.
+
+## Scenario launcher
+
+```
+ffxii-dev --port 7790 scenario <name> --base <data dir> [--map HEX[:ENT]] [--story N] [--shots 12] [--gap 3] [--lua CODE] [--env K=V] [--wait TEXT]
+```
+
+Replaces `lanes/coverage-run/lbx.sh`: copies the base data folder to `<root>/data-<name>`, patches
+`FrameLimit`/`Language`, starts the hidden muted game with `FFXII_QUICK=1`, waits for the ready line,
+writes the story value (u16 at 0x2164480, `--story-addr` to change), runs any `--lua`, warps in a
+background thread while the shot timer runs, stops the game (by recorded PID) and writes
+`s1.png..` plus `strip.png` into `<root>/<name>/`. Needs `FFXII_DEV_EXE`, `FFXII_GAME_DIR` (and
+`FFXII_DEV_PATH`) as `launch` does. Root defaults to `A:/AI/ffxii-win/lanes/scenarios`
+(`FFXII_SCEN_ROOT`). `scenario --help` lists all options.
+
+## Session recap
+
+```
+ffxii-dev recap <transcript.jsonl> [--max 12]
+```
+
+Reads a Claude Code transcript (`~/.claude/projects/<project>/<session>.jsonl`) and prints: the task
+(first user message), files edited (by edit count), commit messages, build/test commands with
+ok/FAIL (a heuristic: error text in the output), other tool errors, and the last assistant message
+with its "open"-looking lines. It is plain text extraction, no model, so read FAIL lines as hints.
+
+## DXBC disassembly
+
+```
+ffxii-dev dxbc <file|dir> [--out DIR] [--grep TEXT]
+```
+
+Disassembles `sh-<stage>-<hash>.dxbc` blobs (`FFXII_D3D_DUMP_SHADERS=1` writes them; the hash matches
+the pass log's `vs`/`ps` columns) with the system `d3dcompiler_47.dll`, fxc style with instruction
+numbers. A directory prints line counts, or writes `<name>.dxbc.txt` files with `--out`; `--grep`
+keeps only shaders whose listing contains the text (e.g. a constant buffer or `discard`).
+
+The dev port serves one connection at a time, so never hold a `Client` open while another
+connection needs the game (`scenario` connects per shot). MCP tools added: `shot_tools` (bars, diff,
+strip, sheet, passes, dxbc, recap with a CLI-style `args` list) and `game_scenario`. Copy the game exe to
+`A:/AI/ffxii-win/tooling-bin/` and point `FFXII_DEV_EXE` there; do not run lane exes.
+
+## Live capture, regression check, shader table
+
+```
+ffxii-dev scenario <name> --base <data> --map HEX --story N --capture-at S [--shaders]
+ffxii-dev regress <baseline dir> <new dir> [--match s] [--max-changed 1.0] [--min-psnr 35] [--thresh 8] [--out r.png] [--bless]
+ffxii-dev shaders <dir> [--log game.log] [--hash H] [--sort size|draws]
+```
+
+- `--capture-at S` sets `FFXII_D3D_PASSLOG` and `FFXII_DUMP_TARGETS` (and `FFXII_D3D_DUMP_SHADERS=1` with
+  `--shaders`) at launch and, after the run, writes `sheet.png` (render-target contact sheet), `passes.txt` and
+  `shaders/*.txt` into the run folder. S counts seconds from the game's first Present, so the env
+  cannot be aimed at a moment it has not reached yet: look at `ready after N s` from a plain scenario
+  first (it varied from 18 s to 114 s with machine load and dumps) and choose S a little later. The game
+  stays up until S+20 s.
+- `regress` pairs shots by file name. PASS/FAIL line first; a shot fails above `--max-changed` percent of pixels
+  differing by more than `--thresh`, below `--min-psnr`, with a size change or when missing. `--out` writes
+  baseline | new | diff x8 for the failing pairs; `--bless` copies the new shots over the baseline.
+- `shaders` lists dumped `sh-*.dxbc` files with stage, size, instruction lines, cbuffers, textures, sample and
+  discard counts and, with `--log`, the passes (and draw counts) of the logged frame that use each hash;
+  `--hash` prints one disassembly.
+All three are also in the MCP server (`regress` and `shaders` under `shot_tools`; capture options through `game_scenario`).
+
+## Bar scan and log timeline
+
+```
+ffxii-dev barscan <dir|img...> [--thresh 12] [--min-bar 4] [--match s]
+ffxii-dev timeline <game.log> [--all]
+```
+
+`barscan` runs `bars` over a series in natural file order (s2 before s10), marks every change with `*` and
+names the first shot with bars of `--min-bar`+ rows at top and bottom and the first one clear again. A 4:3
+window around a 16:9 picture counts as bars, so judge against the window shape.
+`timeline` turns a run log into events (with the last known second from `[quick] ... at X s` and shot lines),
+the frame rate between shots, fatal/unimplemented lines and the top warnings.
+
+## Phyre textures
+
+```
+ffxii-dev phyre info <file|dir>...
+ffxii-dev phyre png <file|dir> <out file|dir>
+ffxii-dev phyre pack <png> <template.dds.phyre> <out.dds.phyre>
+ffxii-dev phyre verify <file|dir>...
+```
+
+`.dds.phyre` = PhyreEngine cluster header + raw mip chain. PTexture2D fields sit before the class-name
+string (mip count - 1 at -20, width/height at -8/-4); the pixels start 37 bytes after the format string.
+Formats seen: ARGB8 (B G R A bytes) and BC5 (two BC4 halves, X then Y). `png` writes mip 0 (ARGB8 with
+alpha; BC5 as X, Y and a reconstructed Z in blue). `pack` uses the original file as template: an unchanged
+PNG gives the template back byte for byte (this includes BC5, whose encoder is lossy); an edited PNG
+rebuilds every mip with a 2x2 box filter (ARGB8 exact, BC5 re-encoded from X and Y). `verify` over
+`A:/AI/ffxii-win/retex/original`: 464 of 464 round trips byte-identical, all lengths match their header.
+Only 180 of 310 ARGB8 files have an original mip chain equal to a box-filter regeneration of mip 0, so a
+regenerated chain differs slightly from the game's own tool for the rest.
+
+## texmap and texpack (character retexture pipeline)
+
+- `ffxii-dev texmap <phyre root> [--dump DIR] [--out texmap.tsv]` computes the engine's texture-override hash (XXH64 of the mip-0 rows, DXGI format, size) for every `.dds.phyre` and, with a `FFXII_TEX_DUMP` folder, marks which were seen in game. `texmap hash <file>` hashes one file.
+- `ffxii-dev texpack <png> <orig.dds.phyre> --mod DIR [--kind color|normal|spec] [--srgb] [--bc7-normal] [--init-mod ID]` writes `<mod>/textures/<HASH>_<base>.dds` through texconv (BC7 color, BC5 normal, full mip chain). `texpack --masters DIR --orig ROOT --mod DIR` packs a whole `cNNNN/<base>/legacy_color.png|normal.png|spec.png` tree and skips up-to-date outputs.
+- texconv (DirectXTex, MIT) lives in `A:/AI/ffxii-win/deps/texconv/` (override with `FFXII_TEXCONV`).
+- Check in game: run a scenario with `--env FFXII_TEX_LOG=1 --env FFXII_MODS_DIR=<mods root>` and look for `[tex] <hash> WxH -> <file>` in the log.
+- `ffxii-dev phyre masters <original root> <masters dir> [--all]` fills in missing `<masters>/cNNNN/<base>/legacy_color.png` (with `--all` also `legacy_normal.png` and `legacy_spec.png`) from the originals and never overwrites a file. `texpack --masters` skips color masters that are identical to the original, so only edited ones are packed. Packing runs texconv on the CPU (`-nogpu`), so large masters take about 40 s each.
+- `ffxii-dev texmap coverage <original root> --base <data dir> --dump <dir> [--runs MAP[:ENT]@STORY,...]` runs one hidden scenario per map and story with `FFXII_TEX_DUMP` set, then scores `texmap.tsv` and prints matched/total per character id. `texmap` takes `--dump` several times to merge dumps (the per-run `texdump` folders under each scenario folder also work).
+- `ffxii-dev texcheck <mod dir> --map texmap.tsv [--log game.log]` validates each `textures/*.dds`: known hash and the original it replaces, accepted format, full mip chain, aspect ratio, normals as BC5/BC7, duplicate hashes; with a `FFXII_TEX_LOG=1` log it lists replacements the game applied.
+- `scenario --preset party|field|late|zoom|face` fills in map, story, FOV and camera turn (your other flags override; `--base` defaults to `FFXII_SCEN_BASE` or the coverage-run save 029 copy). `--orbit S` holds the right stick S seconds after the warp. `--orbit-deg D` turns the camera D degrees in a closed loop on the camera yaw (world matrix at 0x20975A0), after a 9 s settle because the camera ignores the stick right after a warp; `face` uses 180 for a front view of the party.
+- `ffxii-dev texdiff <name> --mods <mods root> --preset party --shots 4 --gap 5` runs the scenario twice (empty mods folder, then yours with `FFXII_TEX_LOG=1`) and writes amplified per-shot diffs to `<root>/<name>-diff/`. The first shots after a warp show a fade and glow, so use a gap of 5 s or more.
+- texpack now uses texconv's DirectCompute path (`--cpu` forces the CPU encoder) and runs `--jobs N` (3) texconv processes at once. On a 2048x4096 master the CPU encoder took 110 s and the GPU 1.7 s, both about 52.9 dB PSNR against the source; 20 masters pack in 9 s.
+
+## datadiff: whole-file data mods to patch lines
+
+`ffxii-dev datadiff <original> <modded> [-o patch.txt] [--verify]` diffs one text/record file (EBP2 script,
+st2e table, word table, pack such as `battle_pack.bin`) and writes the recomp's patch format: changed strings
+as `key = text`, changed record fields as `p 13 r 1 0x1A u8 = 5` (u8/u16/u32 guessed from aligned changes),
+and `remove p 13 r 556` for records dropped from the end of a table.
+
+`ffxii-dev datadiff --dir <original root | .vbf> <mod root> -o OUT [--verify]` walks a mod's tree (the part
+after `ff12data/` is the archive path), reads each original straight from `FFXII_TZA.vbf` (default: the Steam
+install; `--vbf` overrides), understands External File Loader section files (`X.dir/section_NNN.bin`, nested
+`section_061.bin.dir/section_MMM.bin`, EBP2 sections numbered by header slot 0x10+4k) and writes
+`OUT/patch/<archive path>.txt` plus `OUT/datadiff-report.txt` (one line per input: status, patch lines, path).
+Files that hold no text or records (images, script code, `.ard` sections) are listed as copies.
+`--verify` reads every patch back, applies it to the original with a Rust port of the recomp's rebuild
+(`src/textfmt.rs`) and reports each input as `exact` (same bytes), `padding` (same up to trailing zeros),
+`units` (same strings/records, different layout) or `FAIL`. `datadiff --cat <archive path> -o file` extracts a
+file from the archive. Output is game-derived: keep it local.
+
+### classic build
+
+`ffxii-dev classic build <Past .zip or folder> <mods dir> [--vbf P] [--force]` builds a `classic` content mod (mod.ini with `profiles = classic`) from the player's own copy of The Insurgent's Past, Classic option: `patch/` lines (text, data fields, `e` code ranges, `e K file` section files, `remove`) and `files/` for the pieces that cannot be patch lines (.ard sections, .tm2, .dat, board_*.bin). The tool is built from the player's own downloads; nothing from the Past or the game is stored in this repository. A folder it did not write is never overwritten without `--force`.
