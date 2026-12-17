@@ -9,6 +9,7 @@ mod dxbc;
 mod logtl;
 mod phyre;
 mod texmap;
+mod texcheck;
 mod texpack;
 mod recap;
 mod scenario;
@@ -52,6 +53,8 @@ Frame capture (offline, no game needed):
   timeline <game.log> [--all]    run log as events, frame rate between shots and problem lines
   phyre <info|png|pack|verify> ...  PhyreEngine .dds.phyre textures to PNG and back (phyre --help)
   texmap <root> [--dump DIR] [--out texmap.tsv]  engine texture hash of every .dds.phyre (texmap --help)
+  texmap coverage <root> --base DATA --dump DIR [--runs MAP@STORY,..]  scenario runs with a texture dump, coverage per character
+  texcheck <mod dir> --map texmap.tsv [--log game.log]  validate a mod's textures (hash, format, mips, applied in a run)
   texpack <png> <orig.dds.phyre> --mod DIR | --masters DIR --orig DIR --mod DIR  pack a texture mod (texpack --help)
   regress <baseline dir> <new dir> [--max-changed 1.0] [--min-psnr 35] [--out r.png] [--bless]
                                compare two shot series by file name; PASS or FAIL, failing pairs as a sheet
@@ -665,7 +668,8 @@ fn main() {
     let result: Result<String, String> = match cmd.as_str() {
         "bars" => analysis::bars(&args),
         "texpack" => texpack::run(&args),
-        "texmap" => texmap::run(&args),
+        "texmap" => texmap::run_p(port, &args),
+        "texcheck" => texcheck::run(&args),
         "phyre" => phyre::run(&args),
         "timeline" => logtl::run(&args),
         "barscan" => analysis::barscan(&args),

@@ -118,7 +118,7 @@ fn walk(dir: &Path, v: &mut Vec<PathBuf>) {
 pub const HELP: &str = "texmap <root> [--dump DIR] [--out texmap.tsv]
   Hashes every .dds.phyre under <root> the way the engine does (XXH64, B8G8R8A8 for ARGB8, BC5_UNORM for BC5)
   and writes texmap.tsv: path (relative to root), hash, dxgi format, width, height, mips, in_dump (yes/no/-).
-  --dump DIR is a FFXII_TEX_DUMP folder; its index.tsv tells which hashes the game really created.
+  --dump DIR (repeatable) is a FFXII_TEX_DUMP folder; its index.tsv tells which hashes the game really created.
   texmap hash <file>   prints one file's hash
   texmap xxh64-test    checks the XXH64 implementation against reference vectors";
 
@@ -133,23 +133,26 @@ pub fn run(args: &[String]) -> Result<String, String> {
         let (h, m, dx) = phyre_hash(&d)?;
         return Ok(format!("{h:016X} dxgi {dx} {}x{} mips {}\n", m.w, m.h, m.mips));
     }
-    let (mut root, mut dump, mut out) = (None::<String>, None::<String>, "texmap.tsv".to_string());
+    let (mut root, mut dump, mut out) = (None::<String>, Vec::<String>::new(), "texmap.tsv".to_string());
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--dump" => { dump = args.get(i + 1).cloned(); i += 1 }
+            "--dump" => { dump.push(args.get(i + 1).cloned().ok_or("--dump needs a value")?); i += 1 }
             "--out" => { out = args.get(i + 1).cloned().ok_or("--out needs a value")?; i += 1 }
             a => root = Some(a.to_string()),
         }
         i += 1;
     }
     let Some(root) = root else { return Ok(format!("{HELP}\n")) };
-    let dumped: Option<HashSet<String>> = match &dump {
-        Some(d) => {
+    let dumped: Option<HashSet<String>> = if dump.is_empty() {
+        None
+    } else {
+        let mut set = HashSet::new();
+        for d in &dump {
             let t = std::fs::read_to_string(Path::new(d).join("index.tsv")).map_err(|e| format!("{d}/index.tsv: {e}"))?;
-            Some(t.lines().filter_map(|l| l.split('\t').next()).map(|s| s.to_uppercase()).collect())
+            set.extend(t.lines().filter_map(|l| l.split('\t').next()).map(|s| s.to_uppercase()));
         }
-        None => None,
+        Some(set)
     };
     let mut files = Vec::new();
     walk(Path::new(&root), &mut files);
@@ -182,6 +185,67 @@ pub fn run(args: &[String]) -> Result<String, String> {
         for m in missed.iter().take(5) {
             s.push_str(&format!("  e.g. not dumped: {m}\n"));
         }
+    }
+    Ok(s)
+}
+
+pub const COVERAGE_HELP: &str = "texmap coverage <original root> --base <data dir> --dump <dir> [--runs MAP[:ENT]@STORY,...] [--secs 80] [--out texmap.tsv]
+  Runs one scenario per MAP@STORY with FFXII_TEX_DUMP=<dir> (hidden, muted; needs the scenario environment), then writes
+  texmap.tsv against the merged dump and prints coverage per character id (matched / total color+normal+spec files).
+  The dump folder accumulates across runs and across invocations. Default runs: Golmore 1BF:2@1700, 3F0@3000, 2AE@4000,
+  29C@5500, 2C8@1900, 251@2050, 0C8@3070, 221@4100, 20A@5150. Use --runs '' --dump DIR to only re-score an existing dump.";
+
+pub fn run_p(port: u16, args: &[String]) -> Result<String, String> {
+    if args.first().map(String::as_str) != Some("coverage") {
+        return run(args);
+    }
+    let rest = &args[1..];
+    let (mut root, mut base, mut dump, mut out, mut runs, mut secs) = (None::<String>, None::<String>, None::<String>, "texmap.tsv".to_string(), None::<String>, "80".to_string());
+    let mut i = 0;
+    while i < rest.len() {
+        let v = rest.get(i + 1).cloned();
+        match rest[i].as_str() {
+            "--base" => { base = v; i += 1 }
+            "--dump" => { dump = v; i += 1 }
+            "--out" => { out = v.ok_or("--out needs a value")?; i += 1 }
+            "--runs" => { runs = v; i += 1 }
+            "--secs" => { secs = v.ok_or("--secs needs a value")?; i += 1 }
+            "--help" => return Ok(format!("{COVERAGE_HELP}\n")),
+            a => root = Some(a.to_string()),
+        }
+        i += 1;
+    }
+    let (Some(root), Some(dump)) = (root, dump) else { return Ok(format!("{COVERAGE_HELP}\n")) };
+    std::fs::create_dir_all(&dump).map_err(|e| e.to_string())?;
+    let dump = std::fs::canonicalize(&dump).map_err(|e| e.to_string())?.to_string_lossy().trim_start_matches("\\\\?\\").replace('\\', "/");
+    let runs = runs.unwrap_or_else(|| "1BF:2@1700,3F0@3000,2AE@4000,29C@5500,2C8@1900,251@2050,0C8@3070,221@4100,20A@5150".into());
+    let mut s = String::new();
+    for r in runs.split(',').filter(|r| !r.is_empty()) {
+        let Some((map, story)) = r.split_once('@') else { return Err(format!("bad run '{r}', want MAP[:ENT]@STORY")) };
+        let base = base.clone().ok_or("texmap coverage: --base <data dir> is required to run scenarios")?;
+        let name = format!("cov-{}-{story}", map.replace(':', "e"));
+        let a: Vec<String> = [name.as_str(), "--base", &base, "--map", map, "--story", story, "--shots", "1", "--gap", "1", "--secs", &secs, "--env", &format!("FFXII_TEX_DUMP={dump}")]
+            .iter().map(|x| x.to_string()).collect();
+        match crate::scenario::run(port, &a) {
+            Ok(o) => s.push_str(&format!("run {r}: ok ({})\n", o.lines().last().unwrap_or(""))),
+            Err(e) => s.push_str(&format!("run {r}: FAILED {e}\n")),
+        }
+    }
+    s.push_str(&run(&[root.clone(), "--dump".into(), dump, "--out".into(), out.clone()])?);
+    let t = std::fs::read_to_string(&out).map_err(|e| e.to_string())?;
+    let mut per: std::collections::BTreeMap<String, (u32, u32)> = Default::default();
+    for l in t.lines().skip(1) {
+        let c: Vec<&str> = l.split('\t').collect();
+        let Some(chr) = c[0].split('/').find(|p| p.len() == 5 && p.starts_with('c') && p[1..].chars().all(|x| x.is_ascii_digit())) else { continue };
+        let e = per.entry(chr.to_string()).or_default();
+        e.1 += 1;
+        if c.get(6) == Some(&"yes") {
+            e.0 += 1;
+        }
+    }
+    s.push_str("coverage per character (matched/total):\n");
+    for (c, (m, n)) in &per {
+        s.push_str(&format!("  {c}: {m}/{n}{}\n", if *m == 0 { "  <- never loaded" } else { "" }));
     }
     Ok(s)
 }
