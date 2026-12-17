@@ -5,6 +5,7 @@
 mod cheat;
 mod mcp;
 mod analysis;
+mod recap;
 mod scenario;
 mod sheet;
 mod walk;
@@ -20,6 +21,10 @@ pub const DEFAULT_PORT: u16 = 7750;
 
 const USAGE: &str = "\
 ffxii-dev [--port N] <command> ...   (port: --port, FFXII_DEVPORT, or 7750)
+
+Session recap (offline):
+  recap <transcript.jsonl> [--max 12]
+                               what changed, what was checked, what is open, from a Claude Code transcript
 
 Scenario (starts a hidden muted game, warps, shoots, stops, builds strip.png):
   scenario <name> --base <data dir> [--map HEX[:ENT]] [--story N] [--shots 12] [--gap 3] ...
@@ -643,6 +648,7 @@ fn main() {
         "diff" => analysis::diff(&args),
         "strip" => analysis::strip(&args),
         "scenario" => scenario::run(port, &args),
+        "recap" => recap::run(&args),
         "sheet" => sheet::sheet(&args),
         "passes" => sheet::passes(&args),
         "mcp" => {

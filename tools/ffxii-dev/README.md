@@ -243,3 +243,14 @@ background thread while the shot timer runs, stops the game (by recorded PID) an
 `s1.png..` plus `strip.png` into `<root>/<name>/`. Needs `FFXII_DEV_EXE`, `FFXII_GAME_DIR` (and
 `FFXII_DEV_PATH`) as `launch` does. Root defaults to `A:/AI/ffxii-win/lanes/scenarios`
 (`FFXII_SCEN_ROOT`). `scenario --help` lists all options.
+
+## Session recap
+
+```
+ffxii-dev recap <transcript.jsonl> [--max 12]
+```
+
+Reads a Claude Code transcript (`~/.claude/projects/<project>/<session>.jsonl`) and prints: the task
+(first user message), files edited (by edit count), commit messages, build/test commands with
+ok/FAIL (a heuristic: error text in the output), other tool errors, and the last assistant message
+with its "open"-looking lines. It is plain text extraction, no model, so read FAIL lines as hints.
