@@ -16,12 +16,12 @@
       "kind": "git-fork",
       "upstream_url": "https://github.com/JTM-rootstorm/SwARc.git",
       "upstream_base": "9170ecc1ebea55ef48a0a7b9c10882711dd3c213",
-      "required_head": "ebaf874d9f84bf2743f25c6186fc5acde72babb5",
-      "commits_after_base": 47,
+      "required_head": "af61e338186abe952efb8102dbc13e9b120c8e73",
+      "commits_after_base": 84,
       "patch_directory": "patches/swarc",
-      "patch_count": 73,
-      "last_patch": "0073-win32-d3d11-soft-shadow-choice-sharpness-3-doubles-t.patch",
-      "patched_tree": "f7a23fd2b09d4751f3cd0c24a9f53409ffe0cdf0",
+      "patch_count": 84,
+      "last_patch": "0084-Subtitle-readability-size-translucent-box-and-strong.patch",
+      "patched_tree": "aa08f4a3ebbb4a2954d178208c6f126ecf6da29f",
       "publication_required": false
     },
     "wasmtime": {

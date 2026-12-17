@@ -19,15 +19,17 @@
 #include "render_scale.h"
 #include "save_runtime.h"
 #include "settings.h"
+#include "support.h"
 #include "text_mods.h"
 #include "runtime/platform.h"
 #include "win32/process.h"
+#include "x86/runtime.h"
 #include "x86/sse.h"
 
 namespace {
 
 void Usage() {
-  std::cerr << "       ffxii_recomp --help\n"
+  std::cerr << "       ffxii_recomp --help | --version\n"
                "usage: ffxii_recomp --game-dir PATH [--exe PATH] [--exact-sse-flags]\n"
                "         [--mods-dir PATH] [--mods-disable ID,ID] [--profile NAME] [--mods-log] [--mods-watch] [--stable-ids]\n"
                "         [--mods-list] [--no-native-mods]\n"
@@ -111,6 +113,8 @@ void SetSwitch(const char* name, const std::string& value) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (const int rc = ffxii::support::MessageMain(argc, argv); rc != -1) return rc;
+  ffxii::support::StartLog();
   // --mod-lab / --mod-lab-run: the mod lab page or runner; no game needed.
   if (const int rc = ffxii::modlab::Main(argc, argv, recomp::platform::ExeDir()); rc != -1) return rc;
   std::filesystem::path game_dir;
@@ -318,6 +322,9 @@ int main(int argc, char** argv) {
         game_args += argv[j];
       }
       break;
+    } else if (arg == "--version") {
+      std::cout << "FFXII Recomp " << ffxii::support::kVersion << "\n";
+      return 0;
     } else if (arg == "--help" || arg == "-h") {
       Usage();
       return 0;
@@ -383,9 +390,10 @@ int main(int argc, char** argv) {
   }
   if (exe.empty()) exe = game_dir / "x64" / "FFXII_TZA.exe";
   if (!std::filesystem::is_regular_file(exe)) {
-    std::cerr << "FFXII_TZA.exe not found: " << exe << '\n';
+    ffxii::support::Tell("FFXII_TZA.exe was not found in the game folder: " + exe.string());
     return 2;
   }
+  if (!ffxii::support::CheckGameExe(exe)) return 2;
 
   ffxii::config_rows::ApplyIni();
   recomp::win32::GameConfig game;
@@ -397,6 +405,8 @@ int main(int argc, char** argv) {
   game.file_closed = &ffxii::save::FileClosed;
   game.file_sync = &ffxii::save::FileClosed;
   game.before_entry = [] {
+    ffxii::support::InstallCrashMessage();
+    ffxii::support::ImportSteamSaves(ffxii::config_rows::SaveFolder(recomp::DataDir()));
     ffxii::render_scale::ResolveSupersample();
     ffxii::luau::SetSettingsHandlers(&ffxii::settings::Read, &ffxii::settings::Write);
     if (!ffxii::settings::Install()) std::exit(1);

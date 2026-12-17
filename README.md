@@ -48,10 +48,20 @@ You need your own copy of the game. This repository contains no game executable,
 ## Quick start
 
 1. Download the ZIP from [Releases](https://github.com/finalpantasy/ffxii-recomp/releases/latest) and unpack it anywhere.
-2. Run `ffxii_recomp.exe --game-dir "<Steam>/steamapps/common/FINAL FANTASY XII THE ZODIAC AGE"`.
-3. To skip the logos, title and Load screen, add `--quick`: it loads your newest save straight into the field. `--quick --map 1BF:2` drops that save into another map (hex map id, entrance number).
+2. Double-click `ffxii_recomp.exe`. The launcher finds your Steam copy by itself; if it does not, pick the game folder. Press **Play**.
 
-The first start opens borderless at your desktop's resolution at 60 fps; after that the game keeps whatever you pick in Config. Saves are the normal Steam saves and stay compatible with the original game.
+Windows may show "Windows protected your PC" because the exe is not signed: choose **More info**, then **Run anyway**.
+
+From a command line: `ffxii_recomp.exe --play` starts at once with the saved settings, `--game-dir "<Steam>/steamapps/common/FINAL FANTASY XII THE ZODIAC AGE"` names the folder, and `--quick` loads your newest save straight into the field (`--quick --map 1BF:2` drops that save into another map: hex map id, entrance number).
+
+The first start opens borderless at your desktop's resolution at 60 fps; after that the game keeps whatever you pick in Config. On the first start your Steam saves are copied into `data/` beside the exe; the originals are never changed. Saves stay compatible with the original game.
+
+### It does not start?
+
+- You need the Steam version, 1.0.4.0, with unmodified files. In Steam: right-click the game, Properties, Installed Files, **Verify integrity of game files**. The program tells you if the version does not match.
+- You need 64-bit Windows 10 or 11, a graphics card with Direct3D 11, and about 3 GB of free memory.
+- Unpack the ZIP first; do not run the exe from inside it or from a write-protected folder such as `Program Files`.
+- Still stuck? [Open an issue](https://github.com/finalpantasy/ffxii-recomp/issues/new/choose) and attach `ffxii_recomp.log`, which is written beside the exe.
 
 ### Keyboard
 

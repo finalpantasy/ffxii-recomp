@@ -1,0 +1,27 @@
+name: The game does not start or crashes
+description: For players. Nothing to build or type; attach one log file.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did and what you saw. If a message appeared, copy it or attach a screenshot.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Release
+      description: The ZIP you downloaded, for example v0.4.0-dev.1.
+    validations:
+      required: true
+  - type: input
+    id: pc
+    attributes:
+      label: Windows version and graphics card
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Drag `ffxii_recomp.log` (beside the exe) here, and the newest file in `data\ffxii\crashes` if there is one. They can contain folder names from your PC, so look through them first.
