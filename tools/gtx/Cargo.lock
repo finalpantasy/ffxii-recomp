@@ -107,7 +107,11 @@ dependencies = [
  "gtx-modlint",
  "gtx-oracle-fuzz",
  "gtx-perfdiff",
+<<<<<<< HEAD
  "gtx-perflab",
+=======
+ "gtx-recompkit",
+>>>>>>> refs/heads/claude/gtx-recompkit-332224
  "gtx-savediff",
  "gtx-scenario",
  "gtx-symbols",
@@ -212,10 +216,19 @@ dependencies = [
 ]
 
 [[package]]
+<<<<<<< HEAD
 name = "gtx-perflab"
 version = "0.1.0"
 dependencies = [
  "gtx-core",
+=======
+name = "gtx-recompkit"
+version = "0.1.0"
+dependencies = [
+ "gtx-core",
+ "gtx-importwatch",
+ "memchr",
+>>>>>>> refs/heads/claude/gtx-recompkit-332224
  "serde_json",
 ]
 

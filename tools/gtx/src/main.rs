@@ -17,6 +17,7 @@ fn main() {
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         Some("farm") => gtx_farm::run(rest),
         _ => {
             eprintln!("usage: gtx <hooks-audit|perfdiff|savediff|modlint|scenario|lifter-diff|oracle-fuzz|symbols|importwatch|framegraph|farm> [args]\nevery tool prints JSON on stdout; exit 0 pass, 1 findings, 2 bad usage; --game FILE.json picks the game adapter");
@@ -40,6 +41,11 @@ fn main() {
         _ => {
             eprintln!("usage: gtx <hooks-audit|perfdiff|savediff|modlint|scenario|lifter-diff|oracle-fuzz|symbols|importwatch|framegraph|evscript> [args]\nevery tool prints JSON on stdout; exit 0 pass, 1 findings, 2 bad usage; --game FILE.json picks the game adapter");
 >>>>>>> refs/heads/claude/gtx-evscript-b23b61
+=======
+        Some("new-recomp") => gtx_recompkit::run(rest),
+        _ => {
+            eprintln!("usage: gtx <hooks-audit|perfdiff|savediff|modlint|scenario|lifter-diff|oracle-fuzz|symbols|importwatch|framegraph|new-recomp> [args]\nevery tool prints JSON on stdout; exit 0 pass, 1 findings, 2 bad usage; --game FILE.json picks the game adapter");
+>>>>>>> refs/heads/claude/gtx-recompkit-332224
             gtx_core::USAGE
         }
     };

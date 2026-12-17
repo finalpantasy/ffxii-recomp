@@ -20,6 +20,7 @@ gtx-lifter-diff = { path = "crates/lifter-diff" }
 gtx-oracle-fuzz = { path = "crates/oracle-fuzz" }
 gtx-symbols = { path = "crates/symbols" }
 gtx-importwatch = { path = "crates/importwatch" }
+gtx-recompkit = { path = "crates/recompkit" }
 gtx-framegraph = { path = "crates/framegraph" }
 <<<<<<< HEAD
 <<<<<<< HEAD
