@@ -204,3 +204,17 @@ screens; give them 0.5 s or more under load.
 - `ffxii-dev foes [all]` lists field foes nearest first from the actor table (0x236820: base [0x208E688], 0xF50 bytes each, count 0x208E6A0; foe = byte +5 is 1 and word +0 has bit 0x04000000; x y z at +0xF0). `ffxii-dev tpfoe [k] [gap]` teleports to 3 units (or gap) short of the k-th nearest foe, so the party engages at once; `tpfoe slot <s>` picks an actor slot from `foes all`. Checked in Golmore 0x1BF (c8100): tpfoe from 28 units away, and the gambits killed the foe within seconds. Also MCP `game_cheat` ops `foes` and `tpfoe`.
 - `ffxii-dev talk <id> [open [shot.png]]` stands at that talk point and turns until `id` is the talk target. `open` presses B, saves the shot, then closes the dialog: A first (it cancels a menu or choice), B only when A changed nothing (plain text). A blind B after a talk accepts the default, which buys a fare or a shop quantity.
 - `state` ends with `map X entrance N` from the save block, which the game keeps current on every map change. The flag word (fourth field) in the field differs by map: 0 on Ozmone Plain, 400 in aerodromes and on the Skyferry; dialogs show 12DF...., shops and fades 139603.
+
+## Frame capture (offline)
+
+Run the game with `FFXII_DUMP_TARGETS=<secs>` and/or `FFXII_D3D_PASSLOG=<secs>`, then:
+
+```
+ffxii-dev sheet <run dir> --log <game.log> [--only 0,3-9] [--cols 4] [--cell 480] [--out sheet.png]
+ffxii-dev passes <game.log> [--frame N] [--detail] [--ps HASH]
+```
+
+`sheet` turns every `rt-*.ppm` in the folder into one PNG contact sheet, each cell labeled with its
+index, size, DXGI format, percent not black and max value (read from the log's `rt N:` lines).
+`passes` prints the `[passlog]` pass table; `--detail` adds the per-draw viewport lines and `--ps`
+keeps only passes using that pixel-shader hash. Both need no running game.

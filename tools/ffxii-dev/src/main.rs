@@ -4,6 +4,7 @@
 
 mod cheat;
 mod mcp;
+mod sheet;
 mod walk;
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -17,6 +18,12 @@ pub const DEFAULT_PORT: u16 = 7750;
 
 const USAGE: &str = "\
 ffxii-dev [--port N] <command> ...   (port: --port, FFXII_DEVPORT, or 7750)
+
+Frame capture (offline, no game needed):
+  sheet <dir> [--log f] [--only 0,3-9] [--cols 4] [--cell 480] [--out f.png]
+                               rt-*.ppm dumps (FFXII_DUMP_TARGETS) -> labeled PNG contact sheet
+  passes <log> [--frame N] [--detail] [--ps HASH]
+                               print the [passlog] pass table (FFXII_D3D_PASSLOG) from a game log
 
 Live game (needs a recomp started with FFXII_DEVPORT):
   ping                         frames so far, paused or not
@@ -621,6 +628,8 @@ fn main() {
     let need = |i: usize, what: &str| a(i).unwrap_or_else(|| die(format!("{cmd}: missing {what}")));
 
     let result: Result<String, String> = match cmd.as_str() {
+        "sheet" => sheet::sheet(&args),
+        "passes" => sheet::passes(&args),
         "mcp" => {
             mcp::serve(port);
             return;
