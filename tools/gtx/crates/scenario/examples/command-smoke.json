@@ -1,0 +1,11 @@
+{
+  "name": "command-smoke",
+  "driver": "command",
+  "secs": 20,
+  "launch": { "cmd": ["cmd", "/c", "echo ready & exit 0"] },
+  "checks": [
+    { "type": "exit_code", "expect": 0 },
+    { "type": "log_contains", "text": "ready" },
+    { "type": "probe", "cmd": ["cmd", "/c", "echo 42"], "min": 40, "max": 50 }
+  ]
+}
