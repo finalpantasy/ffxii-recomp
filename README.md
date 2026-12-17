@@ -89,8 +89,11 @@ The game's prompts name pad buttons; the card shows which key each one is. Keys 
 - Shadows: two new levels, Lowest and Ultra (double the High resolution), and Shadow Sharpness (Soft, Original, Sharp, Hard).
 - Post-Process AA with a contrast-adaptive sharpening pass (FXAA or SMAA + Sharpen).
 - FPS Overlay.
+- Depth of Field: Off, Story scenes only, Subtle (a third of the blur) or On.
 
 **Fixes and quality of life**
+- A launcher in the same exe: display, graphics, controls and a mod manager (turn mods on and off, reorder, install from a zip or folder, change each mod's settings).
+- An in-game Mods menu (F5, or pad Back + Y) over the game: turn mods on and off and change their settings while playing.
 - Flip-model swap chain with tearing support in windowed mode.
 - 5.1 movie audio channel routing corrected.
 - Quick start (`--quick`, `--map`).
@@ -118,7 +121,7 @@ The aim is that nothing in the game is fixed. Mods live in `mods/` beside the ex
 - **Luau scripts** run with native code generation and a sandbox that fences off only the host (files outside the mod, the network, processes), never the game.
 - **WebAssembly modules** run in Wasmtime with a time limit per hook call, so a broken mod is stopped and logged instead of freezing the game.
 - **Native modules** are trusted DLLs on a versioned C ABI ([include/ffxii_mod.h](include/ffxii_mod.h)) with C++ helpers ([include/ffxii_mod.hpp](include/ffxii_mod.hpp)).
-- Examples in [examples/](examples/): stat recomputation, gambit changes, field of view, warps, and C, C++, Luau and WASM samples. `--mod-lab` opens a local page that times the same hook in each language.
+- Examples in [examples/](examples/): stat recomputation, gambit changes, Gambits Plus (longer gambit lists and extra gambit banks bought with gil), field of view, warps, and C, C++, Luau and WASM samples. `--mod-lab` opens a local page that times the same hook in each language.
 
 Format notes: [VBF archive](analysis/formats/vbf.md), [game text](analysis/formats/text.md), [saves](analysis/formats/save.md), [gambits](analysis/formats/gambits.md), [hook points](analysis/hook-points.md), [frame timing](analysis/frame-timing.md).
 
@@ -169,6 +172,8 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first: it covers the build, the checks e
 | `--fov K` | Field of view, 1 is the original |
 | `--shadow-scale K`, `--shadow-sharpness 0-3` | Shadow map size and edge softness |
 | `--sharpen S` | Sharpening strength, 0 to 1 |
+| `--launcher` | Show the launcher (otherwise shown at start unless turned off; hold Shift to force it) |
+| `--dof off\|story\|subtle\|on` | Depth of field mode |
 | `--fps-overlay` | Show fps, the slowest frame and game ticks per second |
 | `--interp`, `--interp-no-pace`, `--interp-t T` | Interpolated in-between frames |
 | `--set Name=Value`, `--settings-list` | Override any game setting; list them all |

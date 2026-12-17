@@ -20,4 +20,14 @@ void ApplyIni();
 // Hooks the page builder and the row handlers. Call from before_entry.
 void Install();
 
+// For the launcher, which runs before the game process exists. data_dir is the
+// portable data folder (<exe dir>/data/ffxii).
+std::string SaveFolder(const std::string& data_dir);  // GameSetting.ini, keymap.ini, saves
+// keymap.ini layout: 1 recommended (WASD), 0 original, -1 the player's own.
+int KeyLayout(const std::string& data_dir);
+bool SetKeyLayout(const std::string& data_dir, bool recommended);
+// ffxii_recomp.ini in the exe folder.
+std::string IniValue(const std::string& key);
+void SetIniValue(const std::string& key, const std::string& value);
+
 }  // namespace ffxii::config_rows

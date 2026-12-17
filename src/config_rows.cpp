@@ -47,6 +47,8 @@ uint64_t HeapAllocProcess(uint64_t size, bool zero);
 namespace recomp::hle {
 // SwARc dxgi.cpp: 1 shows the frame-rate overlay, 0 hides it, -1 follows FFXII_FPS_OVERLAY.
 extern int g_fps_overlay_live;
+// SwARc d3d11.cpp: 1 skips the story-scene black bars, 0 draws them, -1 follows FFXII_D3D_NO_LETTERBOX.
+extern int g_no_letterbox;
 // SwARc d3d11.cpp: shadow-atlas scale for atlases created from now on; 0 follows
 // FFXII_D3D_SHADOW_SCALE.
 extern std::atomic<float> g_shadow_scale_live;
@@ -241,13 +243,13 @@ int Overlay() {
 // Value labels the recomp writes itself, in the game's text language. The language comes
 // from Steam's language string, which SwARc steam.cpp takes from FFXII_LANGUAGE (english
 // when unset), so the same switch picks these.
-struct ValueWords { const char *lang, *on, *off, *sharpen, *lowest, *ultra; };
+struct ValueWords { const char *lang, *on, *off, *sharpen, *lowest, *ultra, *story, *subtle; };
 const ValueWords& Words() {
-  static const ValueWords kW[] = {{"english", "On", "Off", "Sharpen", "Lowest", "Ultra"},
-                                  {"french", "Oui", "Non", "Netteté", "Minimale", "Ultra"},
-                                  {"german", "an", "aus", "Schärfe", "Minimal", "Ultra"},
-                                  {"spanish", "Sí", "No", "Nitidez", "Mínima", "Ultra"},
-                                  {"italian", "On", "Off", "Nitidezza", "Minima", "Ultra"}};
+  static const ValueWords kW[] = {{"english", "On", "Off", "Sharpen", "Lowest", "Ultra", "Story Scenes", "Subtle"},
+                                  {"french", "Oui", "Non", "Netteté", "Minimale", "Ultra", "Scènes", "Léger"},
+                                  {"german", "an", "aus", "Schärfe", "Minimal", "Ultra", "Szenen", "Leicht"},
+                                  {"spanish", "Sí", "No", "Nitidez", "Mínima", "Ultra", "Escenas", "Suave"},
+                                  {"italian", "On", "Off", "Nitidezza", "Minima", "Ultra", "Scene", "Leggero"}};
   static const ValueWords* w = [] {
     const char* l = std::getenv("FFXII_LANGUAGE");
     for (const ValueWords& x : kW)
@@ -331,6 +333,54 @@ void SetShadowScale(float s) {
   std::fprintf(stderr, "[config_rows] shadow atlas scale %g (applies at the next start)\n", s);
 }
 
+// ---- Depth of Field row (id 0x15): four choices ----
+// The menu shows 0 Off, 1 Story Scenes (the game's depth of field only while an event or
+// dialog holds the player), 2 Subtle (always on, aperture stopped down 3x so less of the
+// picture blurs) and 3 On (retail). The game setting stays Off/On; the mode is saved as
+// DepthOfField in ffxii_recomp.ini (--dof off|story|subtle|on, FFXII_DOF, wins at start)
+// and applied each frame by a hook on the lens setup 0x6CC090 (enable in dl, aperture
+// F-number in xmm3; analysis/re-2026-12-10/post-effects.md).
+constexpr uint32_t kDofRow = 0x15;
+constexpr uint64_t kDofSetup = 0x6CC090;
+recomp::GuestFn g_dof_setup = nullptr;
+int g_dof = -1;  // 0-3 as the menu shows; -1 until read
+
+int DofMode() {
+  if (g_dof < 0) {
+    const char* e = Env("FFXII_DOF");
+    const std::string v = e ? std::string(e) : IniGet("DepthOfField");
+    g_dof = v == "off" ? 0 : v == "story" ? 1 : v == "subtle" ? 2 : 3;
+  }
+  return g_dof;
+}
+void SetDofMode(int d) {
+  if (d < 0 || d > 3 || d == DofMode()) return;
+  g_dof = d;
+  static const char* const kNames[] = {"off", "story", "subtle", "on"};
+  IniSet("DepthOfField", kNames[d]);
+  std::fprintf(stderr, "[config_rows] depth of field %s\n", kNames[d]);
+}
+int DofGame(int d) { return d == 0 ? 0 : 1; }
+int DofDisplay(int game) { return game == 0 ? 0 : (DofMode() == 0 ? 3 : DofMode()); }
+
+bool InEvent() {
+  uint32_t f = 0;
+  for (uint64_t va = 0x215F1C0; va <= 0x215F200; va += 4) f |= *Guest32(va);
+  return (f & 0x10000) != 0;
+}
+
+void DofSetup(Ctx& c) {
+  const int m = DofMode();
+  if (m == 1 && (c.rdx & 0xFF) && !InEvent()) c.rdx &= ~uint64_t(0xFF);
+  if (m == 2) {
+    float f;
+    std::memcpy(&f, c.xmm[3].b, 4);
+    f *= 3.0f;
+    std::memcpy(c.xmm[3].b, &f, 4);
+  }
+  g_dof_setup(c);
+}
+
 // ---- Post-Process AA row (id 0x13): sharpening choices ----
 // The menu shows 0 FXAA and 1 SMAA 1x (retail), 2 FXAA + Sharpen and 3 SMAA 1x + Sharpen.
 // The game setting is the choice mod 2. The sharpening strength is saved as Sharpen in
@@ -378,10 +428,26 @@ void BuildPage(Ctx& c) {
   *Guest32(kChoiceTable + 36ull * kShadowRow) = 5;
   // Post-Process AA row: the retail FXAA/SMAA 1x, then each with sharpening.
   *Guest32(kChoiceTable + 36ull * kAaRow) = 4;
+  // Depth of Field row: Off, Story Scenes, Subtle, On.
+  *Guest32(kChoiceTable + 36ull * kDofRow) = 4;
   g_build(c);
 }
 
 void Step(Ctx& c) {
+  if (uint32_t(c.ecx) == kDofRow) {
+    const bool back = (c.r8 & 0xFFFFFFFF) != 0;
+    const int d = int(c.edx) & 3, next = back ? (d + 3) % 4 : (d + 1) % 4;
+    if (next) SetDofMode(next);
+    if (DofGame(next) == DofGame(d)) {
+      c.rax = uint32_t(next);
+      c.rsp += 8;
+      return;
+    }
+    c.rdx = uint32_t(DofGame(d));
+    g_step(c);
+    c.rax = uint32_t(next);
+    return;
+  }
   if (uint32_t(c.ecx) == kAaRow) {
     // Every step flips the game value (0 1 0 1 around the four choices), so it is one
     // retail step from the game value toward the new one, which applies it.
@@ -425,6 +491,11 @@ void Step(Ctx& c) {
 }
 
 void Get(Ctx& c) {
+  if (uint32_t(c.ecx) == kDofRow) {
+    g_get(c);
+    c.rax = uint32_t(DofDisplay(int(uint32_t(c.rax))));
+    return;
+  }
   if (uint32_t(c.ecx) == kAaRow) {
     g_get(c);
     c.rax = uint32_t(int(uint32_t(c.rax)) + (Sharpen() > 0.0f ? 2 : 0));
@@ -442,6 +513,14 @@ void Get(Ctx& c) {
 }
 
 void Set(Ctx& c) {
+  if (uint32_t(c.ecx) == kDofRow) {
+    const int d = int(c.edx);
+    if (d >= 0 && d <= 3) {
+      if (d) SetDofMode(d);
+      c.rdx = uint32_t(DofGame(d));
+    }
+    return g_set(c);
+  }
   if (uint32_t(c.ecx) == kAaRow) {
     const int d = int(c.edx);
     if (d >= 0 && d <= 3) {
@@ -476,6 +555,13 @@ void Text(Ctx& c) {
       return g_text(c);
     }
     label = std::string(d == 0 ? Words().lowest : Words().ultra) + (d == 0 ? " (256 x 256)" : " (4096 x 4096)");
+  } else if (uint32_t(c.ecx) == kDofRow) {
+    const int d = int(c.edx);
+    if (d == 0 || d == 3) {
+      c.rdx = uint32_t(d == 0 ? 0 : 1);
+      return g_text(c);
+    }
+    label = d == 1 ? Words().story : Words().subtle;
   } else if (uint32_t(c.ecx) == kAaRow) {
     const int d = int(c.edx);
     if (d >= 0 && d <= 1) return g_text(c);
@@ -724,8 +810,8 @@ constexpr KeySets kRecompKeys = {{
     // Mouse: left click confirms, right click cancels.
     {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}}};
 
-bool ReadKeymap(KeySets& k) {
-  std::ifstream in(KeymapPath());
+bool ReadKeymap(KeySets& k, const std::string& path = KeymapPath()) {
+  std::ifstream in(std::filesystem::u8path(path));
   if (!in) return false;
   for (auto& set : k) set.fill(0);
   int set = -1;
@@ -749,18 +835,23 @@ bool ReadKeymap(KeySets& k) {
 // refused keys at 0x1DF13E0 (middle click, - = ] backslash , . / grave, Alt, Win, codes 130 up;
 // checks 0x196550 and 0x1965E0).
 // A keymap the player changed is left alone. FFXII_RETAIL_KEYS=1 keeps the retail one.
-void WriteDefaultKeymap() {
-  if (Env("FFXII_RETAIL_KEYS")) return;
-  KeySets now{};
-  if (ReadKeymap(now) && now != kRetailKeys) return;
+bool WriteKeys(const std::string& path, const KeySets& keys) {
   std::error_code ec;
-  std::filesystem::create_directories(std::filesystem::u8path(KeymapPath()).parent_path(), ec);
-  std::ofstream out(std::filesystem::u8path(KeymapPath()), std::ios::binary);
+  std::filesystem::create_directories(std::filesystem::u8path(path).parent_path(), ec);
+  std::ofstream out(std::filesystem::u8path(path), std::ios::binary);
   for (int s = 0; s < 3; s++) {
     out << "[Keyboard" << s + 1 << "]\r\n";
-    for (int i = 0; i < kKeyCount; i++) out << kKeyNames[i] << '=' << kRecompKeys[s][i] << "\r\n";
+    for (int i = 0; i < kKeyCount; i++) out << kKeyNames[i] << '=' << keys[s][i] << "\r\n";
   }
-  if (out.good()) std::fprintf(stderr, "[keys] keymap.ini: recomp layout (WASD move, arrows menus, Enter/Backspace)\n");
+  return out.good();
+}
+
+// ffxii_recomp.ini KeyLayout = original (the launcher's choice) also keeps the retail one.
+void WriteDefaultKeymap() {
+  if (Env("FFXII_RETAIL_KEYS") || IniGet("KeyLayout") == "original") return;
+  KeySets now{};
+  if (ReadKeymap(now) && now != kRetailKeys) return;
+  if (WriteKeys(KeymapPath(), kRecompKeys)) std::fprintf(stderr, "[keys] keymap.ini: recomp layout (WASD move, arrows menus, Enter/Backspace)\n");
 }
 
 // keys[set][name] from keymap.ini, or the recomp defaults when the file is missing.
@@ -826,6 +917,7 @@ std::string ControlsText() {
   t += row("L3  /  R3", list({"L3"}, " ") + "  /  " + list({"R3"}, " "));
   t += row("Game speed modes", list({"Speed1", "Speed2", "Speed3"}, " / "));
   t += row("Field of view", "F9 narrower, F10 wider");
+  t += row("Mods menu", "F5, or pad Back + Y");
   t += "\nOn screen, the game names pad buttons; this card says which key is which.\n";
   t += "Keys can be changed in keymap.ini next to the saves.";
   return t;
@@ -910,22 +1002,48 @@ void SetShadowSharp(int v) {
   std::fprintf(stderr, "[config_rows] shadow sharpness %d\n", v);
 }
 
+// ---- Cinematic Black Bars row (borrowed main-page id 0x1D) ----
+// Id 0x1D (type 7 record, settings getter 0x17E420) is in no list, like 0x1C and 0x26. The row
+// gets its own record on the process heap. SwARc d3d11.cpp skips the bar draws at once
+// (FFXII_D3D_NO_LETTERBOX, recomp::hle::g_no_letterbox; analysis/cinema-bars.md).
+constexpr uint8_t kBarsRow = 0x1D;
+constexpr uint16_t kBarsLabel = 1243, kBarsHelp = 3303;  // "s 243", help "s 303": empty in retail
+int g_bars = -1;  // 1 shown (the game's own), 0 removed
+
+int Bars() {
+  if (g_bars < 0) {
+    const char* e = Env("FFXII_D3D_NO_LETTERBOX");
+    g_bars = e ? (*e && *e != '0' ? 0 : 1) : (IniGet("CinemaBars") == "0" ? 0 : 1);
+  }
+  return g_bars;
+}
+
+void SetBars(int v) {
+  if ((v != 0 && v != 1) || v == Bars()) return;
+  g_bars = v;
+  ::recomp::hle::g_no_letterbox = v ? 0 : 1;
+  IniSet("CinemaBars", std::to_string(v));
+  std::fprintf(stderr, "[config_rows] cinematic black bars %s\n", v ? "on" : "off");
+}
+
 // 0x240330 and 0x240750 turn some ids' values around (0x1C's among them), so the rows are
 // served at those wrappers, the only callers of get and set.
 void GetWrap(Ctx& c) {
   const uint32_t id = uint32_t(c.ecx);
-  if (id != kFovRow && id != kSharpRow) return g_get_wrap(c);
-  const int32_t v = id == kFovRow ? FovIndex() : SharpToMenu(ShadowSharp());
+  if (id != kFovRow && id != kSharpRow && id != kBarsRow) return g_get_wrap(c);
+  const int32_t v = id == kFovRow ? FovIndex() : id == kBarsRow ? (Bars() ? 0 : 1) : SharpToMenu(ShadowSharp());
   std::memcpy(recomp::g_guest_base + c.rdx, &v, 4);
   c.rsp += 8;
 }
 
 void SetWrap(Ctx& c) {
   const uint32_t id = uint32_t(c.ecx);
-  if (id != kFovRow && id != kSharpRow) return g_set_wrap(c);
+  if (id != kFovRow && id != kSharpRow && id != kBarsRow) return g_set_wrap(c);
   int32_t v;
   std::memcpy(&v, recomp::g_guest_base + c.rdx, 4);
-  if (id == kSharpRow) {
+  if (id == kBarsRow) {
+    if (v == 0 || v == 1) SetBars(v == 0 ? 1 : 0);
+  } else if (id == kSharpRow) {
     if (v >= 0 && v < kSharpCount) SetShadowSharp(MenuToSharp(v));
   }
   else if (v != FovIndex()) SetFov(v);
@@ -954,25 +1072,26 @@ bool PatchMainRecords() {
     std::memcpy(&n, Guest(r + 2), 2);
     return n;
   };
-  const uint64_t row = rec(kInterpRow), fov = rec(kFovRow), sharp = rec(kSharpRow),
+  const uint64_t row = rec(kInterpRow), fov = rec(kFovRow), sharp = rec(kSharpRow), bars = rec(kBarsRow),
                  lists[] = {rec(0), rec(1), rec(2)};
   if (!row || Guest(row)[0] != 0x0C || count(row) != 0) return false;
   if (!fov || Guest(fov)[0] != 0x08) return false;
   if (!sharp || Guest(sharp)[0] != 0x08) return false;
+  if (!bars) return false;
   int at[3];
   for (int i = 0; i < 3; i++) {
     const uint64_t r = lists[i];
     const uint16_t n = r ? count(r) : 28;
     at[i] = -1;
-    if (n > (i == 0 ? 27 : 25)) return false;  // records 1 and 2 grow in place
+    if (n > (i == 0 ? 27 : 24)) return false;  // records 1 and 2 grow in place (28 at most)
     for (int k = 0; k < n; k++) {
       const uint8_t id = Guest(r + 4 + 6 * k)[0];
-      if (id == kInterpRow || id == kFovRow || id == kSharpRow) return false;
+      if (id == kInterpRow || id == kFovRow || id == kSharpRow || id == kBarsRow) return false;
       if (id == kInsertAfter) at[i] = k + 1;
     }
     if (at[i] < 0) return false;
   }
-  const uint64_t big = recomp::HeapAllocProcess(4 + 6 * 30, true);
+  const uint64_t big = recomp::HeapAllocProcess(4 + 6 * 32, true);
   if (!big) return false;
   std::memcpy(Guest(big), Guest(lists[0]), 4 + 6u * count(lists[0]));
   std::memcpy(Guest(kMainTable), &big, 8);
@@ -997,15 +1116,26 @@ bool PatchMainRecords() {
   for (int i = 0; i < kSharpCount; i++)
     PutEntry(Guest(sharp4 + 4 + 6 * i), 0x3F, kSharpChoiceLabel[i], kSharpHelp);
   std::memcpy(Guest(kMainTable + 8ull * kSharpRow), &sharp4, 8);
+  // Cinematic Black Bars: On (the game's bars) then Off.
+  const uint64_t bars2 = recomp::HeapAllocProcess(4 + 6 * 2, true);
+  if (!bars2) return false;
+  std::memcpy(Guest(bars2), Guest(bars), 2);
+  Guest(bars2)[0] = 2;
+  const uint16_t nb = 2;
+  std::memcpy(Guest(bars2 + 2), &nb, 2);
+  PutEntry(Guest(bars2 + 4), 0x3F, 1057, kBarsHelp);   // On
+  PutEntry(Guest(bars2 + 10), 0x3F, 1058, kBarsHelp);  // Off
+  std::memcpy(Guest(kMainTable + 8ull * kBarsRow), &bars2, 8);
   for (int i = 0; i < 3; i++) {
     const uint64_t r = dst[i];
     const uint16_t n = count(r);
     uint8_t* base = Guest(r + 4);
-    std::memmove(base + 6 * (at[i] + 3), base + 6 * at[i], 6u * (n - at[i]));
+    std::memmove(base + 6 * (at[i] + 4), base + 6 * at[i], 6u * (n - at[i]));
     PutEntry(base + 6 * at[i], kInterpRow, kInterpLabel, kInterpHelp);
     PutEntry(base + 6 * (at[i] + 1), kFovRow, kFovLabel, kFovHelp);
     PutEntry(base + 6 * (at[i] + 2), kSharpRow, kSharpLabel, kSharpHelp);
-    const uint16_t n2 = uint16_t(n + 3);
+    PutEntry(base + 6 * (at[i] + 3), kBarsRow, kBarsLabel, kBarsHelp);
+    const uint16_t n2 = uint16_t(n + 4);
     std::memcpy(Guest(r + 2), &n2, 2);
   }
   return true;
@@ -1036,22 +1166,22 @@ text::Replacements MenuStrings(const std::string& lang) {
                           {"s 240", "Frame Interpolation"}, {"s 241", "Field of View"},
                           {"s 235", "100%"}, {"s 236", "115%"}, {"s 237", "130%"}, {"s 238", "150%"},
                           {"s 242", "Shadow Sharpness"}, {"s 231", "Soft"}, {"s 232", "Original"}, {"s 233", "Sharp"},
-                          {"s 234", "Hard"}};
+                          {"s 234", "Hard"}, {"s 243", "Cinematic Black Bars"}};
   // Row labels stay within about 21 characters, the width of "Speed Mode Multiplier".
   // Only accented letters the game's font is known to have (analysis/formats/text.md).
   struct L {
     const char* lang;
-    const char *scale, *overlay, *renderer, *interp, *fov, *sharp, *orig, *sharp1, *sharp2, *soft;
+    const char *scale, *overlay, *renderer, *interp, *fov, *sharp, *orig, *sharp1, *sharp2, *soft, *bars;
   };
   static const L kL[] = {
       {"fr", "Échelle de rendu", "Affichage des FPS", "Moteur de rendu", "Interpolation images", "Champ de vision",
-       "Netteté des ombres", "Original", "Net", "Dur", "Doux"},
+       "Netteté des ombres", "Original", "Net", "Dur", "Doux", "Bandes noires"},
       {"de", "Renderskalierung", "FPS-Anzeige", "Renderer", "Bildinterpolation", "Sichtfeld",
-       "Schattenschärfe", "Original", "Scharf", "Hart", "Weich"},
+       "Schattenschärfe", "Original", "Scharf", "Hart", "Weich", "Kinobalken"},
       {"es", "Escala de renderizado", "Mostrar FPS", "Renderizador", "Interpolar fotogramas", "Campo de visión",
-       "Nitidez de sombras", "Original", "Nítido", "Duro", "Suave"},
+       "Nitidez de sombras", "Original", "Nítido", "Duro", "Suave", "Franjas negras"},
       {"it", "Scala di rendering", "Mostra FPS", "Renderer", "Interpolazione frame", "Campo visivo",
-       "Nitidezza ombre", "Originale", "Nitido", "Duro", "Morbido"}};
+       "Nitidezza ombre", "Originale", "Nitido", "Duro", "Morbido", "Bande nere"}};
   for (const L& l : kL)
     if (lang == l.lang) {
       r["s 286"] = l.scale;
@@ -1064,12 +1194,13 @@ text::Replacements MenuStrings(const std::string& lang) {
       r["s 233"] = l.sharp1;
       r["s 234"] = l.sharp2;
       r["s 231"] = l.soft;
+      r["s 243"] = l.bars;
     }
   return r;
 }
 
 text::Replacements HelpStrings(const std::string& lang) {
-  struct L { const char *lang, *renderer, *scale, *overlay, *interp, *fov, *sharp; };
+  struct L { const char *lang, *renderer, *scale, *overlay, *interp, *fov, *sharp, *bars; };
   static const L kL[] = {
       {"us", "Choose the graphics API, and the GPU on PCs with more than one. "
              "Takes effect at the next start.",
@@ -1079,7 +1210,8 @@ text::Replacements HelpStrings(const std::string& lang) {
        "Show a blended frame between each two frames, doubling the frame rate "
        "shown at a Frame Rate Limit of 60 or less. Takes effect at the next start.",
        "Widen the camera's view. 100% is the original game.",
-       "Soften or sharpen shadow edges. Original is the game's own edge."},
+       "Soften or sharpen shadow edges. Original is the game's own edge.",
+       "Show or hide the black bars at the top and bottom of story scenes."},
       {"fr", "Choisissez l'API graphique, et le GPU sur les PC qui en ont plusieurs. "
              "Prend effet au prochain démarrage.",
        "Affiche le jeu à une résolution plus basse ou plus haute que la fenêtre. "
@@ -1088,7 +1220,8 @@ text::Replacements HelpStrings(const std::string& lang) {
        "Affiche une image mélangée entre deux images, ce qui double la fréquence d'images "
        "avec une limite de 60 ou moins. Prend effet au prochain démarrage.",
        "Élargit le champ de la caméra. 100 % correspond au jeu d'origine.",
-       "Adoucit ou affine les bords des ombres. Original correspond au bord du jeu."},
+       "Adoucit ou affine les bords des ombres. Original correspond au bord du jeu.",
+       "Affiche ou masque les bandes noires en haut et en bas des scènes."},
       {"de", "Wählen Sie die Grafik-API und, bei mehreren, die GPU. Wirkt ab dem nächsten Start.",
        "Zeichnet das Spiel in niedrigerer oder höherer Auflösung als das Fenster. "
        "Werte über 100 % wirken ab dem nächsten Start.",
@@ -1096,7 +1229,8 @@ text::Replacements HelpStrings(const std::string& lang) {
        "Zeigt zwischen je zwei Bildern ein gemischtes Bild und verdoppelt so die Bildrate "
        "bei einer Bildratenbegrenzung von 60 oder weniger. Wirkt ab dem nächsten Start.",
        "Erweitert das Sichtfeld der Kamera. 100 % entspricht dem Originalspiel.",
-       "Macht Schattenkanten weicher oder schärfer. Original ist die Kante des Spiels."},
+       "Macht Schattenkanten weicher oder schärfer. Original ist die Kante des Spiels.",
+       "Zeigt oder entfernt die schwarzen Balken oben und unten in Szenen."},
       {"es", "Elige la API gráfica y, en PC con varias, la GPU. Se aplica al volver a iniciar.",
        "Dibuja el juego a una resolución menor o mayor que la ventana. "
        "Por encima del 100 %, se aplica al volver a iniciar.",
@@ -1104,7 +1238,8 @@ text::Replacements HelpStrings(const std::string& lang) {
        "Muestra un fotograma mezclado entre cada dos, lo que duplica la tasa de fotogramas "
        "con un límite de 60 o menos. Se aplica al volver a iniciar.",
        "Amplía la vista de la cámara. 100 % es el juego original.",
-       "Suaviza o afina los bordes de las sombras. Original es el borde del juego."},
+       "Suaviza o afina los bordes de las sombras. Original es el borde del juego.",
+       "Muestra u oculta las franjas negras de arriba y abajo en las escenas."},
       {"it", "Scegli l'API grafica e, sui PC con più GPU, la GPU. Ha effetto al prossimo avvio.",
        "Disegna il gioco a una risoluzione più bassa o più alta della finestra. "
        "Sopra il 100% ha effetto al prossimo avvio.",
@@ -1112,12 +1247,13 @@ text::Replacements HelpStrings(const std::string& lang) {
        "Mostra un fotogramma fuso tra ogni coppia, raddoppiando la frequenza "
        "con un limite di 60 o meno. Ha effetto al prossimo avvio.",
        "Allarga la visuale della telecamera. 100% è il gioco originale.",
-       "Ammorbidisce o affina i bordi delle ombre. Originale è il bordo del gioco."}};
+       "Ammorbidisce o affina i bordi delle ombre. Originale è il bordo del gioco.",
+       "Mostra o nasconde le bande nere in alto e in basso nelle scene."}};
   const L* l = &kL[0];
   for (const L& x : kL)
     if (lang == x.lang) l = &x;
   return {{"s 339", l->renderer}, {"s 304", l->scale}, {"s 305", l->overlay}, {"s 306", l->interp},
-          {"s 319", l->fov}, {"s 322", l->sharp}};
+          {"s 319", l->fov}, {"s 322", l->sharp}, {"s 303", l->bars}};
 }
 
 bool DxvkPresent() {
@@ -1170,6 +1306,13 @@ void ApplyIni() {
     const std::string k = IniGet("ShadowScale");
     if (!k.empty() && k != "1") put("FFXII_D3D_SHADOW_SCALE", k);
   }
+  // Launcher choices: mods turned off and skipping the intro.
+  if (!Env("FFXII_MODS_DISABLE")) {
+    const std::string off = IniGet("ModsDisabled");
+    if (!off.empty()) put("FFXII_MODS_DISABLE", off);
+  }
+  if (!Env("FFXII_QUICK") && IniGet("QuickStart") == "1") put("FFXII_QUICK", "1");
+  if (!Env("FFXII_D3D_NO_LETTERBOX") && IniGet("CinemaBars") == "0") put("FFXII_D3D_NO_LETTERBOX", "1");
   // Frame interpolation blends 60 Hz game frames; it is not made for the native high rates.
   if (!Env("FFXII_D3D_INTERP") && IniGet("Interpolation") == "1") {
     const char* fps = Env("FFXII_FPS");
@@ -1190,6 +1333,8 @@ void Install() {
                   recomp::SetEntryHook(kGet, Get, &g_get) &&
                   recomp::SetEntryHook(kSet, Set, &g_set) &&
                   recomp::SetEntryHook(kText, Text, &g_text);
+  if (!recomp::SetEntryHook(kDofSetup, DofSetup, &g_dof_setup))
+    std::fprintf(stderr, "[config_rows] cannot hook the depth of field setup\n");
   const bool main = PatchMainRecords() && recomp::SetEntryHook(kMainGet, MainGet, &g_main_get) &&
                     recomp::SetEntryHook(kMainSet, MainSet, &g_main_set) &&
                     recomp::SetEntryHook(kMainGetWrap, GetWrap, &g_get_wrap) &&
@@ -1201,5 +1346,24 @@ void Install() {
   std::fprintf(stderr, "[config_rows] main page: %s\n", main ? "Frame Interpolation, Field of View and Shadow Sharpness rows" : "records not as expected, rows not added");
   if (!fov) std::fprintf(stderr, "[config_rows] field of view hook not installed\n");
 }
+
+std::string SaveFolder(const std::string& data_dir) {
+  return data_dir + "/drive_c/Documents and Settings/Player/My Documents/My Games/FINAL FANTASY XII THE ZODIAC AGE/0";
+}
+
+int KeyLayout(const std::string& data_dir) {
+  KeySets now{};
+  if (!ReadKeymap(now, SaveFolder(data_dir) + "/keymap.ini"))
+    return IniGet("KeyLayout") == "original" ? 0 : 1;
+  return now == kRecompKeys ? 1 : now == kRetailKeys ? 0 : -1;
+}
+
+bool SetKeyLayout(const std::string& data_dir, bool recommended) {
+  IniSet("KeyLayout", recommended ? "recommended" : "original");
+  return WriteKeys(SaveFolder(data_dir) + "/keymap.ini", recommended ? kRecompKeys : kRetailKeys);
+}
+
+std::string IniValue(const std::string& key) { return IniGet(key); }
+void SetIniValue(const std::string& key, const std::string& value) { IniSet(key, value); }
 
 }  // namespace ffxii::config_rows

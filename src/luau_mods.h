@@ -30,6 +30,10 @@
 //     ffxii.settings.set(name, value)      enum label/index or signed integer
 //     ffxii.save.on_new_game(fn), on_load(fn), on_save(fn)
 //         load receives this mod's stored save_version; register at script load
+//     ffxii.mod.setting(key)               this mod's mod.ini setting: boolean, number or string
+//     ffxii.mod.on_change(fn)              fn(key) after the player changes one (register at load)
+//     ffxii.mod.set_setting(key, value)    changes this mod's setting (saved; no on_change)
+//     ffxii.ui.notice(text)                a short message over the game for a few seconds
 //     ffxii.mod_id, ffxii.game_version
 //
 // Numbers are doubles, so register and memory values above 2^53 lose low
@@ -62,6 +66,19 @@ void SetSaveHandlers(SaveRead read, SaveWrite write);
 using SettingRead = std::function<bool(const std::string&, const std::int32_t*&, std::string&)>;
 using SettingWrite = std::function<bool(const std::string&, const std::string&, std::string&)>;
 void SetSettingsHandlers(SettingRead read, SettingWrite write);
+
+// Mod settings (mod.ini "setting ="): read returns the value as text
+// ("on"/"off", a number or a choice). Scripts get ffxii.mod.setting(key) and
+// ffxii.mod.on_change(fn(key)), which EmitModSettingChange calls.
+using ModSettingRead = std::function<bool(const std::string& mod_id, const std::string& key, std::string& value)>;
+void SetModSettingReader(ModSettingRead read);
+void EmitModSettingChange(const std::string& mod_id, const std::string& key);
+// ffxii.mod.set_setting(key, value) (does not call on_change) and ffxii.ui.notice(text),
+// a short message drawn over the game.
+using ModSettingWrite = std::function<bool(const std::string& mod_id, const std::string& key, const std::string& value)>;
+void SetModSettingWriter(ModSettingWrite write);
+using NoticeFn = std::function<void(const std::string& text)>;
+void SetNoticeHandler(NoticeFn fn);
 
 // Runs a registered save callback. mod_id is null for all mods; load supplies
 // that mod's stored save_version. Calls and logs on the current game thread.

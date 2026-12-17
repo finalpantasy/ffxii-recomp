@@ -33,6 +33,7 @@
 #include "mod_index.h"
 #include "resource_registry.h"
 #include "stable_ids.h"
+#include "mods_live.h"
 #include "text_mods.h"
 #include "guest_globals.h"
 #include "runtime/env.h"
@@ -75,6 +76,8 @@ ffxii::vbf::Archive g_vbf;  // originals for text merging; opened when needed
 std::mutex g_vbf_mu;
 bool g_root_set = false;
 bool g_enabled = false;
+std::string g_off_override;  // SetDisabled; "\x01" when unset
+bool g_off_set = false;
 std::mutex g_stable_mu;
 std::map<std::string, std::uint32_t> g_stable_ids;
 
@@ -105,7 +108,7 @@ uint64_t FileSize(std::FILE* f) {
 // Scans g_root, merges mod text, logs the report and writes mods-report.txt.
 ffxii::mods::Index BuildIndex(ffxii::text::ModTextMerges& text) {
   const char* d = recomp::Env("MODS_DISABLE");
-  const std::unordered_set<std::string> off = ffxii::mods::ParseIdList(d ? d : "");
+  const std::unordered_set<std::string> off = ffxii::mods::ParseIdList(g_off_set ? g_off_override : d ? d : "");
   ffxii::mods::Index index = ffxii::mods::Build(g_root, off);
   text = {};
   ffxii::text::ResourceRegistry resources;
@@ -338,4 +341,29 @@ void f_002150D0(Ctx& c) {
 std::map<std::string, std::uint32_t> ffxii::mods::StableResourceIds() {
   std::lock_guard lock(g_stable_mu);
   return g_stable_ids;
+}
+
+ffxii::mods::Index ffxii::mods::LiveIndex(std::string* root) {
+  std::lock_guard lock(g_mu);
+  Init();
+  if (root) *root = g_root;
+  return g_index;
+}
+
+void ffxii::mods::SetDisabled(const std::string& ids) {
+  std::string root;
+  {
+    std::lock_guard lock(g_mu);
+    Init();
+    g_off_override = ids;
+    g_off_set = true;
+    root = g_root;
+  }
+  if (root.empty()) return;
+  ffxii::text::ModTextMerges text;
+  ffxii::mods::Index index = BuildIndex(text);
+  std::lock_guard lock(g_mu);
+  g_index = std::move(index);
+  g_text = std::move(text);
+  g_enabled = true;
 }

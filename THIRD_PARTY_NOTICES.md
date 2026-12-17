@@ -23,3 +23,7 @@ Pre-rendered movies are decoded with libvpx 1.17.0 (https://chromium.googlesourc
 `Renderer = vulkan` (Config menu, `ffxii_recomp.ini` or `--renderer vulkan`) runs the game's Direct3D 11 through DXVK (https://github.com/doitsujin/dxvk), built unmodified from the revision in `release/dependencies.json`. Windows builds configured with `FFXII_DXVK_WIN_DIR` carry its two DLLs inside the executable and write them to `<exe dir>/dxvk` the first time Vulkan is chosen. DXVK is zlib-licensed; its notice is in `licenses/DXVK-LICENSE`.
 
 Other recompilers, modding tools, and game-specific projects cited in documentation are references only unless explicitly included. Their source and assets are not redistributed by this repository.
+
+## Dear ImGui
+
+The in-game Mods menu is drawn with Dear ImGui 1.91.9 (https://github.com/ocornut/imgui), MIT-licensed, vendored unmodified in `third_party/imgui` with its `LICENSE.txt`.

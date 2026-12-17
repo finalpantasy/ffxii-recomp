@@ -72,6 +72,38 @@ std::vector<std::string> SplitList(const std::string& s) {
   return out;
 }
 
+bool ParseSetting(const std::string& v, ModSetting& s) {
+  std::vector<std::string> f;
+  std::string cur;
+  std::istringstream in(v);
+  while (std::getline(in, cur, '|')) f.push_back(Trim(cur));
+  if (f.size() < 3 || f[0].empty()) return false;
+  s.key = f[0];
+  s.label = f[1].empty() ? f[0] : f[1];
+  const std::string kind = Lower(f[2].substr(0, f[2].find(' ')));
+  const std::string args = f[2].find(' ') == std::string::npos ? "" : Trim(f[2].substr(f[2].find(' ') + 1));
+  if (kind == "toggle") {
+    s.kind = ModSetting::Toggle;
+    s.def = f.size() > 3 ? Lower(f[3]) : "off";
+    if (s.def == "1" || s.def == "true" || s.def == "yes") s.def = "on";
+    if (s.def != "on") s.def = "off";
+  } else if (kind == "choice") {
+    s.kind = ModSetting::Choice;
+    s.choices = SplitList(args);
+    if (s.choices.empty()) return false;
+    s.def = f.size() > 3 && !f[3].empty() ? f[3] : s.choices[0];
+  } else if (kind == "slider") {
+    s.kind = ModSetting::Slider;
+    std::istringstream a(args);
+    if (!(a >> s.min >> s.max) || !(s.max > s.min)) return false;
+    s.def = f.size() > 3 && !f[3].empty() ? f[3] : args.substr(0, args.find(' '));
+  } else {
+    return false;
+  }
+  if (f.size() > 4) s.help = f[4];
+  return true;
+}
+
 // An order line between two enabled mods: `above` ranks above `below`.
 struct Edge {
   size_t above, below;
@@ -261,6 +293,53 @@ void ResolveRelations(std::vector<ModInfo>& mods, std::vector<std::string>& erro
 
 }  // namespace
 
+std::string SettingValue(const ModInfo& m, const std::string& key) {
+  const ModSetting* s = nullptr;
+  for (const auto& d : m.settings)
+    if (d.key == key) s = &d;
+  if (!s) return {};
+  std::istringstream in(ReadText(fs::u8path(m.root) / "settings.ini"));
+  std::string line;
+  while (std::getline(in, line)) {
+    const size_t eq = line.find('=');
+    if (eq != std::string::npos && Trim(line.substr(0, eq)) == key) {
+      const std::string v = Trim(line.substr(eq + 1));
+      if (s->kind == ModSetting::Toggle) return v == "on" ? "on" : "off";
+      if (s->kind == ModSetting::Choice) {
+        for (const auto& c : s->choices)
+          if (c == v) return v;
+        return s->def;
+      }
+      char* end = nullptr;
+      const double x = std::strtod(v.c_str(), &end);
+      if (v.empty() || *end || !(x >= s->min && x <= s->max)) return s->def;
+      return v;
+    }
+  }
+  return s->def;
+}
+
+bool SetSettingValue(const ModInfo& m, const std::string& key, const std::string& value) {
+  const fs::path p = fs::u8path(m.root) / "settings.ini";
+  std::istringstream in(ReadText(p));
+  std::string line, out;
+  bool done = false;
+  while (std::getline(in, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    const size_t eq = line.find('=');
+    if (eq != std::string::npos && Trim(line.substr(0, eq)) == key) {
+      if (done) continue;
+      line = key + " = " + value;
+      done = true;
+    }
+    out += line + "\n";
+  }
+  if (!done) out += key + " = " + value + "\n";
+  std::ofstream f(p, std::ios::binary | std::ios::trunc);
+  f << out;
+  return bool(f);
+}
+
 int CompareVersions(const std::string& a, const std::string& b) {
   size_t i = 0, j = 0;
   while (i < a.size() || j < b.size()) {
@@ -369,6 +448,20 @@ bool ParseModIni(const std::string& text, ModInfo& out, std::vector<std::string>
       }
     } else if (key == "language") {
       out.language = val;  // a label for launchers and the mod lab
+    } else if (key == "description") {
+      out.description = val;
+    } else if (key == "author") {
+      out.author = val;
+    } else if (key == "url") {
+      out.url = val;
+    } else if (key == "setting") {
+      ModSetting s;
+      if (!ParseSetting(val, s)) {
+        errors.push_back("line " + std::to_string(n) + ": bad setting (key | Label | toggle|choice a, b|slider min max | default)");
+        ok = false;
+      } else {
+        out.settings.push_back(std::move(s));
+      }
     } else if (key == "conflicts") {
       for (const auto& item : SplitList(val)) out.conflicts.push_back(item);
     } else if (key == "load_after") {

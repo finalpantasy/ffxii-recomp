@@ -1,0 +1,577 @@
+// In-game Mods menu: a panel drawn over the finished frame (SwARc dxgi
+// g_present_overlay) with Dear ImGui. F5, or Back + Y on a pad, opens and
+// closes it. While it is open the game sees a neutral pad and released keys
+// (SwARc xinput g_input_capture).
+//
+// Up/Down pick a row, Left/Right change a value, Confirm toggles, Cancel
+// closes. Turning a mod on or off rewrites ModsDisabled in ffxii_recomp.ini
+// and rebuilds the file index at once: files the game opens from then on come
+// from the new set; scripts, WebAssembly and native modules follow at the next
+// start. Mod settings (mod.ini "setting =") save to <mod>/settings.ini and
+// reach scripts at once through ffxii.mod.setting and ffxii.mod.on_change.
+#include "mods_menu.h"
+
+#include <d3d11.h>
+#include <dxgi.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "config_rows.h"
+#include "imgui.h"
+#include "imgui_impl_dx11.h"
+#include "luau_mods.h"
+#include "mod_index.h"
+#include "mods_live.h"
+#include "settings.h"
+
+namespace recomp {
+extern std::atomic<uint8_t> g_key_down[256];
+}
+namespace recomp::hle {
+extern void (*g_present_overlay)(IDXGISwapChain*);
+extern bool (*g_input_capture)();
+extern void (*g_pad_observer)(const uint8_t* gamepad);
+}  // namespace recomp::hle
+
+namespace ffxii::mods_menu {
+namespace {
+
+std::atomic<bool> g_open{false};
+std::atomic<uint16_t> g_pad{0};
+uint16_t g_pad_prev = 0;
+bool g_f5_prev = false;
+std::atomic<bool> g_refresh_pending{false};
+std::string g_last_focus;
+std::mutex g_notice_mu;
+std::string g_notice;
+std::chrono::steady_clock::time_point g_notice_until;
+
+void Notice(const std::string& text) {
+  std::lock_guard<std::mutex> lock(g_notice_mu);
+  g_notice = text;
+  g_notice_until = std::chrono::steady_clock::now() + std::chrono::milliseconds(4500);
+}
+
+// Values for ffxii.mod.setting: read from disk once, then kept here.
+std::mutex g_values_mu;
+std::map<std::string, mods::ModInfo> g_mods_by_id;
+std::map<std::string, std::string> g_values;  // "id\nkey" -> value
+bool g_values_ready = false;
+
+void LoadMods() {
+  const mods::Index ix = mods::LiveIndex();
+  std::lock_guard<std::mutex> lock(g_values_mu);
+  g_mods_by_id.clear();
+  for (const auto& m : ix.mods) g_mods_by_id[m.id] = m;
+  g_values.clear();
+  g_values_ready = true;
+}
+
+bool ReadSetting(const std::string& id, const std::string& key, std::string& value) {
+  {
+    std::lock_guard<std::mutex> lock(g_values_mu);
+    if (g_values_ready) {
+      const auto v = g_values.find(id + "\n" + key);
+      if (v != g_values.end()) {
+        value = v->second;
+        return true;
+      }
+    }
+  }
+  bool ready;
+  {
+    std::lock_guard<std::mutex> lock(g_values_mu);
+    ready = g_values_ready;
+  }
+  if (!ready) LoadMods();
+  std::lock_guard<std::mutex> lock(g_values_mu);
+  const auto m = g_mods_by_id.find(id);
+  if (m == g_mods_by_id.end()) return false;
+  bool known = false;
+  for (const auto& s : m->second.settings) known |= s.key == key;
+  if (!known) return false;
+  value = mods::SettingValue(m->second, key);
+  g_values[id + "\n" + key] = value;
+  return true;
+}
+
+bool WriteSettingQuiet(const std::string& id, const std::string& key, const std::string& value) {
+  mods::ModInfo m;
+  bool ready;
+  {
+    std::lock_guard<std::mutex> lock(g_values_mu);
+    ready = g_values_ready;
+  }
+  if (!ready) LoadMods();
+  {
+    std::lock_guard<std::mutex> lock(g_values_mu);
+    const auto it = g_mods_by_id.find(id);
+    if (it == g_mods_by_id.end()) return false;
+    m = it->second;
+  }
+  bool known = false;
+  for (const auto& s : m.settings) known |= s.key == key;
+  if (!known || !mods::SetSettingValue(m, key, value)) return false;
+  std::lock_guard<std::mutex> lock(g_values_mu);
+  g_values[id + "\n" + key] = value;
+  return true;
+}
+
+void WriteSetting(const mods::ModInfo& m, const std::string& key, const std::string& value) {
+  mods::SetSettingValue(m, key, value);
+  {
+    std::lock_guard<std::mutex> lock(g_values_mu);
+    g_values[m.id + "\n" + key] = value;
+  }
+  luau::EmitModSettingChange(m.id, key);
+}
+
+// ---- drawing ----------------------------------------------------------------
+
+ImU32 Col(int r, int g, int b, float a = 1.0f) { return IM_COL32(r, g, b, int(a * 255.0f + 0.5f)); }
+ImU32 Gold(float a = 1.0f) { return Col(226, 190, 116, a); }
+ImU32 GoldLight(float a = 1.0f) { return Col(248, 224, 164, a); }
+ImU32 TextCol(float a = 1.0f) { return Col(242, 240, 234, a); }
+ImU32 Muted(float a = 1.0f) { return Col(170, 178, 192, a); }
+ImU32 Jade(float a = 1.0f) { return Col(120, 214, 170, a); }
+ImU32 Ember(float a = 1.0f) { return Col(240, 120, 100, a); }
+
+struct Gpu {
+  ID3D11Device* dev = nullptr;
+  ID3D11DeviceContext* ctx = nullptr;
+  ImGuiContext* ui = nullptr;
+  ImFont* body = nullptr;
+  ImFont* title = nullptr;
+  ImFont* small = nullptr;
+  UINT font_h = 0;
+  std::chrono::steady_clock::time_point last;
+};
+Gpu g_gpu;
+
+struct View {
+  mods::Index ix;
+  std::string root;
+  std::string off;  // ModsDisabled as saved
+  std::string note;
+  bool restart = false;
+};
+View g_view;
+
+void Refresh() {
+  g_view.ix = mods::LiveIndex(&g_view.root);
+  g_view.off = config_rows::IniValue("ModsDisabled");
+  std::sort(g_view.ix.mods.begin(), g_view.ix.mods.end(),
+            [](const mods::ModInfo& a, const mods::ModInfo& b) { return a.rank < b.rank; });
+  LoadMods();
+}
+
+bool IsOff(const std::string& id) {
+  for (const auto& s : mods::ParseIdList(g_view.off))
+    if (s == id) return true;
+  return false;
+}
+
+void SetOff(const mods::ModInfo& m, bool off) {
+  auto ids = mods::ParseIdList(g_view.off);
+  if (off) ids.insert(m.id);
+  else ids.erase(m.id);
+  std::vector<std::string> sorted(ids.begin(), ids.end());
+  std::sort(sorted.begin(), sorted.end());
+  std::string list;
+  for (const auto& s : sorted) list += (list.empty() ? "" : ",") + s;
+  config_rows::SetIniValue("ModsDisabled", list);
+  mods::SetDisabled(list);
+  if (!m.scripts.empty() || !m.wasm.empty() || !m.native.empty()) g_view.restart = true;
+  g_view.note = m.name + (off ? " turned off" : " turned on");
+  const std::string keep_note = g_view.note;
+  const bool keep_restart = g_view.restart;
+  Refresh();
+  g_view.note = keep_note;
+  g_view.restart = keep_restart;
+}
+
+void Fonts(UINT h) {
+  ImGuiIO& io = ImGui::GetIO();
+  io.Fonts->Clear();
+  const float px = std::max(14.0f, float(h) / 1080.0f * 24.0f);
+  ImFontConfig cfg;
+  cfg.OversampleH = 2;
+  auto load = [&](std::initializer_list<const char*> files, float size) -> ImFont* {
+    for (const char* f : files) {
+      const std::string p = std::string("C:\\Windows\\Fonts\\") + f;
+      if (FILE* t = std::fopen(p.c_str(), "rb")) {
+        std::fclose(t);
+        if (ImFont* font = io.Fonts->AddFontFromFileTTF(p.c_str(), size, &cfg)) return font;
+      }
+    }
+    return io.Fonts->AddFontDefault();
+  };
+  g_gpu.body = load({"segoeui.ttf", "arial.ttf"}, px);
+  g_gpu.small = load({"segoeui.ttf", "arial.ttf"}, px * 0.82f);
+  g_gpu.title = load({"palab.ttf", "georgiab.ttf", "constanb.ttf"}, px * 1.6f);
+  ImGui_ImplDX11_InvalidateDeviceObjects();
+  g_gpu.font_h = h;
+}
+
+bool Init(IDXGISwapChain* swap) {
+  if (g_gpu.ui) return true;
+  ID3D11Device* dev = nullptr;
+  if (FAILED(swap->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&dev))) || !dev) return false;
+  g_gpu.dev = dev;
+  dev->GetImmediateContext(&g_gpu.ctx);
+  ImGuiContext* prev = ImGui::GetCurrentContext();
+  g_gpu.ui = ImGui::CreateContext();
+  ImGui::SetCurrentContext(g_gpu.ui);
+  ImGuiIO& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.LogFilename = nullptr;
+  io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+  io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+  ImGuiStyle& st = ImGui::GetStyle();
+  st.WindowRounding = 14;
+  st.FrameRounding = 8;
+  st.WindowBorderSize = 1;
+  st.Colors[ImGuiCol_WindowBg] = ImVec4(0.05f, 0.07f, 0.11f, 0.86f);
+  st.Colors[ImGuiCol_Border] = ImColor(Gold(0.45f));
+  st.Colors[ImGuiCol_Header] = ImVec4(0.89f, 0.75f, 0.45f, 0.16f);
+  st.Colors[ImGuiCol_HeaderHovered] = ImVec4(0.89f, 0.75f, 0.45f, 0.22f);
+  st.Colors[ImGuiCol_HeaderActive] = ImVec4(0.89f, 0.75f, 0.45f, 0.30f);
+  st.Colors[ImGuiCol_NavHighlight] = ImColor(Gold(0.9f));
+  st.Colors[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0);
+  st.Colors[ImGuiCol_ScrollbarGrab] = ImColor(Gold(0.35f));
+  ImGui_ImplDX11_Init(g_gpu.dev, g_gpu.ctx);
+  g_gpu.last = std::chrono::steady_clock::now();
+  ImGui::SetCurrentContext(prev);
+  return true;
+}
+
+// Confirm and cancel follow the game's DecideButton setting (Circle by
+// default: pad B confirms, A cancels).
+bool CircleConfirms() {
+  const std::int32_t* v = nullptr;
+  std::string err;
+  if (settings::Read("DecideButton", v, err) && v) return *v != 1;  // 0 Circle, 1 Cross
+  return true;
+}
+
+void FeedInput() {
+  ImGuiIO& io = ImGui::GetIO();
+  const uint16_t pad = g_pad.load();
+  const bool circle = CircleConfirms();
+  const uint16_t ok = circle ? 0x2000 : 0x1000, back = circle ? 0x1000 : 0x2000;
+  auto key = [&](ImGuiKey k, bool down) { io.AddKeyEvent(k, down); };
+  auto kd = [](int vk) { return recomp::g_key_down[vk].load() != 0; };
+  key(ImGuiKey_GamepadDpadUp, (pad & 0x0001) != 0);
+  key(ImGuiKey_GamepadDpadDown, (pad & 0x0002) != 0);
+  key(ImGuiKey_GamepadDpadLeft, (pad & 0x0004) != 0);
+  key(ImGuiKey_GamepadDpadRight, (pad & 0x0008) != 0);
+  key(ImGuiKey_GamepadFaceDown, (pad & ok) != 0);
+  key(ImGuiKey_GamepadFaceRight, (pad & back) != 0);
+  key(ImGuiKey_UpArrow, kd(0x26) || kd('W'));
+  key(ImGuiKey_DownArrow, kd(0x28) || kd('S'));
+  key(ImGuiKey_LeftArrow, kd(0x25) || kd('A'));
+  key(ImGuiKey_RightArrow, kd(0x27) || kd('D'));
+  key(ImGuiKey_Enter, kd(0x0D) || kd(' '));
+  key(ImGuiKey_Escape, kd(0x08) || kd(0x1B) || kd('C'));
+}
+
+bool Pressed(ImGuiKey a, ImGuiKey b) { return ImGui::IsKeyPressed(a) || ImGui::IsKeyPressed(b); }
+
+// One row: label left, value right. Returns -1/+1 for Left/Right and 2 for
+// Confirm while the row has focus.
+int Row(const char* id, const std::string& label, const std::string& value, ImU32 value_col,
+        const std::string& help, float indent) {
+  ImDrawList* d = ImGui::GetWindowDrawList();
+  const float h = ImGui::GetFontSize() * 1.9f;
+  ImGui::PushID(id);
+  const ImVec2 p = ImGui::GetCursorScreenPos();
+  const float w = ImGui::GetContentRegionAvail().x;
+  const bool clicked = ImGui::Selectable("##row", false, ImGuiSelectableFlags_None, ImVec2(w, h));
+  const bool focus = ImGui::IsItemFocused();
+  ImGui::PopID();
+  const float y = p.y + (h - ImGui::GetFontSize()) * 0.5f;
+  if (focus) d->AddRectFilled(ImVec2(p.x, p.y + 6), ImVec2(p.x + 3, p.y + h - 6), Gold());
+  d->AddText(ImVec2(p.x + indent, y), focus ? TextCol() : Muted(), label.c_str());
+  const ImVec2 vs = ImGui::CalcTextSize(value.c_str());
+  float vx = p.x + w - vs.x - ImGui::GetFontSize();
+  if (focus) {
+    d->AddText(ImVec2(vx - ImGui::GetFontSize() * 1.2f, y), Gold(0.8f), "<");
+    d->AddText(ImVec2(p.x + w - ImGui::GetFontSize() * 0.7f, y), Gold(0.8f), ">");
+  }
+  d->AddText(ImVec2(vx, y), value_col, value.c_str());
+  if (focus && g_last_focus != id) {
+    g_last_focus = id;
+    g_view.note.clear();
+  }
+  int r = 0;
+  if (focus) {
+    if (Pressed(ImGuiKey_GamepadDpadLeft, ImGuiKey_LeftArrow)) r = -1;
+    if (Pressed(ImGuiKey_GamepadDpadRight, ImGuiKey_RightArrow)) r = 1;
+  }
+  if (clicked) r = 2;
+  if (focus && !help.empty()) ImGui::GetStateStorage()->SetVoidPtr(ImGui::GetID("help"), (void*)&help);
+  return r;
+}
+
+std::string Num(double v) {
+  char b[32];
+  if (std::fabs(v - std::round(v)) < 1e-9) std::snprintf(b, sizeof b, "%.0f", v);
+  else std::snprintf(b, sizeof b, "%.2f", v);
+  return b;
+}
+
+void SettingRow(const mods::ModInfo& m, const mods::ModSetting& s, float indent) {
+  std::string v;
+  ReadSetting(m.id, s.key, v);
+  std::string shown = v;
+  ImU32 col = TextCol();
+  if (s.kind == mods::ModSetting::Toggle) {
+    shown = v == "on" ? "On" : "Off";
+    col = v == "on" ? Jade() : Muted();
+  }
+  const int r = Row((m.id + "/" + s.key).c_str(), s.label, shown, col, s.help, indent);
+  if (!r) return;
+  std::string next = v;
+  if (s.kind == mods::ModSetting::Toggle) {
+    next = v == "on" ? "off" : "on";
+  } else if (s.kind == mods::ModSetting::Choice) {
+    size_t i = 0;
+    for (; i < s.choices.size() && s.choices[i] != v; ++i) {
+    }
+    if (i == s.choices.size()) i = 0;
+    const int n = int(s.choices.size());
+    const int step = r == 2 ? 1 : r;
+    next = s.choices[size_t(((int(i) + step) % n + n) % n)];
+  } else {
+    const double span = s.max - s.min;
+    const double step = span <= 20 && std::fabs(s.min - std::round(s.min)) < 1e-9 &&
+                                std::fabs(s.max - std::round(s.max)) < 1e-9
+                            ? 1.0
+                            : span / 20.0;
+    double x = std::strtod(v.c_str(), nullptr) + (r == 2 ? step : r * step);
+    if (r == 2 && x > s.max + 1e-9) x = s.min;
+    x = std::clamp(x, s.min, s.max);
+    next = Num(x);
+  }
+  if (next != v) WriteSetting(m, s.key, next);
+}
+
+void Panel(UINT w, UINT h) {
+  ImGuiIO& io = ImGui::GetIO();
+  const float W = std::min(float(w) * 0.62f, io.Fonts->Fonts[0]->FontSize * 44.0f);
+  const float H = float(h) * 0.78f;
+  ImDrawList* bg = ImGui::GetBackgroundDrawList();
+  bg->AddRectFilled(ImVec2(0, 0), ImVec2(float(w), float(h)), Col(4, 8, 16, 0.55f));
+  ImGui::SetNextWindowPos(ImVec2((float(w) - W) * 0.5f, (float(h) - H) * 0.5f));
+  ImGui::SetNextWindowSize(ImVec2(W, H));
+  // Focus only when the menu appears: focusing every frame pulls keyboard
+  // navigation back to the first row.
+  static int last_frame = -10;
+  if (ImGui::GetFrameCount() - last_frame > 1) ImGui::SetNextWindowFocus();
+  last_frame = ImGui::GetFrameCount();
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(io.Fonts->Fonts[0]->FontSize * 1.4f,
+                                                          io.Fonts->Fonts[0]->FontSize * 1.1f));
+  ImGui::Begin("##mods", nullptr,
+               ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+  ImDrawList* d = ImGui::GetWindowDrawList();
+  const ImVec2 wp = ImGui::GetWindowPos();
+  // Sheen and gold top line, as in the launcher.
+  d->AddRectFilledMultiColor(wp, ImVec2(wp.x + W, wp.y + H * 0.3f), Col(255, 255, 255, 0.05f),
+                             Col(255, 255, 255, 0.05f), Col(255, 255, 255, 0), Col(255, 255, 255, 0));
+  d->AddLine(ImVec2(wp.x + 24, wp.y + 1), ImVec2(wp.x + W - 24, wp.y + 1), GoldLight(0.7f), 1.5f);
+
+  ImGui::PushFont(g_gpu.title);
+  ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(ImColor(GoldLight())));
+  ImGui::TextUnformatted("Mods");
+  ImGui::PopStyleColor();
+  ImGui::PopFont();
+  ImGui::PushFont(g_gpu.small);
+  ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(ImColor(Muted())));
+  size_t on = 0;
+  for (const auto& m : g_view.ix.mods) on += m.enabled ? 1 : 0;
+  if (g_view.ix.mods.empty())
+    ImGui::TextWrapped("No mods installed. Put mod folders in %s, or add them from the launcher.",
+                       g_view.root.empty() ? "the mods folder next to the game" : g_view.root.c_str());
+  else
+    ImGui::Text("%zu installed, %zu on.   Left/Right change, Confirm toggles, Cancel closes.",
+                g_view.ix.mods.size(), on);
+  ImGui::PopStyleColor();
+  ImGui::PopFont();
+  ImGui::Dummy(ImVec2(0, ImGui::GetFontSize() * 0.4f));
+
+  const float foot = ImGui::GetFontSize() * 3.2f;
+  ImGui::BeginChild("##list", ImVec2(0, -foot), ImGuiChildFlags_NavFlattened);
+  ImGui::GetStateStorage()->SetVoidPtr(ImGui::GetID("help"), nullptr);
+  const mods::ModInfo* focused = nullptr;
+  for (size_t i = 0; i < g_view.ix.mods.size(); ++i) {
+    const mods::ModInfo& m = g_view.ix.mods[i];
+    if (m.id == "loose") continue;
+    const bool user_off = IsOff(m.id);
+    std::string state = user_off ? "Off" : m.enabled ? "On" : "Blocked";
+    ImU32 col = user_off ? Muted() : m.enabled ? Jade() : Ember();
+    std::string label = m.name + (m.version.empty() ? "" : "   " + m.version);
+    const int r = Row(m.id.c_str(), label, state, col, m.description, ImGui::GetFontSize() * 0.8f);
+    if (ImGui::IsItemFocused() || (r && !focused)) focused = &m;
+    if (r) {
+      SetOff(m, !user_off);
+      break;  // the index was rebuilt; draw it next frame
+    }
+    if (!m.enabled && !m.off_reason.empty() && !user_off) {
+      ImGui::PushFont(g_gpu.small);
+      ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetFontSize() * 2.0f);
+      ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(ImColor(Ember(0.85f))));
+      ImGui::TextWrapped("%s", m.off_reason.c_str());
+      ImGui::PopStyleColor();
+      ImGui::PopFont();
+    }
+    if (m.enabled)
+      for (const auto& s : m.settings) SettingRow(m, s, ImGui::GetFontSize() * 2.2f);
+    d = ImGui::GetWindowDrawList();
+    const ImVec2 c = ImGui::GetCursorScreenPos();
+    d->AddLine(ImVec2(c.x, c.y + 2), ImVec2(c.x + ImGui::GetContentRegionAvail().x, c.y + 2),
+               Col(255, 255, 255, 0.07f));
+    ImGui::Dummy(ImVec2(0, 6));
+  }
+  const auto* help = static_cast<const std::string*>(ImGui::GetStateStorage()->GetVoidPtr(ImGui::GetID("help")));
+  ImGui::EndChild();
+
+  // Footer: the focused row's help, or what just changed.
+  ImGui::PushFont(g_gpu.small);
+  const ImVec2 fp = ImGui::GetCursorScreenPos();
+  ImGui::GetWindowDrawList()->AddLine(fp, ImVec2(fp.x + ImGui::GetContentRegionAvail().x, fp.y), Gold(0.3f));
+  ImGui::Dummy(ImVec2(0, 4));
+  std::string line = !g_view.note.empty() ? g_view.note : help ? *help : "";
+  if (g_view.restart) line += (line.empty() ? "" : ".   ") + std::string("Scripts and code mods change at the next start.");
+  ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(ImColor(g_view.note.empty() ? Muted() : GoldLight())));
+  ImGui::TextWrapped("%s", line.c_str());
+  ImGui::PopStyleColor();
+  ImGui::PopFont();
+  (void)focused;
+  if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight) || ImGui::IsKeyPressed(ImGuiKey_Escape)) g_open = false;
+  ImGui::End();
+  ImGui::PopStyleVar();
+}
+
+void Toast(const std::string& text, float a, UINT w, UINT h) {
+  ImDrawList* d = ImGui::GetForegroundDrawList();
+  const float fs = ImGui::GetFontSize();
+  const ImVec2 ts = ImGui::CalcTextSize(text.c_str(), nullptr, false, float(w) * 0.5f);
+  const ImVec2 p0((float(w) - ts.x) * 0.5f - fs * 1.2f, float(h) * 0.07f);
+  const ImVec2 p1(p0.x + ts.x + fs * 2.4f, p0.y + ts.y + fs * 1.2f);
+  d->AddRectFilled(p0, p1, Col(6, 10, 18, 0.86f * a), fs * 0.6f);
+  d->AddRect(p0, p1, Gold(0.55f * a), fs * 0.6f, 0, 1.2f);
+  d->AddText(nullptr, 0, ImVec2(p0.x + fs * 1.2f, p0.y + fs * 0.6f), TextCol(a), text.c_str(), nullptr, float(w) * 0.5f);
+}
+
+void Draw(IDXGISwapChain* swap) {
+  // F5, or Back (0x20) held with Y (0x8000), opens and closes the menu.
+  const bool f5 = recomp::g_key_down[0x74].load() != 0;
+  const uint16_t pad = g_pad.load();
+  const bool combo = (pad & 0x0020) && (pad & 0x8000) && !((g_pad_prev & 0x0020) && (g_pad_prev & 0x8000));
+  g_pad_prev = pad;
+  if ((f5 && !g_f5_prev) || combo) {
+    const bool open = !g_open.load();
+    if (open) {
+      Refresh();
+      g_view.note.clear();
+    }
+    g_open = open;
+  }
+  g_f5_prev = f5;
+  if (g_refresh_pending.exchange(false)) Refresh();
+  std::string notice;
+  float notice_a = 0;
+  {
+    std::lock_guard<std::mutex> lock(g_notice_mu);
+    const auto left = std::chrono::duration<float>(g_notice_until - std::chrono::steady_clock::now()).count();
+    if (left > 0 && !g_notice.empty()) {
+      notice = g_notice;
+      notice_a = std::clamp(left / 0.4f, 0.0f, 1.0f);
+    }
+  }
+  const bool open = g_open.load();
+  if (!open && notice.empty()) return;
+  if (!Init(swap)) return;
+  ID3D11Texture2D* back = nullptr;
+  if (FAILED(swap->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back))) || !back) return;
+  D3D11_TEXTURE2D_DESC desc;
+  back->GetDesc(&desc);
+  ID3D11RenderTargetView* rtv = nullptr;
+  g_gpu.dev->CreateRenderTargetView(back, nullptr, &rtv);
+  back->Release();
+  if (!rtv) return;
+
+  ImGuiContext* prev = ImGui::GetCurrentContext();
+  ImGui::SetCurrentContext(g_gpu.ui);
+  if (g_gpu.font_h != desc.Height) Fonts(desc.Height);
+  ImGuiIO& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(float(desc.Width), float(desc.Height));
+  const auto now = std::chrono::steady_clock::now();
+  io.DeltaTime = std::clamp(std::chrono::duration<float>(now - g_gpu.last).count(), 1.0f / 1000, 0.25f);
+  g_gpu.last = now;
+  FeedInput();
+  ImGui_ImplDX11_NewFrame();
+  ImGui::NewFrame();
+  if (open) Panel(desc.Width, desc.Height);
+  if (!notice.empty()) Toast(notice, notice_a, desc.Width, desc.Height);
+  ImGui::Render();
+
+  ID3D11RenderTargetView* old_rtv = nullptr;
+  ID3D11DepthStencilView* old_dsv = nullptr;
+  g_gpu.ctx->OMGetRenderTargets(1, &old_rtv, &old_dsv);
+  g_gpu.ctx->OMSetRenderTargets(1, &rtv, nullptr);
+  ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+  g_gpu.ctx->OMSetRenderTargets(1, &old_rtv, old_dsv);
+  if (old_rtv) old_rtv->Release();
+  if (old_dsv) old_dsv->Release();
+  rtv->Release();
+  ImGui::SetCurrentContext(prev);
+}
+
+bool Capture() { return g_open.load(); }
+void ObservePad(const uint8_t* g) {
+  uint16_t b;
+  std::memcpy(&b, g, 2);
+  // The left stick also moves the cursor.
+  int16_t ly;
+  std::memcpy(&ly, g + 6, 2);
+  if (ly > 16000) b |= 0x0001;
+  if (ly < -16000) b |= 0x0002;
+  int16_t lx;
+  std::memcpy(&lx, g + 4, 2);
+  if (lx < -16000) b |= 0x0004;
+  if (lx > 16000) b |= 0x0008;
+  g_pad = b;
+}
+
+}  // namespace
+
+void Install() {
+  recomp::hle::g_present_overlay = &Draw;
+  recomp::hle::g_input_capture = &Capture;
+  recomp::hle::g_pad_observer = &ObservePad;
+  luau::SetModSettingReader(&ReadSetting);
+  luau::SetModSettingWriter(&WriteSettingQuiet);
+  luau::SetNoticeHandler(&Notice);
+}
+
+bool IsOpen() { return g_open.load(); }
+void Open() {
+  if (!g_open.load()) {
+    // Refresh happens on the present thread at the next frame.
+    g_open = true;
+    g_view.note.clear();
+    g_refresh_pending = true;
+  }
+}
+
+}  // namespace ffxii::mods_menu

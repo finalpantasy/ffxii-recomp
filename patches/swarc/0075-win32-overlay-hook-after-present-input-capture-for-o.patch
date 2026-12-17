@@ -1,0 +1,286 @@
+From 3cdf78cdfdadcb6040c7ea41f1a9f07f31f423fa Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 20:35:49 -0500
+Subject: [PATCH] win32: overlay hook after present, input capture for
+ overlays, story-scene bar skip (WIP)
+
+---
+ platforms/win32/src/win32/d3d11.cpp   | 92 ++++++++++++++++++++++++++-
+ platforms/win32/src/win32/dinput8.cpp |  2 +
+ platforms/win32/src/win32/dxgi.cpp    |  7 ++
+ platforms/win32/src/win32/xinput.cpp  |  7 ++
+ 4 files changed, 105 insertions(+), 3 deletions(-)
+
+diff --git a/platforms/win32/src/win32/d3d11.cpp b/platforms/win32/src/win32/d3d11.cpp
+index a699db0..3533445 100644
+--- a/platforms/win32/src/win32/d3d11.cpp
++++ b/platforms/win32/src/win32/d3d11.cpp
+@@ -791,7 +791,9 @@ struct Pass {
+   uint32_t draws = 0, dispatches = 0, clears = 0;
+   uint64_t vs = 0, ps = 0;
+   std::set<uint64_t> pss;
++  std::vector<std::string> detail;  // per draw: viewport, count, shaders (small passes)
+ };
++float g_vp[4] = {};
+ std::atomic<int> g_state{0};  // 0 idle, 1 armed (start at next Present), 2 capturing
+ std::mutex g_mu;
+ std::unordered_map<const void*, uint64_t> g_hash;
+@@ -838,7 +840,9 @@ Pass& Cur() {
+   if (g_passes.empty()) g_passes.emplace_back();
+   return g_passes.back();
+ }
+-void OnDraw(bool dispatch) {
++uint32_t g_last_count = 0;
++void OnDraw(bool dispatch, uint32_t count = 0) {
++  g_last_count = count;
+   if (!Capturing()) return;
+   std::lock_guard<std::mutex> lock(g_mu);
+   Pass& p = Cur();
+@@ -851,6 +855,12 @@ void OnDraw(bool dispatch) {
+   if (!p.vs) p.vs = vs;
+   if (!p.ps) p.ps = ps;
+   p.pss.insert(ps);
++  if (p.detail.size() < 8) {
++    char b[160];
++    std::snprintf(b, sizeof b, "vp %g,%g %gx%g n %u vs %016llX ps %016llX", g_vp[0], g_vp[1], g_vp[2], g_vp[3], count,
++                  (unsigned long long)vs, (unsigned long long)ps);
++    p.detail.push_back(b);
++  }
+ }
+ void OnClear() {
+   if (!Capturing()) return;
+@@ -903,11 +913,73 @@ void Dump() {
+                  "ps %016llX nps %zu\n",
+                  g_frame, i++, p.rts, p.w, p.h, p.fmt, ds, p.draws, p.dispatches, p.clears,
+                  (unsigned long long)p.vs, (unsigned long long)p.ps, p.pss.size());
++    if (p.draws <= 8)
++      for (const std::string& d : p.detail) std::fprintf(stderr, "[passlog]     %s\n", d.c_str());
+   }
+   g_passes.clear();
+ }
+ }  // namespace passlog
+ 
++// <ID>_D3D_NO_LETTERBOX=1, or recomp::hle::g_no_letterbox (the game's Config row): skip the
++// black bars story scenes draw over the top and bottom of the finished 16:9 picture. The bars
++// are draws with one pixel shader (DXBC checksum A247C1A2C9A7EB55) into full-width viewport
++// strips touching the top or bottom edge (0,0 1024x9 and 0,484 1024x92 at 1024x576); the same
++// shader also draws the zero-width side strips, which stay.
++}  // namespace
++int g_no_letterbox = -1;  // -1: the environment decides
++namespace {
++namespace letterbox {
++constexpr uint64_t kBarPs = 0xA247C1A2C9A7EB55ull;
++std::mutex g_mu;
++std::unordered_set<const void*> g_bar_shaders;
++const void* g_ps = nullptr;
++uint32_t g_w = 0, g_h = 0;
++bool On() {
++  static const bool env = [] {
++    const char* e = Env("D3D_NO_LETTERBOX");
++    return e && *e && *e != '0';
++  }();
++  const int live = recomp::hle::g_no_letterbox;
++  return live >= 0 ? live != 0 : env;
++}
++void OnShader(const void* host, const void* code, size_t size) {
++  if (!host || size < 20) return;
++  uint64_t h;
++  std::memcpy(&h, static_cast<const uint8_t*>(code) + 4, 8);
++  if (h != kBarPs) return;
++  std::lock_guard<std::mutex> lock(g_mu);
++  g_bar_shaders.insert(host);
++}
++void OnSetShader(char stage, const void* host) {
++  if (stage == 'P') g_ps = host;
++}
++void OnTargets(ID3D11RenderTargetView* view) {
++  if (!On()) return;
++  g_w = g_h = 0;
++  if (!view) return;
++  uint32_t fmt;
++  passlog::ViewSize(view, g_w, g_h, fmt);
++}
++bool Skip() {
++  if (!On() || !g_ps) return false;
++  {
++    std::lock_guard<std::mutex> lock(g_mu);
++    if (!g_bar_shaders.count(g_ps)) return false;
++  }
++  const float* v = passlog::g_vp;
++  static int logged = 0;
++  const bool full_width = v[0] == 0.0f && v[2] == float(g_w);
++  const bool edge = v[1] == 0.0f || v[1] + v[3] == float(g_h);
++  const bool skip = full_width && edge && v[3] > 0.0f && v[3] < float(g_h) * 0.5f;
++  if (logged < 80 && v[2] > 0.0f) {
++    logged++;
++    std::fprintf(stderr, "[letterbox] bar draw vp %g,%g %gx%g rt %ux%u n %u skip %d\n", v[0], v[1], v[2], v[3], g_w, g_h,
++                 passlog::g_last_count, int(skip));
++  }
++  return skip;
++}
++}  // namespace letterbox
++
+ // <ID>_D3D_SHADOW_SCALE=k (0.5-4): render the game's shadow atlas at k times
+ // its size. Matches 2D textures shaped like that atlas (width 3x height,
+ // height 512/768/1024/2048, render-target or depth, one mip, one layer, one
+@@ -1179,6 +1251,7 @@ uint32_t CreateShader(Ctx& c, uint32_t stage) {
+     iid = __uuidof(ID3D11PixelShader);
+   }
+   if (SUCCEEDED(hr)) passlog::OnShader(host, code, size);
++  if (SUCCEEDED(hr)) letterbox::OnShader(host, code, size);
+   // <ID>_D3D_DUMP_SHADERS=1: write each new shader blob to sh-<stage>-<hash>.dxbc.
+   static const bool dump = [] {
+     const char* e = Env("D3D_DUMP_SHADERS");
+@@ -2222,7 +2295,8 @@ D3D11_SET_BINDINGS(CSSetSamplers, D3dCsSetSampler, ID3D11SamplerState)
+ #define D3D11_SET_SHADER(method, handler, type)                                            \
+   HLE_NAMED_X(kDll, "ID3D11DeviceContext::" #method, handler, kCdecl, true) {            \
+     if (Arg(c, 3)) FatalF("ID3D11DeviceContext::" #method " class instances");             \
+-    passlog::OnSetShader(#method[0], DxvkHost<type>(Arg(c, 1)));                           \
++    passlog::OnSetShader(#method[0], DxvkHost<type>(Arg(c, 1))); \
++    letterbox::OnSetShader(#method[0], DxvkHost<type>(Arg(c, 1)));                           \
+     Rec(Arg(c, 0), &ID3D11DeviceContext::method, DxvkHost<type>(Arg(c, 1)), nullptr, 0u);  \
+     return 0;                                                                              \
+   }
+@@ -2255,7 +2329,8 @@ void CheckWorkSize(const char* method, const Ctx& c, int nargs, uint64_t limit)
+ #define D3D11_CHECKED_CONTEXT(method, handler, nargs, limit, args)                                        \
+   HLE_NAMED_X(kDll, "ID3D11DeviceContext::" #method, handler, kCdecl, true) {            \
+     CheckWorkSize(#method, c, nargs, limit);                                             \
+-    passlog::OnDraw(#method[1] == 'i');                                                   \
++    passlog::OnDraw(#method[1] == 'i', uint32_t(Arg(c, 1))); \
++    if (letterbox::Skip()) return 0;                                                   \
+     RecCall(Arg(c, 0), &ID3D11DeviceContext::method) args;                                \
+     return 0;                                                                              \
+   }
+@@ -2285,6 +2360,11 @@ D3D11_SIMPLE_CONTEXT(RSSetState, D3dRsSetState, (DxvkHost<ID3D11RasterizerState>
+ HLE_NAMED_X(kDll, "ID3D11DeviceContext::RSSetViewports", D3dRsSetViewports, kCdecl, true) {
+   uint32_t n = uint32_t(Arg(c, 1));
+   const auto* p = reinterpret_cast<const D3D11_VIEWPORT*>(Ptr(Arg(c, 2)));
++  if (n && p) passlog::g_vp[0] = p->TopLeftX, passlog::g_vp[1] = p->TopLeftY, passlog::g_vp[2] = p->Width, passlog::g_vp[3] = p->Height;
++  if (n && p && letterbox::On() && p->TopLeftY > 0.0f && p->Height > 100.0f) {
++    static int vlog = 0;
++    if (vlog < 30) vlog++, std::fprintf(stderr, "[letterbox] viewport %g,%g %gx%g\n", p->TopLeftX, p->TopLeftY, p->Width, p->Height);
++  }
+   if (shadowscale::Active()) {
+     std::vector<D3D11_VIEWPORT> vps;
+     bool on;
+@@ -2306,6 +2386,10 @@ HLE_NAMED_X(kDll, "ID3D11DeviceContext::RSSetViewports", D3dRsSetViewports, kCde
+ HLE_NAMED_X(kDll, "ID3D11DeviceContext::RSSetScissorRects", D3dRsSetScissors, kCdecl, true) {
+   uint32_t n = uint32_t(Arg(c, 1));
+   const auto* p = reinterpret_cast<const D3D11_RECT*>(Ptr(Arg(c, 2)));
++  if (n && p && letterbox::On()) {
++    static int slog = 0;
++    if (slog < 40) slog++, std::fprintf(stderr, "[letterbox] scissor %ld,%ld %ld,%ld\n", long(p->left), long(p->top), long(p->right), long(p->bottom));
++  }
+   if (shadowscale::Active()) {
+     std::vector<D3D11_RECT> rects;
+     bool on;
+@@ -2594,6 +2678,7 @@ HLE_NAMED_X(kDll, "ID3D11DeviceContext::OMSetRenderTargets", D3dOmSetTargets, kC
+   uint32_t count = uint32_t(Arg(c, 1));
+   auto views = GuestInterfaces<ID3D11RenderTargetView>(Arg(c, 2), count);
+   passlog::OnTargets(count, views.data(), DxvkHost<ID3D11DepthStencilView>(Arg(c, 3)));
++  letterbox::OnTargets(count ? views[0] : nullptr);
+   MaybeDumpTarget(HostContext(Arg(c, 0)), count ? views[0] : nullptr);
+   Rec(Arg(c, 0), &ID3D11DeviceContext::OMSetRenderTargets, count, Arr(views.data(), count),
+       DxvkHost<ID3D11DepthStencilView>(Arg(c, 3)));
+@@ -2613,6 +2698,7 @@ HLE_NAMED_X(kDll, "ID3D11DeviceContext::OMSetRenderTargetsAndUnorderedAccessView
+     uavs = GuestInterfaces<ID3D11UnorderedAccessView>(Arg(c, 6), uav_count);
+   if (rt_count != kKeep)
+     passlog::OnTargets(rt_count, views.data(), DxvkHost<ID3D11DepthStencilView>(Arg(c, 3)));
++  if (rt_count != kKeep) letterbox::OnTargets(rt_count ? views[0] : nullptr);
+   if (rt_count != kKeep)
+     MaybeDumpTarget(HostContext(Arg(c, 0)), rt_count ? views[0] : nullptr);
+   using RtvP = ID3D11RenderTargetView*;
+diff --git a/platforms/win32/src/win32/dinput8.cpp b/platforms/win32/src/win32/dinput8.cpp
+index 5931b1f..c2b9cfd 100644
+--- a/platforms/win32/src/win32/dinput8.cpp
++++ b/platforms/win32/src/win32/dinput8.cpp
+@@ -144,6 +144,7 @@ void DinputReleaseKeys() {
+   }
+ }
+ extern void (*g_release_keys_hook)();  // user32_window.cpp
++extern bool (*g_input_capture)();       // xinput.cpp
+ 
+ namespace {
+ const bool kReleaseKeysHook = (g_release_keys_hook = &DinputReleaseKeys, true);
+@@ -154,6 +155,7 @@ void OnRawInput(const RawInput& in) {
+     if (d->keyboard) {
+       if (in.kind != RawInput::Key) continue;
+       uint8_t v = in.value ? 0x80 : 0;
++      if (g_input_capture && g_input_capture()) v = 0;
+       if (d->keys[in.code] == v) continue;
+       d->keys[in.code] = v;
+       Record(*d, in.code, v, in.time_ms);
+diff --git a/platforms/win32/src/win32/dxgi.cpp b/platforms/win32/src/win32/dxgi.cpp
+index 2f0602a..2746663 100644
+--- a/platforms/win32/src/win32/dxgi.cpp
++++ b/platforms/win32/src/win32/dxgi.cpp
+@@ -543,6 +543,9 @@ double (*g_fps_overlay_extra)() = nullptr;
+ int g_fps_overlay_live = -1;
+ // Text for the centered panel (TextPanelDraw); empty hides it.
+ std::string (*g_text_panel)() = nullptr;
++// Drawn after the text panel on every presented frame (the game's in-game
++// menus over the finished image, such as its Mods menu).
++void (*g_present_overlay)(IDXGISwapChain*) = nullptr;
+ uint32_t (*g_dxgi_present_interval)(uint32_t interval) = nullptr;
+ 
+ namespace {
+@@ -1122,6 +1125,7 @@ void PresenterLoop() {
+         SharpenDraw(swap);
+         FpsOverlayDraw(swap);
+         TextPanelDraw(swap);
++      if (g_present_overlay) g_present_overlay(swap);
+         if (dump_blend) DumpFrame(swap);
+         swap->Present(0, flags);
+         PaceStatsRecord();
+@@ -1139,6 +1143,7 @@ void PresenterLoop() {
+       SharpenDraw(swap);
+       FpsOverlayDraw(swap);
+         TextPanelDraw(swap);
++      if (g_present_overlay) g_present_overlay(swap);
+       if (!dump_blend) DumpFrame(swap);
+       swap->Present(interval, flags);
+     PaceStatsRecord();
+@@ -1227,6 +1232,7 @@ HLE_NAMED_X(kDll, "IDXGISwapChain::Present", DxgiSwapPresent, kCdecl, true) {
+     SharpenDraw(swap);
+     FpsOverlayDraw(swap);
+         TextPanelDraw(swap);
++      if (g_present_overlay) g_present_overlay(swap);
+     swap->Present(0, uint32_t(Arg(c, 2)));
+     PaceStatsRecord();
+   }
+@@ -1234,6 +1240,7 @@ HLE_NAMED_X(kDll, "IDXGISwapChain::Present", DxgiSwapPresent, kCdecl, true) {
+   SharpenDraw(swap);
+   FpsOverlayDraw(swap);
+         TextPanelDraw(swap);
++      if (g_present_overlay) g_present_overlay(swap);
+   if (!dump_blend) DumpFrame(swap);
+   {
+     // Log each change of the game's sync interval and flags (VSync setting,
+diff --git a/platforms/win32/src/win32/xinput.cpp b/platforms/win32/src/win32/xinput.cpp
+index b6d71e9..c7b4e5d 100644
+--- a/platforms/win32/src/win32/xinput.cpp
++++ b/platforms/win32/src/win32/xinput.cpp
+@@ -33,6 +33,11 @@ bool (*g_input_hold)(int kind) = nullptr;
+ // and returns the one the game gets, so a game can claim chords for host
+ // features (FFXII: Back + D-pad steps the field of view).
+ uint16_t (*g_pad_buttons_filter)(uint16_t buttons) = nullptr;
++// An overlay menu that owns input: g_pad_observer sees each read pad state
++// (12 XINPUT_GAMEPAD bytes) first; while g_input_capture returns true the game
++// reads a neutral pad and released keys.
++bool (*g_input_capture)() = nullptr;
++void (*g_pad_observer)(const uint8_t* gamepad) = nullptr;
+ 
+ namespace {
+ 
+@@ -160,6 +165,8 @@ HLE_NAMED_X("xinput1_3.dll", "#2", XInputGetState, 2, true) {
+     b = g_pad_buttons_filter(b);
+     std::memcpy(g, &b, 2);
+   }
++  if (g_pad_observer) g_pad_observer(g);
++  if (g_input_capture && g_input_capture()) std::memset(g, 0, sizeof g);
+   if (std::memcmp(g, p->last, sizeof g) != 0) {
+     std::memcpy(p->last, g, sizeof g);
+     p->packet++;
+-- 
+2.51.0.windows.1
+

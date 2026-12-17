@@ -43,6 +43,21 @@ struct Requirement {
   std::string min_version;  // empty: any version
 };
 
+// A user-facing option a mod declares in mod.ini:
+//   setting = key | Label | toggle | on
+//   setting = key | Label | choice Off, Fast, Faster | Fast
+//   setting = key | Label | slider 1 10 | 3
+// with an optional fifth field of help text. Launchers and the in-game Mods
+// menu edit them; values live in <mod>/settings.ini, scripts read them with
+// ffxii.mod.setting(key).
+struct ModSetting {
+  std::string key, label, help;
+  enum Kind { Toggle, Choice, Slider } kind = Toggle;
+  std::vector<std::string> choices;  // Choice
+  double min = 0, max = 1;           // Slider
+  std::string def;                   // default value, as text
+};
+
 struct ModInfo {
   std::string id;       // unique; defaults to the folder name
   std::string name;     // defaults to id
@@ -60,6 +75,8 @@ struct ModInfo {
   std::vector<std::string> scripts; // Luau scripts, relative to root (src/luau_mods.h)
   std::vector<std::string> wasm;    // WebAssembly modules, relative to root (sandboxed)
   std::string language;             // mod.ini language: a label only (mod lab, launchers)
+  std::string description, author, url;  // mod.ini labels for launchers and menus
+  std::vector<ModSetting> settings;      // mod.ini "setting =" lines, in file order
   std::uint32_t save_version = 0;   // save-state schema version used for migration
   bool save_required = false;       // saves using this mod require it to be active
   std::string root;     // host folder of the mod (holds mod.ini)
@@ -114,6 +131,11 @@ std::string Normalize(const std::string& path);
 // save_version (uint32) and save (required or optional, for save-state mods).
 // Unknown keys are kept out of ModInfo and reported in `errors`.
 bool ParseModIni(const std::string& text, ModInfo& out, std::vector<std::string>& errors);
+
+// Mod settings: the user's value from <mod root>/settings.ini, else the
+// declared default (empty for an unknown key). Set rewrites that file.
+std::string SettingValue(const ModInfo& m, const std::string& key);
+bool SetSettingValue(const ModInfo& m, const std::string& key, const std::string& value);
 
 // Compares dotted versions numerically ("1.10" > "1.9"; missing parts are 0;
 // a non-numeric part compares as text). Returns <0, 0 or >0.

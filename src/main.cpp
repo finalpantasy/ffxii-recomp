@@ -12,6 +12,8 @@
 #include "overrides.h"
 #include "quickstart.h"
 #include "config_rows.h"
+#include "mods_menu.h"
+#include "launcher.h"
 #include "render_scale.h"
 #include "save_runtime.h"
 #include "settings.h"
@@ -45,6 +47,7 @@ void Usage() {
                "  --interp          show a blended frame between each two game frames\n"
                "                    (60 Hz game logic, twice the presented frame rate)\n"
                "  --fps-overlay     show frame rate, slowest frame and game ticks per second\n"
+               "  --no-letterbox    hide the black bars of story scenes (--letterbox shows them)\n"
                "  --interp-no-pace  present the blended and real frame together (testing)\n"
                "  --interp-t T      blend point between the frames, 0..1 (default 0.5)\n"
                "         [--renderer d3d11|vulkan] [--dxvk-dir PATH]\n"
@@ -62,9 +65,12 @@ void Usage() {
                "  --shadow-scale K  shadow map at K (0.5 to 4) times the size the Shadows setting picks (overrides the Config choice)\n"
                "         [--shadow-sharpness N]\n"
                "  --shadow-sharpness N  shadow edges: 0 the original, 1 sharp, 2 hard, 3 soft (overrides the Config choice)\n"
+               "  --dof MODE        depth of field: off, story (story scenes only), subtle or on\n"
                "         [--sharpen S]\n"
                "  --sharpen S       sharpen the finished frame, S from 0 (off) to 1 (overrides the Config choice)\n"
                "         [--quick] [--map HEX[:ENT]]\n"
+               "  --launcher        show the launcher window (also when started with no arguments)\n"
+               "  --play            start at once with the saved settings and game folder\n"
                "  --quick           skip the boot movies and go straight from the title into the newest save\n"
                "  --map HEX[:ENT]   with --quick, load that save into map HEX at entrance ENT (e.g. 1BF:2)\n"
                "         [--fov K]\n"
@@ -105,6 +111,9 @@ int main(int argc, char** argv) {
   bool exact_flags = false;
   bool mods_list = false;
   bool settings_list = false;
+  // Double-clicked (no arguments) or --launcher: the launcher window first (src/launcher.cpp).
+  bool show_launcher = argc == 1 && ffxii::launcher::ShowAtStart();
+  bool play_now = false;
   if (const char* e = std::getenv("RECOMP_SSE_EXACT_FLAGS")) exact_flags = *e && *e != '0';
   for (int i = 1; i < argc; i++) {
     std::string arg = argv[i];
@@ -165,6 +174,16 @@ int main(int argc, char** argv) {
         return 2;
       }
       SetSwitch("FFXII_D3D_SHADOW_SHARP", v);
+    } else if (arg == "--dof" && i + 1 < argc) {
+      // config_rows.cpp: depth of field mode (overrides the Config choice).
+      const std::string v = argv[++i];
+      if (v != "off" && v != "story" && v != "subtle" && v != "on") {
+        std::cerr << "--dof takes off, story, subtle or on\n";
+        return 2;
+      }
+      SetSwitch("FFXII_DOF", v);
+      std::string error;
+      ffxii::settings::AddOverride(std::string("DepthofField=") + (v == "off" ? "Off" : "On"), error);
     } else if (arg == "--sharpen" && i + 1 < argc) {
       // SwARc dxgi.cpp: contrast-adaptive sharpening of the presented frame.
       const double s = std::atof(argv[++i]);
@@ -173,6 +192,12 @@ int main(int argc, char** argv) {
         return 2;
       }
       SetSwitch("FFXII_SHARPEN", std::to_string(s));
+    } else if (arg == "--launcher") {
+      show_launcher = true;
+    } else if (arg == "--play") {
+      // Start at once with the saved settings and game folder (ffxii_recomp.ini GameDir).
+      play_now = true;
+      show_launcher = false;
     } else if (arg == "--quick") {
       // src/quickstart.cpp: skip the boot movies and press through the title into the newest save.
       SetSwitch("FFXII_QUICK", "1");
@@ -208,6 +233,9 @@ int main(int argc, char** argv) {
       // SwARc dxgi.cpp: presented fps, slowest frame of the last second and
       // game ticks per second in the top-left corner.
       SetSwitch("FFXII_FPS_OVERLAY", "1");
+    } else if (arg == "--no-letterbox" || arg == "--letterbox") {
+      // SwARc d3d11.cpp: skip (or draw) the black bars of story scenes.
+      SetSwitch("FFXII_D3D_NO_LETTERBOX", arg == "--no-letterbox" ? "1" : "0");
     } else if (arg == "--interp-no-pace") {
       SetSwitch("FFXII_D3D_PACE", "0");
     } else if (arg == "--interp-t" && i + 1 < argc) {
@@ -252,6 +280,17 @@ int main(int argc, char** argv) {
     std::cout << ffxii::settings::List();
     return 0;
   }
+  if (game_dir.empty()) game_dir = std::filesystem::u8path(ffxii::launcher::SavedGameDir());
+#ifdef _WIN32
+  // No game folder found: show the launcher so the player can pick one.
+  if (!mods_list && !play_now && !ffxii::launcher::IsGameDir(reinterpret_cast<const char*>(game_dir.u8string().c_str()))) show_launcher = true;
+  if (show_launcher && !mods_list) {
+    const ffxii::launcher::Choice choice = ffxii::launcher::Run(reinterpret_cast<const char*>(game_dir.u8string().c_str()));
+    if (!choice.play) return 0;
+    game_dir = std::filesystem::u8path(choice.game_dir);
+    if (choice.quick) SetSwitch("FFXII_QUICK", "1");
+  }
+#endif
   if (game_dir.empty()) {
     Usage();
     return 2;
@@ -313,6 +352,9 @@ int main(int argc, char** argv) {
     ffxii::quickstart::Install();
     ffxii::render_scale::Install();
     ffxii::config_rows::Install();
+#if defined(_WIN32)
+    ffxii::mods_menu::Install();
+#endif
     ffxii::LoadNativeModules();
   };
   return recomp::RunProcess(game, exe.string(), game_dir.string(), game_args);

@@ -79,6 +79,7 @@ class Mod {
   int new_game_ref = -1;
   int load_ref = -1;
   int save_ref = -1;
+  int setting_ref = -1;  // ffxii.mod.on_change
 
   void Log(const std::string& s) const {
     if (capture) {
@@ -105,6 +106,9 @@ std::mutex g_alive_mu;
 SaveRead g_save_read;
 SaveWrite g_save_write;
 SettingRead g_setting_read;
+ModSettingRead g_mod_setting_read;
+ModSettingWrite g_mod_setting_write;
+NoticeFn g_notice;
 SettingWrite g_setting_write;
 
 Mod* ModOf(lua_State* L) { return static_cast<Mod*>(lua_callbacks(L)->userdata); }
@@ -566,6 +570,54 @@ int LogFn(lua_State* L) {
   return 0;
 }
 
+int ModSettingFn(lua_State* L) {
+  const std::string key = luaL_checkstring(L, 1);
+  std::string v;
+  if (!g_mod_setting_read || !g_mod_setting_read(ModOf(L)->api->mod_id ? ModOf(L)->api->mod_id : "", key, v)) {
+    lua_pushnil(L);
+    return 1;
+  }
+  char* end = nullptr;
+  const double x = std::strtod(v.c_str(), &end);
+  if (v == "on" || v == "off") lua_pushboolean(L, v == "on");
+  else if (!v.empty() && !*end) lua_pushnumber(L, x);
+  else lua_pushstring(L, v.c_str());
+  return 1;
+}
+
+int ModSetSettingFn(lua_State* L) {
+  const std::string key = luaL_checkstring(L, 1);
+  std::string v;
+  if (lua_type(L, 2) == LUA_TBOOLEAN) v = lua_toboolean(L, 2) ? "on" : "off";
+  else if (lua_type(L, 2) == LUA_TNUMBER) {
+    char b[32];
+    std::snprintf(b, sizeof b, "%.6g", lua_tonumber(L, 2));
+    v = b;
+  } else v = luaL_checkstring(L, 2);
+  const char* id = ModOf(L)->api->mod_id ? ModOf(L)->api->mod_id : "";
+  lua_pushboolean(L, g_mod_setting_write && g_mod_setting_write(id, key, v));
+  return 1;
+}
+
+int NoticeLua(lua_State* L) {
+  const std::string text = luaL_checkstring(L, 1);
+  if (g_notice) g_notice(text);
+  ModOf(L)->Log("notice: " + text);
+  return 0;
+}
+
+int ModOnChange(lua_State* L) {
+  Mod* m = ModOf(L);
+  luaL_checktype(L, 1, LUA_TFUNCTION);
+  if (!m->loading || lua_gettop(m->L) != m->fixed)
+    luaL_error(L, "on_change can only be registered while the script loads");
+  lua_xpush(L, m->L, 1);
+  if (m->setting_ref >= 0) lua_unref(m->L, m->setting_ref);
+  m->setting_ref = lua_ref(m->L, -1);
+  lua_pop(m->L, 1);
+  return 0;
+}
+
 void OpenApi(lua_State* L, Mod* m) {
   static const luaL_Reg kFns[] = {
       {"hook", Hook},           {"ret", Ret},
@@ -604,6 +656,18 @@ void OpenApi(lua_State* L, Mod* m) {
   lua_pushcfunction(L, SettingSet, "settings.set");
   lua_setfield(L, -2, "set");
   lua_setfield(L, -2, "settings");
+  lua_newtable(L);
+  lua_pushcfunction(L, ModSettingFn, "mod.setting");
+  lua_setfield(L, -2, "setting");
+  lua_pushcfunction(L, ModOnChange, "mod.on_change");
+  lua_setfield(L, -2, "on_change");
+  lua_pushcfunction(L, ModSetSettingFn, "mod.set_setting");
+  lua_setfield(L, -2, "set_setting");
+  lua_setfield(L, -2, "mod");
+  lua_newtable(L);
+  lua_pushcfunction(L, NoticeLua, "ui.notice");
+  lua_setfield(L, -2, "notice");
+  lua_setfield(L, -2, "ui");
   lua_setglobal(L, "ffxii");
   lua_pushcfunction(L, LogFn, "print");
   lua_setglobal(L, "print");
@@ -690,6 +754,29 @@ void SetSaveHandlers(SaveRead read, SaveWrite write) {
 void SetSettingsHandlers(SettingRead read, SettingWrite write) {
   g_setting_read = std::move(read);
   g_setting_write = std::move(write);
+}
+
+void SetModSettingReader(ModSettingRead read) { g_mod_setting_read = std::move(read); }
+void SetModSettingWriter(ModSettingWrite write) { g_mod_setting_write = std::move(write); }
+void SetNoticeHandler(NoticeFn fn) { g_notice = std::move(fn); }
+
+void EmitModSettingChange(const std::string& mod_id, const std::string& key) {
+  std::vector<std::shared_ptr<Mod>> mods;
+  {
+    std::lock_guard<std::mutex> lock(g_alive_mu);
+    mods = g_alive;
+  }
+  for (const auto& m : mods) {
+    if (!m->api->mod_id || mod_id != m->api->mod_id || m->setting_ref < 0) continue;
+    std::lock_guard<std::recursive_mutex> lock(m->mu);
+    lua_State* L = m->H;
+    lua_getref(L, m->setting_ref);
+    lua_pushstring(L, key.c_str());
+    if (lua_pcall(L, 1, 0, 0) != LUA_OK) {
+      m->Log("on_change callback error: " + std::string(lua_tostring(L, -1) ? lua_tostring(L, -1) : "?"));
+      lua_pop(L, 1);
+    }
+  }
 }
 
 void EmitSaveEvent(const char* event, const char* mod_id, std::uint32_t stored_version) {

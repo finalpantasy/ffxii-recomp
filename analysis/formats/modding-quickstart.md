@@ -46,6 +46,16 @@ enabled = 1
 
 **Compatibility patches.** A mod with `patches = a-mod, b-mod` is on only while every named mod is on, and it ranks above all of them, so it settles their overlaps. Being inactive for that reason is not an error (`patch inactive: b-mod is not installed`). In a data file it can also restore a value: its `=` to the original value counts as a change, and its `=` discards the relative operations and `=?` lines of the mods it patches on that field. A whole copy it ships that adds or removes strings covers those mods' changes to the file (`covered by compatibility patch`).
 
+**Settings.** A mod can declare options that players change in the launcher's Mods tab and in the in-game Mods menu (F5, or pad Back + Y):
+
+```
+setting = length | Gambit list length | choice 12, 24, 36 | 24 | Shown as help text.
+setting = fast   | Faster walking     | toggle | on
+setting = pages  | Extra pages        | slider 1 6 | 2
+```
+
+Each line is `key | label | kind | default | help`; the kind is `toggle`, `choice a, b, c` or `slider min max` (whole numbers). Values are saved in `settings.ini` in the mod's folder. Turning a mod on or off in the Mods menu takes effect for data and text files at once; scripts, WebAssembly and native modules change at the next start.
+
 ## Patches and merging
 
 A whole edited copy of a file blocks every other mod that edits the same file. A patch changes only the strings and data fields it names: `<mod>/patch/<archive path>.txt`, one line per change.
@@ -174,6 +184,9 @@ end)
 `ffxii.settings.get('Anisotropic')` returns its current signed 32-bit value (4 for 16x), or nil before settings initialization. `ffxii.settings.set('Anisotropic', '16')` and `ffxii.settings.set('Shadow', 'High')` use the same names and values as `--settings-list` and `--set`. Numeric enum indices and signed integer fields are also accepted. Invalid names, unknown values and non-integer numbers raise errors. Script changes last for the process and are retained across settings reloads; they do not rewrite the game's INI file.
 
 Values may be nil, booleans, finite numbers, strings or nested tables. `on_load` receives this mod's stored `save_version`; `on_save` runs before the sidecar is serialized, so its writes are included. `on_new_game` clears the session's old mod state before its callback.
+
+
+`ffxii.mod.setting('length')` returns the player's value for one of the mod's own `setting =` lines: a boolean for a toggle, a number for a slider, the choice text otherwise (a choice that looks like a number, such as `24`, comes back as that string; use `tonumber`). `ffxii.mod.on_change(function(key) ... end)`, registered when the script loads, runs when the player changes a value; it runs on the present thread with no `cpu`, so keep it short and leave guest calls to the next hook that has one. `ffxii.mod.set_setting(key, value)` stores a value without calling `on_change` (to undo a choice the mod refuses). `ffxii.ui.notice(text)` shows a short message at the top of the screen. `examples/luau-gambits-plus` uses all four.
 
 Numbers are Luau doubles, so register and memory values above 2^53 lose their low bits. Game addresses (below 2^32) are exact.
 
