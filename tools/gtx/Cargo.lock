@@ -82,6 +82,7 @@ dependencies = [
  "gtx-framegraph",
  "gtx-hooks-audit",
  "gtx-importwatch",
+ "gtx-inspector",
  "gtx-lifter-diff",
  "gtx-modlint",
  "gtx-oracle-fuzz",
@@ -129,6 +130,14 @@ version = "0.1.0"
 dependencies = [
  "gtx-core",
  "object",
+ "serde_json",
+]
+
+[[package]]
+name = "gtx-inspector"
+version = "0.1.0"
+dependencies = [
+ "gtx-core",
  "serde_json",
 ]
 

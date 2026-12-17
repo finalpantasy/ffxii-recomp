@@ -1,0 +1,22 @@
+{
+  "name": "ffxii",
+  "headers": ["src/guest_types.h", "src/guest_globals.h"],
+  "hook_catalog": "analysis/maps/hookpoints.tsv",
+  "extra_structs": "struct PartyMember { uint32_t max_hp; uint8_t unk_04[0x20]; uint32_t hp; uint8_t unk_28[0xE]; uint8_t attack_cache; uint8_t defense; uint8_t magick_resist; uint8_t unk_39; uint8_t evade_3a; uint8_t evade_3b; uint8_t unk_3c; uint8_t evade_3d; uint8_t unk_3e[2]; uint32_t status; uint8_t unk_44[0x14]; uint16_t weapon_id; uint16_t offhand_id; uint8_t unk_5c[0x16C]; };\nstatic_assert(offsetof(PartyMember, hp) == 0x24); static_assert(offsetof(PartyMember, attack_cache) == 0x36); static_assert(offsetof(PartyMember, status) == 0x40); static_assert(offsetof(PartyMember, weapon_id) == 0x58); static_assert(sizeof(PartyMember) == 0x1C8);\nstruct Task { uint64_t handler; uint8_t unk_08[0x38]; uint32_t flags; uint8_t unk_44[0x5E]; uint8_t active; uint8_t unk_a3[0x7D]; };\nstatic_assert(offsetof(Task, flags) == 0x40); static_assert(offsetof(Task, active) == 0xA2); static_assert(sizeof(Task) == 0x120);",
+  "tables": [
+    {"name": "Party", "base": "0x21B2938", "stride": "0x1C8", "count": 14, "struct": "PartyMember",
+     "columns": ["max_hp", "hp", "status", "attack_cache", "defense", "magick_resist", "weapon_id", "offhand_id"],
+     "show_if_all": [{"field": "max_hp", "min": 1, "max": 100000}],
+     "index_names": {"0": "Vaan", "1": "Ashe", "2": "Fran", "3": "Balthier", "4": "Basch", "5": "Penelo", "13": "guest"}},
+    {"name": "Tasks", "base_ptr": "0x208EA58", "stride": "0x120", "count": 112, "struct": "Task",
+     "columns": ["handler", "flags", "active"], "hex_columns": ["handler", "flags"],
+     "show_if_any": [{"field": "flags", "mask": "0x4000"}, {"field": "active", "nonzero": true}],
+     "handler_field": "handler"}
+  ],
+  "watch": [
+    {"name": "Camera", "globals": ["kView", "kCameraWorld", "kRenderView"]},
+    {"name": "Frame timing", "globals": ["kFramesPerTick", "kFramesPerTickF", "kFrameTimeScale", "kStep30HzFlag", "kFps60Flag", "kTicks", "kFrameMode"]}
+  ],
+  "maps": {"table_va": "0x1EE23A0", "entry_size": 24, "max": 1536, "path_contains": "plan_map"},
+  "warp": "ffxii"
+}

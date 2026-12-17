@@ -13,9 +13,15 @@ fn main() {
         Some("symbols") => gtx_symbols::run(rest),
         Some("importwatch") => gtx_importwatch::run(rest),
         Some("framegraph") => gtx_framegraph::run(rest),
+<<<<<<< HEAD
         Some("farm") => gtx_farm::run(rest),
         _ => {
             eprintln!("usage: gtx <hooks-audit|perfdiff|savediff|modlint|scenario|lifter-diff|oracle-fuzz|symbols|importwatch|framegraph|farm> [args]\nevery tool prints JSON on stdout; exit 0 pass, 1 findings, 2 bad usage; --game FILE.json picks the game adapter");
+=======
+        Some("inspector") => gtx_inspector::run(rest),
+        _ => {
+            eprintln!("usage: gtx <hooks-audit|perfdiff|savediff|modlint|scenario|lifter-diff|oracle-fuzz|symbols|importwatch|framegraph|inspector> [args]\nevery tool prints JSON on stdout; exit 0 pass, 1 findings, 2 bad usage; --game FILE.json picks the game adapter");
+>>>>>>> refs/heads/claude/gtx-inspector-6a4992
             gtx_core::USAGE
         }
     };
