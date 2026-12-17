@@ -265,3 +265,8 @@ Disassembles `sh-<stage>-<hash>.dxbc` blobs (`FFXII_D3D_DUMP_SHADERS=1` writes t
 the pass log's `vs`/`ps` columns) with the system `d3dcompiler_47.dll`, fxc style with instruction
 numbers. A directory prints line counts, or writes `<name>.dxbc.txt` files with `--out`; `--grep`
 keeps only shaders whose listing contains the text (e.g. a constant buffer or `discard`).
+
+The dev port serves one connection at a time, so never hold a `Client` open while another
+connection needs the game (`scenario` connects per shot). MCP tools added: `shot_tools` (bars, diff,
+strip, sheet, passes, dxbc, recap with a CLI-style `args` list) and `game_scenario`. Copy the game exe to
+`A:/AI/ffxii-win/tooling-bin/` and point `FFXII_DEV_EXE` there; do not run lane exes.

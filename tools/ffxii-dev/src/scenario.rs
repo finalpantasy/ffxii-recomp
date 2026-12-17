@@ -147,6 +147,7 @@ pub fn run(port: u16, args: &[String]) -> Result<String, String> {
         }
         eprintln!("ready after {} s", t0.elapsed().as_secs());
         std::thread::sleep(Duration::from_secs(pre));
+        // The dev port serves one connection at a time: connect per command, never hold one.
         let mut c = Client::connect(port)?;
         if let Some(s) = story {
             c.lua(&format!("ffxii.write_u16({story_addr}, {s}); return 1"))?;
@@ -155,19 +156,23 @@ pub fn run(port: u16, args: &[String]) -> Result<String, String> {
             let r = c.lua(code)?;
             eprintln!("lua: {}", r.trim_end());
         }
+        drop(c);
         let mut warp = None;
         if let Some(m) = &map {
             let (mh, ent) = m.split_once(':').unwrap_or((m.as_str(), "0"));
             let mid = u32::from_str_radix(mh.trim_start_matches("0x"), 16).map_err(|_| "bad --map")?;
             let ent: u32 = ent.parse().map_err(|_| "bad entrance")?;
-            let mut wc = Client::connect(port)?;
-            warp = Some(std::thread::spawn(move || walk::warp_any(&mut wc, mid, ent, false, false)));
+            warp = Some(std::thread::spawn(move || {
+                let mut wc = Client::connect(port)?;
+                walk::warp_any(&mut wc, mid, ent, false, false)
+            }));
         }
         let mut made = Vec::new();
         for k in 1..=shots {
             std::thread::sleep(Duration::from_secs(gap));
             let p = run.join(format!("s{k}.png"));
-            match shot(&mut c, &p, scale) {
+            let r = Client::connect(port).and_then(|mut c| shot(&mut c, &p, scale));
+            match r {
                 Ok(_) => made.push(p),
                 Err(e) => eprintln!("shot {k}: {e}"),
             }
