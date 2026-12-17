@@ -27,8 +27,9 @@ pub const HELP: &str = "scenario <name> --base <data dir> [options]
   --preset NAME   a named setup (list below); your other flags override it, and --base defaults to FFXII_SCEN_BASE
                   or A:/AI/ffxii-win/lanes/coverage-run/data-029
   --orbit S       after the warp, hold the right stick S seconds (negative turns the other way) before the shots
+  --orbit-deg D   after the warp wait 9 s, then turn the camera D degrees (closed loop on the camera yaw)
   presets: party (Golmore, story 1700), field (map 3F0, story 3000), late (map 29C, story 5500),
-           zoom (party, FFXII_FOV=0.5), face (zoom plus a 10 s right-stick camera turn, about 25 degrees: a 3/4 view, not a front view)
+           zoom (party, FFXII_FOV=0.5), face (zoom and the camera turned 180 degrees to the front of the party)
 Writes s1.png.. and strip.png into the run folder; prints their paths.";
 
 fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
@@ -94,6 +95,7 @@ pub fn run(port: u16, args: &[String]) -> Result<String, String> {
     let mut keep = false;
     let (mut capture_at, mut shaders) = (None::<f64>, false);
     let mut orbit = 0.0f64;
+    let mut orbit_deg = 0.0f64;
     let mut i = 1;
     while i < args.len() {
         let flag = args[i].as_str();
@@ -114,6 +116,7 @@ pub fn run(port: u16, args: &[String]) -> Result<String, String> {
             "--base" => base = Some(v),
             "--map" => map = Some(v),
             "--orbit" => orbit = v.parse::<f64>().map_err(|_| "bad --orbit")?,
+            "--orbit-deg" => orbit_deg = v.parse::<f64>().map_err(|_| "bad --orbit-deg")?,
             "--story" => story = Some(num(&v)? as u32),
             "--story-addr" => story_addr = v,
             "--shots" => shots = num(&v)? as u32,
@@ -170,7 +173,7 @@ pub fn run(port: u16, args: &[String]) -> Result<String, String> {
             if t0.elapsed() > Duration::from_secs(150) {
                 return Err(format!("never saw \"{wait}\" in {} after 150 s", log.display()));
             }
-            std::thread::sleep(Duration::from_secs(2));
+            std::thread::sleep(Duration::from_secs(if orbit_deg != 0.0 { 9 } else { 2 }));
         }
         eprintln!("ready after {} s", t0.elapsed().as_secs());
         std::thread::sleep(Duration::from_secs(pre));
@@ -195,15 +198,19 @@ pub fn run(port: u16, args: &[String]) -> Result<String, String> {
             }));
         }
         let mut warp_res = None;
-        if orbit != 0.0 {
+        if orbit != 0.0 || orbit_deg != 0.0 {
             // turn the camera with the right stick once the warp has landed (face close-ups)
             if let Some(h) = warp.take() {
                 warp_res = Some(h.join());
             }
-            std::thread::sleep(Duration::from_secs(2));
+            std::thread::sleep(Duration::from_secs(if orbit_deg != 0.0 { 9 } else { 2 }));
             let mut c = Client::connect(port)?;
-            c.req(&format!("pad 0 0 0 {} 0", if orbit > 0.0 { 32767 } else { -32767 }), None)?;
-            std::thread::sleep(Duration::from_secs_f64(orbit.abs()));
+            if orbit_deg != 0.0 {
+                orbit_to(&mut c, orbit_deg)?;
+            } else {
+                c.req(&format!("pad 0 0 0 {} 0", if orbit > 0.0 { 32767 } else { -32767 }), None)?;
+                std::thread::sleep(Duration::from_secs_f64(orbit.abs()));
+            }
             c.req("pad 0 0 0 0 0", None)?;
             drop(c);
             std::thread::sleep(Duration::from_secs(1));
@@ -277,7 +284,7 @@ const PRESETS: &[(&str, &[&str])] = &[
     ("field", &["--map", "3F0:0", "--story", "3000"]),
     ("late", &["--map", "29C:0", "--story", "5500"]),
     ("zoom", &["--map", "1BF:2", "--story", "1700", "--env", "FFXII_FOV=0.5"]),
-    ("face", &["--map", "1BF:2", "--story", "1700", "--env", "FFXII_FOV=0.5", "--orbit", "10"]),
+    ("face", &["--map", "1BF:2", "--story", "1700", "--env", "FFXII_FOV=0.5", "--orbit-deg", "180"]),
 ];
 
 /// `--preset NAME` becomes the preset's flags placed right after the scenario name, so flags the user
@@ -312,4 +319,40 @@ fn expand_presets(args: &[String]) -> Result<Vec<String>, String> {
     }
     out.extend(later);
     Ok(out)
+}
+
+/// Hold the right stick until the camera (world matrix at 0x20975A0) has turned `deg` degrees.
+fn orbit_to(c: &mut Client, deg: f64) -> Result<(), String> {
+    let yaw = |c: &mut Client| -> Result<f64, String> {
+        let h = c.req("read 0x20975A0 64", None)?;
+        let h = h.trim();
+        if h.len() < 128 {
+            return Err(format!("camera read: {h}"));
+        }
+        let f = |i: usize| -> f32 {
+            let b: Vec<u8> = (0..4).map(|k| u8::from_str_radix(&h[(i * 4 + k) * 2..(i * 4 + k) * 2 + 2], 16).unwrap_or(0)).collect();
+            f32::from_le_bytes([b[0], b[1], b[2], b[3]])
+        };
+        Ok((f(8) as f64).atan2(f(10) as f64).to_degrees())
+    };
+    let y0 = yaw(c)?;
+    let dir = if deg > 0.0 { 32767 } else { -32767 };
+    c.req(&format!("pad 0 0 0 {dir} 0"), None)?;
+    let t = Instant::now();
+    let mut turned = 0.0;
+    let mut last = y0;
+    while t.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(100));
+        let y = yaw(c)?;
+        let mut d = y - last;
+        while d > 180.0 { d -= 360.0 }
+        while d < -180.0 { d += 360.0 }
+        turned += d;
+        last = y;
+        if turned.abs() >= deg.abs() - 6.0 {
+            break;
+        }
+    }
+    eprintln!("orbit: turned {turned:.0} degrees in {:.1} s", t.elapsed().as_secs_f64());
+    Ok(())
 }
