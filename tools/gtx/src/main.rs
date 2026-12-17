@@ -13,8 +13,9 @@ fn main() {
         Some("symbols") => gtx_symbols::run(rest),
         Some("importwatch") => gtx_importwatch::run(rest),
         Some("framegraph") => gtx_framegraph::run(rest),
+        Some("evscript") => gtx_evscript::run(rest),
         _ => {
-            eprintln!("usage: gtx <hooks-audit|perfdiff|savediff|modlint|scenario|lifter-diff|oracle-fuzz|symbols|importwatch|framegraph> [args]\nevery tool prints JSON on stdout; exit 0 pass, 1 findings, 2 bad usage; --game FILE.json picks the game adapter");
+            eprintln!("usage: gtx <hooks-audit|perfdiff|savediff|modlint|scenario|lifter-diff|oracle-fuzz|symbols|importwatch|framegraph|evscript> [args]\nevery tool prints JSON on stdout; exit 0 pass, 1 findings, 2 bad usage; --game FILE.json picks the game adapter");
             gtx_core::USAGE
         }
     };

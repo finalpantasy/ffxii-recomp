@@ -78,6 +78,7 @@ name = "gtx"
 version = "0.1.0"
 dependencies = [
  "gtx-core",
+ "gtx-evscript",
  "gtx-framegraph",
  "gtx-hooks-audit",
  "gtx-importwatch",
@@ -94,6 +95,14 @@ dependencies = [
 name = "gtx-core"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "gtx-evscript"
+version = "0.1.0"
+dependencies = [
+ "gtx-core",
  "serde_json",
 ]
 
