@@ -42,6 +42,8 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "required": ["op"], "properties": {"op": {"enum": ["warp", "tp", "walkto", "npcs", "find", "talk"]}, "map": {"type": "string"}, "id": {"type": "string"}, "open": {"type": "boolean"}, "shot": {"type": "string"}, "ent": {"type": "integer"}, "armed": {"type": "boolean"}, "slow": {"type": "boolean"}, "x": {"type": "number"}, "z": {"type": "number"}, "tol": {"type": "number"}, "secs": {"type": "number"}, "lo": {"type": "string"}, "hi": {"type": "string"}, "hex": {"type": "string"}, "align": {"type": "integer"}, "port": port}}}
         ,{"name": "shot_tools", "description": "Offline analysis of shots, dumps, logs and shaders (no running game needed). op bars: black letterbox rows/columns and content aspect of image files. diff: two same-size images, mean error, PSNR, changed box, optional diff PNG (args: a b --out d.png). strip: labeled contact sheet of a folder or list of PNG/PPM shots. sheet: labeled contact sheet of rt-*.ppm render-target dumps (--log game.log). passes: the [passlog] pass table from a game log (--frame N --detail --ps HASH). dxbc: disassemble sh-*.dxbc shader dumps (--grep TEXT, --out DIR). recap: what changed/checked/open from a Claude Code transcript .jsonl. args is the CLI argument list, e.g. [\"s1.png\", \"s2.png\", \"--out\", \"d.png\"].",
          "inputSchema": {"type": "object", "required": ["op", "args"], "properties": {"op": {"enum": ["bars", "texmap", "texcheck", "datadiff", "classic", "nexus", "bench", "texpack", "pbrmaps", "phyre", "timeline", "barscan", "diff", "regress", "strip", "sheet", "passes", "dxbc", "shaders", "recap"]}, "args": {"type": "array", "items": {"type": "string"}}}}},
+        {"name": "hook_points", "description": "The hook point catalog (analysis/maps/hookpoints.tsv): every lifted function entry, probe, replace, crt line, dispatch target, task handler, named global and known label. op search: text in names, notes or addresses (query). info: one address (va): its row, containing function, other points in it, nearby probes. list: all rows of one kind (kind: entry, probe, replace, crt, dispatch, task, global, known). add: append `hook <va> <name>` to analysis/maps/lifter.manifest (va, name, optional why); it must be an instruction start inside a lifted function with no probe yet. add changes a file and needs confirm=true; dry_run=true shows the line without writing; after add run `bash tools/relift.sh`.",
+         "inputSchema": {"type": "object", "required": ["op"], "properties": {"op": {"enum": ["search", "info", "list", "add"]}, "query": {"type": "string"}, "va": {"type": "string"}, "kind": {"type": "string"}, "name": {"type": "string"}, "why": {"type": "string"}, "limit": {"type": "integer"}, "dry_run": {"type": "boolean"}, "confirm": {"type": "boolean"}}}},
         {"name": "game_scenario", "description": "Run a whole scenario: copy a base data folder, start the hidden muted game with quick start, optionally write a story value and warp to a map, take a shot series, stop the game, build strip.png. Blocks for minutes. args is the CLI list: [name, --base, dir, --map, 1BF:2, --story, N, --shots, 12, --gap, 3, ...]; [name, --help] lists options. Needs FFXII_DEV_EXE and FFXII_GAME_DIR.",
          "inputSchema": {"type": "object", "required": ["args"], "properties": {"args": {"type": "array", "items": {"type": "string"}}, "port": port}}}
     ])
@@ -99,6 +101,22 @@ fn call(name: &str, a: &Value, default_port: u16) -> Result<Value, String> {
                 "dxbc" => crate::dxbc::run(&v),
                 "shaders" => crate::dxbc::shaders(&v),
                 "recap" => crate::recap::run(&v),
+                o => Err(format!("unknown op {o}")),
+            }.map(text);
+        }
+        "hook_points" => {
+            let lim = a["limit"].as_u64().unwrap_or(60) as usize;
+            return match a["op"].as_str().unwrap_or("") {
+                "search" => crate::hookpoints::search(a["query"].as_str().ok_or("query is required")?, lim),
+                "info" => crate::hookpoints::info(a["va"].as_str().ok_or("va is required")?),
+                "list" => crate::hookpoints::list(a["kind"].as_str().ok_or("kind is required")?, lim),
+                "add" => {
+                    let dry = a["dry_run"].as_bool().unwrap_or(false);
+                    if !dry && a["confirm"].as_bool() != Some(true) {
+                        return Err("add edits analysis/maps/lifter.manifest: pass confirm=true (or dry_run=true to preview)".into());
+                    }
+                    crate::hookpoints::add_args(a["va"].as_str().ok_or("va is required")?, a["name"].as_str().ok_or("name is required")?, a["why"].as_str(), dry)
+                }
                 o => Err(format!("unknown op {o}")),
             }.map(text);
         }
