@@ -181,3 +181,59 @@ pub fn run(args: &[String]) -> Result<String, String> {
     }
     Ok(o)
 }
+
+pub const DIFF_HELP: &str = "texdiff <name> --mods <mods root> [scenario flags, e.g. --preset face --shots 3]
+  Runs the scenario twice, with an empty mods folder (<name>-base) and with <mods root> (<name>-mod,
+  FFXII_TEX_LOG=1), then diffs shot k of one against shot k of the other into <root>/<name>-diff/dK.png and
+  prints the change per shot plus how many replacements the game applied. The first seconds after a warp show a
+  fade and a glow, so use --gap 5 or more and compare later shots. Animation makes a few percent
+  differ even without a mod, so read the box and amplified image, not only the percentage.";
+
+pub fn texdiff(port: u16, args: &[String]) -> Result<String, String> {
+    if args.is_empty() || args[0] == "--help" {
+        return Ok(format!("{DIFF_HELP}\n"));
+    }
+    let name = args[0].clone();
+    let root = std::env::var("FFXII_SCEN_ROOT").unwrap_or_else(|_| "A:/AI/ffxii-win/lanes/scenarios".into());
+    let (mut mods, mut pass) = (None::<String>, Vec::<String>::new());
+    let mut i = 1;
+    let mut root = root;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--mods" => { mods = args.get(i + 1).cloned(); i += 1 }
+            "--root" => { root = args.get(i + 1).cloned().ok_or("--root needs a value")?; pass.push("--root".into()); pass.push(root.clone()); i += 1 }
+            a => pass.push(a.to_string()),
+        }
+        i += 1;
+    }
+    let mods = mods.ok_or("texdiff: --mods <mods root> is required")?;
+    let empty = format!("{root}/{name}-nomods");
+    std::fs::create_dir_all(&empty).map_err(|e| e.to_string())?;
+    let mut o = String::new();
+    for (suffix, dir, log) in [("base", empty.clone(), false), ("mod", mods.clone(), true)] {
+        let mut a = vec![format!("{name}-{suffix}")];
+        a.extend(pass.iter().cloned());
+        a.push("--env".into());
+        a.push(format!("FFXII_MODS_DIR={dir}"));
+        if log {
+            a.push("--env".into());
+            a.push("FFXII_TEX_LOG=1".into());
+        }
+        let r = crate::scenario::run(port, &a).map_err(|e| format!("{suffix} run: {e}"))?;
+        o.push_str(&format!("{suffix}: {}\n", r.lines().last().unwrap_or("")));
+    }
+    let out_dir = format!("{root}/{name}-diff");
+    std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+    for k in 1.. {
+        let (a, b) = (format!("{root}/{name}-base/s{k}.png"), format!("{root}/{name}-mod/s{k}.png"));
+        if !Path::new(&a).exists() || !Path::new(&b).exists() {
+            break;
+        }
+        let r = crate::analysis::diff(&[a, b, "--out".into(), format!("{out_dir}/d{k}.png")]);
+        o.push_str(&format!("shot {k}: {}\n", r.unwrap_or_else(|e| e).trim_end()));
+    }
+    let lg = std::fs::read(format!("{root}/{name}-mod/dev-{port}.log")).unwrap_or_default();
+    let n = String::from_utf8_lossy(&lg).matches("[tex] ").filter(|_| true).count();
+    o.push_str(&format!("game log: {n} [tex] lines in {root}/{name}-mod/dev-{port}.log\ndiffs in {out_dir}\n"));
+    Ok(o)
+}

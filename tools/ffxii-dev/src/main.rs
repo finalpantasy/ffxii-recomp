@@ -55,6 +55,7 @@ Frame capture (offline, no game needed):
   texmap <root> [--dump DIR] [--out texmap.tsv]  engine texture hash of every .dds.phyre (texmap --help)
   texmap coverage <root> --base DATA --dump DIR [--runs MAP@STORY,..]  scenario runs with a texture dump, coverage per character
   texcheck <mod dir> --map texmap.tsv [--log game.log]  validate a mod's textures (hash, format, mips, applied in a run)
+  texdiff <name> --mods DIR [scenario flags]  run a scenario without and with a mods folder, diff the shots
   texpack <png> <orig.dds.phyre> --mod DIR | --masters DIR --orig DIR --mod DIR  pack a texture mod (texpack --help)
   regress <baseline dir> <new dir> [--max-changed 1.0] [--min-psnr 35] [--out r.png] [--bless]
                                compare two shot series by file name; PASS or FAIL, failing pairs as a sheet
@@ -670,6 +671,7 @@ fn main() {
         "texpack" => texpack::run(&args),
         "texmap" => texmap::run_p(port, &args),
         "texcheck" => texcheck::run(&args),
+        "texdiff" => texcheck::texdiff(port, &args),
         "phyre" => phyre::run(&args),
         "timeline" => logtl::run(&args),
         "barscan" => analysis::barscan(&args),
