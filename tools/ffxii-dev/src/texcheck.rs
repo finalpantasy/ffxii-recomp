@@ -117,7 +117,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
     let mut files = Vec::new();
     collect(&root, &mut files);
     let (mut ok, mut warn, mut fail) = (0, 0, 0);
-    let mut seen: HashMap<String, String> = HashMap::new();
+    let mut seen: HashMap<String, PathBuf> = HashMap::new();
     let mut o = String::new();
     let mut mine = HashSet::new();
     for f in &files {
@@ -130,8 +130,13 @@ pub fn run(args: &[String]) -> Result<String, String> {
         } else if stem.len() > 16 && !stem[16..].starts_with('_') {
             problems.push((true, "name must be <hash>.dds or <hash>_<anything>.dds".into()));
         }
-        if let Some(prev) = seen.insert(hash.clone(), name.clone()) {
-            problems.push((true, format!("second file for hash {hash} (also {prev}); only one is used")));
+        if let Some(prev) = seen.insert(hash.clone(), f.clone()) {
+            let pn = prev.file_name().unwrap().to_string_lossy().into_owned();
+            if std::fs::read(&prev).ok() == std::fs::read(f).ok() {
+                problems.push((false, format!("same hash as {pn} with identical contents (originals share pixels; harmless)")));
+            } else {
+                problems.push((true, format!("second file for hash {hash} with different contents (also {pn}); only one is used")));
+            }
         }
         mine.insert(hash.clone());
         let mut desc = String::new();

@@ -19,7 +19,7 @@ texpack --masters <dir> --orig <original root> --mod <mod dir> [--srgb] [--bc7-n
   Whole-folder mode: <masters>/<cNNNN>/<base>/legacy_color.png (and normal.png, spec.png) are packed for
   <orig>/**/<cNNNN>/tex/<base>.dds.phyre (and <base>_n / <base>_spec). Existing outputs newer than their
   PNG are skipped, as are color masters identical to the original.
-Options: --init-mod <id> writes <mod>/mod.ini (id, name, version, priority 10, enabled 1) if missing.
+Options: --jobs N texconv processes at once (3), --cpu forces the CPU encoder (default uses texconv's DirectCompute GPU path), --init-mod <id> writes <mod>/mod.ini (id, name, version, priority 10, enabled 1) if missing.
 FFXII_TEXCONV overrides the texconv.exe path.";
 
 fn find_phyre(orig: &Path, chr: &str, name: &str) -> Option<PathBuf> {
@@ -41,6 +41,7 @@ fn find_phyre(orig: &Path, chr: &str, name: &str) -> Option<PathBuf> {
 
 struct Opts {
     srgb: bool,
+    cpu: bool,
     bc7_normal: bool,
 }
 
@@ -59,13 +60,17 @@ fn pack_one(png: &Path, phyre: &Path, modroot: &Path, kind: Option<&str>, o: &Op
     let outdir = modroot.join("textures");
     std::fs::create_dir_all(&outdir).map_err(|e| e.to_string())?;
     let stem = format!("{hash:016X}_{base}");
-    let tmp = std::env::temp_dir().join(format!("ffxii-dev-texpack-{}", std::process::id()));
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let tmp = std::env::temp_dir().join(format!("ffxii-dev-texpack-{}-{}", std::process::id(), SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
     let tmp_png = tmp.join(format!("{stem}.png"));
     std::fs::copy(png, &tmp_png).map_err(|e| format!("{}: {e}", png.display()))?;
     let exe = std::env::var("FFXII_TEXCONV").unwrap_or_else(|_| DEFAULT_TEXCONV.into());
     let mut c = Command::new(&exe);
-    c.args(["-nologo", "-y", "-m", "0", "-f", fmt, "-nogpu", "-dx10", "-o"]).arg(&outdir);
+    c.args(["-nologo", "-y", "-m", "0", "-f", fmt, "-dx10", "-o"]).arg(&outdir);
+    if o.cpu {
+        c.arg("-nogpu");
+    }
     if o.srgb {
         c.arg("-srgbi");
     }
@@ -84,7 +89,8 @@ pub fn run(args: &[String]) -> Result<String, String> {
         return Ok(format!("{HELP}\n"));
     }
     let (mut modroot, mut kind, mut masters, mut orig, mut init) = (None::<String>, None::<String>, None::<String>, None::<String>, None::<String>);
-    let mut o = Opts { srgb: false, bc7_normal: false };
+    let mut o = Opts { srgb: false, cpu: false, bc7_normal: false };
+    let mut jobs_n = 3usize;
     let mut pos = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -96,6 +102,8 @@ pub fn run(args: &[String]) -> Result<String, String> {
             "--orig" => { orig = v; i += 1 }
             "--init-mod" => { init = v; i += 1 }
             "--srgb" => o.srgb = true,
+            "--cpu" => o.cpu = true,
+            "--jobs" => { jobs_n = v.and_then(|s| s.parse().ok()).ok_or("--jobs needs a number")?; i += 1 }
             "--bc7-normal" => o.bc7_normal = true,
             a => pos.push(a.to_string()),
         }
@@ -114,6 +122,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
     if let Some(m) = masters {
         let orig = PathBuf::from(orig.ok_or("texpack: --orig <original root> is required with --masters")?);
         let (mut done, mut skipped, mut unchanged, mut missing) = (0, 0, 0, Vec::new());
+        let mut todo: Vec<(PathBuf, PathBuf, &str)> = Vec::new();
         let mut chars: Vec<_> = std::fs::read_dir(&m).map_err(|e| format!("{m}: {e}"))?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
         chars.sort();
         for cdir in chars {
@@ -151,10 +160,27 @@ pub fn run(args: &[String]) -> Result<String, String> {
                             }
                         }
                     }
-                    pack_one(&src, &ph, &modroot, Some(k), &o)?;
-                    done += 1;
+                    todo.push((src, ph, k));
                 }
             }
+        }
+        let queue = std::sync::Mutex::new(todo.into_iter());
+        let errs = std::sync::Mutex::new(Vec::<String>::new());
+        let cnt = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..jobs_n.max(1) {
+                s.spawn(|| loop {
+                    let Some((src, ph, k)) = queue.lock().unwrap().next() else { break };
+                    match pack_one(&src, &ph, &modroot, Some(k), &o) {
+                        Ok(_) => { cnt.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
+                        Err(e) => errs.lock().unwrap().push(e),
+                    }
+                });
+            }
+        });
+        done += cnt.load(std::sync::atomic::Ordering::Relaxed);
+        for e in errs.lock().unwrap().iter() {
+            out.push_str(&format!("ERROR {e}\n"));
         }
         out.push_str(&format!("{done} textures packed, {skipped} up to date, {unchanged} unchanged from the original (not packed), {} without an original\n", missing.len()));
         for m in missing.iter().take(8) {
