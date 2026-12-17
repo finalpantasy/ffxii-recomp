@@ -112,6 +112,7 @@ The aim is that nothing in the game is fixed. Mods live in `mods/` beside the ex
 | What you want to change | How |
 |---|---|
 | Any file in the game (models, textures, maps, music, movies, scripts) | Put a loose file at its archive path in your mod's `files/` folder. Priorities, `requires`, `conflicts`, hot reload with `--mods-watch`. |
+| Textures, at any size or format | Drop DDS files named by texture hash in your mod's `textures/` folder (`<hash>.dds` or `<hash>_<name>.dds`; BC1-BC7 or RGBA, own mips). Run once with `FFXII_TEX_DUMP=<dir>` to get each texture's hash; the higher-ranked mod wins a hash. |
 | Text: dialogue, menus, help, item and enemy names | Patch single strings with `patch/<file>.txt` (`key = text`). Several mods editing the same file merge string by string. |
 | Game data: weapons, armor, stats, abilities, loot tables | Patch single record fields (`=`, `+=`, `*=`, set-if-original). Overlaps merge field by field; `--mods-list` reports each one. |
 | Game logic: damage formulas, AI, battle rules, events, menus | Hook, wrap or replace any lifted function from a Luau script, a WebAssembly module or a native DLL. Read and write all game memory through named globals and typed structs, and call game functions. |

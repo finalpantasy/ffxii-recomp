@@ -113,6 +113,10 @@ The report labels each overlap:
 
 The report (`mods-report.txt`, `--mods-list`) has a `merge <path>` block for each merged file. A line naming a record that does not exist or a field past the record's end is skipped and reported. `--mods-list` exits 1 on a patch line it could not apply.
 
+## Textures
+
+A mod can replace any texture the game uploads, without touching the archive. Put DDS files in `<mod>/textures/`, named `<hash>.dds` or `<hash>_<any name>.dds`. A replacement may be any size (higher resolution is the point), BC1-BC7 or uncompressed RGBA, with its own mips. The hash is XXH64 of the texture's first mip and its format and size; run the game once with `FFXII_TEX_DUMP=<dir>` to write every texture it uploads as `<hash>.dds` plus an `index.tsv`, then edit the ones you want. Enabled mods' `textures/` folders are searched highest rank first, and toggling a mod in the Mods menu updates the set. `FFXII_TEX_LOG=1` logs each replacement. Character textures map to their archive files (`artdata/chr/.../tex/*.dds.phyre`) because the archive's mip-0 pixels are the hashed bytes.
+
 ## WebAssembly modules
 
 `wasm = a.wasm, lib/b.wasm` in `mod.ini` loads sandboxed WebAssembly modules (paths inside the mod folder; a `.wat` text file also works). The index checks that each file exists and lists it in `mods-report.txt` and `--mods-list`, which exits 1 when one is missing. The game runs the modules in Wasmtime 51, compiled to native code at load, and logs `[wasm] <id>: N modules (Wasmtime 51.0.0)`. A build configured without `FFXII_WASMTIME_DIR` logs `not loaded` instead and runs without them.

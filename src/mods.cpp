@@ -16,6 +16,7 @@
 //   00215110 Read(reader, dst, len) -> bytes read; does not move the position
 //   002150D0 Release(reader): hands the reader back to its archive
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -40,6 +41,11 @@
 #include "runtime/platform.h"
 #include "x86/lifted.h"
 #include "x86/runtime.h"
+// SwARc win32/texture_override.h (not on this target's include path).
+namespace recomp::hle {
+void D3d11AddTextureDir(const char* dir);
+void D3d11ClearTextureDirs();
+}  // namespace recomp::hle
 
 namespace recomp::gen {
 void f_0019AEE0_lifted(::recomp::Ctx& c);
@@ -105,6 +111,24 @@ uint64_t FileSize(std::FILE* f) {
 #endif
 }
 
+// Hands each enabled mod's <root>/textures folder to the D3D11 texture loader, highest-ranked
+// first (SwARc texture_override.h: <hash>.dds replacements, any size or format).
+void SyncTextureDirs(const ffxii::mods::Index& index) {
+  std::vector<const ffxii::mods::ModInfo*> on;
+  for (const ffxii::mods::ModInfo& m : index.mods)
+    if (m.enabled && !m.root.empty()) on.push_back(&m);
+  std::sort(on.begin(), on.end(), [](auto* a, auto* b) { return a->rank < b->rank; });
+  recomp::hle::D3d11ClearTextureDirs();
+  std::error_code ec;
+  for (const ffxii::mods::ModInfo* m : on) {
+    const std::string dir = m->root + "/textures";
+    if (std::filesystem::is_directory(dir, ec)) {
+      recomp::hle::D3d11AddTextureDir(dir.c_str());
+      std::fprintf(stderr, "[mods] %s: textures from %s\n", m->id.c_str(), dir.c_str());
+    }
+  }
+}
+
 // Scans g_root, merges mod text, logs the report and writes mods-report.txt.
 ffxii::mods::Index BuildIndex(ffxii::text::ModTextMerges& text) {
   const char* d = recomp::Env("MODS_DISABLE");
@@ -152,6 +176,7 @@ ffxii::mods::Index BuildIndex(ffxii::text::ModTextMerges& text) {
     std::fputs(rep.c_str(), f);
     std::fclose(f);
   }
+  SyncTextureDirs(index);
   return index;
 }
 
