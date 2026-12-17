@@ -292,3 +292,16 @@ ffxii-dev shaders <dir> [--log game.log] [--hash H] [--sort size|draws]
   discard counts and, with `--log`, the passes (and draw counts) of the logged frame that use each hash;
   `--hash` prints one disassembly.
 All three are also in the MCP server (`regress` and `shaders` under `shot_tools`; capture options through `game_scenario`).
+
+## Bar scan and log timeline
+
+```
+ffxii-dev barscan <dir|img...> [--thresh 12] [--min-bar 4] [--match s]
+ffxii-dev timeline <game.log> [--all]
+```
+
+`barscan` runs `bars` over a series in natural file order (s2 before s10), marks every change with `*` and
+names the first shot with bars of `--min-bar`+ rows at top and bottom and the first one clear again. A 4:3
+window around a 16:9 picture counts as bars, so judge against the window shape.
+`timeline` turns a run log into events (with the last known second from `[quick] ... at X s` and shot lines),
+the frame rate between shots, fatal/unimplemented lines and the top warnings.

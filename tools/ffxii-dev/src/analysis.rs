@@ -321,3 +321,102 @@ pub fn regress(args: &[String]) -> Result<String, String> {
     }
     Ok(format!("{} ({} of {} shots failed)\n{report}", if fails == 0 { "PASS" } else { "FAIL" }, fails, base.len()))
 }
+
+fn edges(im: &Img, thresh: u8) -> Option<(usize, usize, usize, usize)> {
+    let row_dark = |y: usize| (0..im.w).filter(|&x| lum_max(im, x, y) > thresh).count() * 200 <= im.w;
+    let col_dark = |x: usize| (0..im.h).filter(|&y| lum_max(im, x, y) > thresh).count() * 200 <= im.h;
+    let top = (0..im.h).take_while(|&y| row_dark(y)).count();
+    if top == im.h {
+        return None;
+    }
+    let bot = (0..im.h).rev().take_while(|&y| row_dark(y)).count();
+    let left = (0..im.w).take_while(|&x| col_dark(x)).count();
+    let right = (0..im.w).rev().take_while(|&x| col_dark(x)).count();
+    Some((top, bot, left, right))
+}
+
+/// `barscan <dir|img...> [--thresh 12] [--min-bar 4] [--match s]`: letterbox bars over a shot
+/// series in file order (natural number order, so s2 comes before s10). Prints one line per shot
+/// (a "*" marks a change in the bars) and a summary naming the first shot with bars of at least
+/// --min-bar rows at top and bottom, and the first one without after that.
+pub fn barscan(args: &[String]) -> Result<String, String> {
+    let (mut thresh, mut min_bar, mut pat) = (12u8, 4usize, None::<String>);
+    let mut inputs = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let v = args.get(i + 1).cloned();
+        match args[i].as_str() {
+            "--thresh" => { thresh = v.and_then(|s| s.parse().ok()).ok_or("bad --thresh")?; i += 1 }
+            "--min-bar" => { min_bar = v.and_then(|s| s.parse().ok()).ok_or("bad --min-bar")?; i += 1 }
+            "--match" => { pat = v; i += 1 }
+            a => inputs.push(PathBuf::from(a)),
+        }
+        i += 1;
+    }
+    let mut files: Vec<PathBuf> = Vec::new();
+    for p in inputs {
+        if p.is_dir() {
+            let mut v: Vec<PathBuf> = std::fs::read_dir(&p)
+                .map_err(|e| format!("{}: {e}", p.display()))?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("png" | "ppm")))
+                .filter(|p| p.file_name().map_or(false, |n| n != "strip.png" && n != "sheet.png"))
+                .collect();
+            v.extend(Vec::new());
+            files.extend(v);
+        } else {
+            files.push(p);
+        }
+    }
+    if let Some(m) = &pat {
+        files.retain(|p| p.file_name().map_or(false, |n| n.to_string_lossy().contains(m.as_str())));
+    }
+    // Natural order: split names into text and number runs.
+    let key = |p: &PathBuf| -> Vec<(String, u64)> {
+        let n = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let (mut out, mut s, mut d) = (Vec::new(), String::new(), String::new());
+        for c in n.chars() {
+            if c.is_ascii_digit() {
+                d.push(c);
+            } else {
+                if !d.is_empty() {
+                    out.push((std::mem::take(&mut s), d.parse().unwrap_or(0)));
+                    d.clear();
+                }
+                s.push(c);
+            }
+        }
+        out.push((s, d.parse().unwrap_or(0)));
+        out
+    };
+    files.sort_by_key(|p| key(p));
+    if files.is_empty() {
+        return Err("barscan: usage: barscan <dir|img...> [--thresh 12] [--min-bar 4] [--match s]".into());
+    }
+    let (mut out, mut prev, mut first_bars, mut first_clear_after) = (String::new(), None, None::<String>, None::<String>);
+    for f in &files {
+        let im = load(f)?;
+        let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let e = edges(&im, thresh);
+        let mark = if prev.is_some() && prev != Some(e) { "*" } else { " " };
+        match e {
+            None => out.push_str(&format!("{mark} {name}: all black\n")),
+            Some((t, b, l, r)) => {
+                out.push_str(&format!("{mark} {name}: top {t} bottom {b} left {l} right {r}\n"));
+                let bars = t >= min_bar && b >= min_bar;
+                if bars && first_bars.is_none() {
+                    first_bars = Some(name.clone());
+                } else if !bars && first_bars.is_some() && first_clear_after.is_none() {
+                    first_clear_after = Some(name.clone());
+                }
+            }
+        }
+        prev = Some(e);
+    }
+    out.push_str(&match (first_bars, first_clear_after) {
+        (None, _) => format!("no shot has bars of {min_bar}+ rows at top and bottom\n"),
+        (Some(a), None) => format!("bars first appear at {a} and stay to the end\n"),
+        (Some(a), Some(b)) => format!("bars first appear at {a}, gone again at {b}\n"),
+    });
+    Ok(out)
+}

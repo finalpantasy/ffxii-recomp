@@ -6,6 +6,7 @@ mod cheat;
 mod mcp;
 mod analysis;
 mod dxbc;
+mod logtl;
 mod recap;
 mod scenario;
 mod sheet;
@@ -43,6 +44,9 @@ Frame capture (offline, no game needed):
   bars <img...> [--thresh 12]    letterbox: black rows/columns at each edge and the content rectangle
   diff <a> <b> [--out d.png] [--amp 8] [--thresh 8]
                                mean error, PSNR, % pixels changed, changed bounding box, amplified diff image
+  barscan <dir|img...> [--thresh 12] [--min-bar 4]
+                               letterbox bars across a shot series in natural order; marks changes, names the first shot with bars
+  timeline <game.log> [--all]    run log as events, frame rate between shots and problem lines
   regress <baseline dir> <new dir> [--max-changed 1.0] [--min-psnr 35] [--out r.png] [--bless]
                                compare two shot series by file name; PASS or FAIL, failing pairs as a sheet
   strip <dir|img...> [--match s] [--cols 4] [--cell 480] [--out f.png]
@@ -654,6 +658,8 @@ fn main() {
 
     let result: Result<String, String> = match cmd.as_str() {
         "bars" => analysis::bars(&args),
+        "timeline" => logtl::run(&args),
+        "barscan" => analysis::barscan(&args),
         "regress" => analysis::regress(&args),
         "diff" => analysis::diff(&args),
         "strip" => analysis::strip(&args),
