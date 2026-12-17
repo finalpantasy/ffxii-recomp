@@ -102,7 +102,7 @@ pub fn toggle_record(s: &mut Studio) {
 // ---------------- Outliners for the other rails
 
 pub fn row(ui: &mut egui::Ui, on: bool, label: &str, right: &str) -> egui::Response {
-    let r = ui.add(egui::Button::selectable(on, RichText::new(label).color(if on { th::TEXT } else { th::TEXT_DIM })).truncate().min_size(Vec2::new(ui.available_width(), 20.0)));
+    let r = ui.add(egui::Button::selectable(on, RichText::new(label).color(if on { th::TEXT } else { th::TEXT_DIM })).truncate().min_size(Vec2::new(ui.available_width(), 18.0)));
     if !right.is_empty() {
         ui.painter().text(r.rect.right_center() - Vec2::new(6.0, 0.0), egui::Align2::RIGHT_CENTER, right, egui::FontId::proportional(10.5), th::TEXT_FAINT);
     }

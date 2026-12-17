@@ -27,11 +27,29 @@ fn kind_color(k: u8) -> Color32 {
     KINDS.iter().find(|x| x.0 == k).map(|x| Color32::from_rgb(x.2[0], x.2[1], x.2[2])).unwrap_or(Color32::from_rgb(110, 110, 120))
 }
 
+pub struct NewJob {
+    name: String,
+    about: String,
+    from: String,
+    slot: usize,
+}
+
 #[derive(Default)]
 pub struct BoardUi {
     board: usize,
+    /// A custom job without a slot that is open instead of a slot.
+    job: Option<String>,
+    /// `jobs_list` of the mod in `jobs_of`.
+    jobs: Value,
+    jobs_of: String,
+    new: Option<NewJob>,
+    /// Job id, its saved name, and the name being typed.
+    name: (String, String, String),
+    /// The same for its description.
+    about: (String, String, String),
+    add: String,
     show: Option<Value>,
-    loaded: (usize, String),
+    loaded: (usize, Option<String>, String),
     sel: Option<(usize, usize)>,
     drag: Option<(usize, usize)>,
     cost: u32,
@@ -42,18 +60,25 @@ pub struct BoardUi {
 
 pub fn on_start(s: &mut Studio) {
     if s.lb.board == 0 {
+        if std::env::var("FFXII_MOD_NEWJOB").is_ok() {
+            s.lb.new = Some(NewJob { name: "Spellblade".into(), about: String::new(), from: "4".into(), slot: 1 });
+        }
+        s.lb.job = std::env::var("FFXII_MOD_JOB").ok();
         s.lb.sel = std::env::var("FFXII_MOD_CELL").ok().and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))));
         s.lb.find = std::env::var("FFXII_MOD_FIND").unwrap_or_default();
         s.lb.board = std::env::var("FFXII_MOD_PICK").ok().and_then(|p| p.parse().ok()).filter(|n| (1..=12).contains(n)).unwrap_or(1);
     }
-    if s.lb.loaded != (s.lb.board, s.mod_id.clone()) {
+    if s.lb.loaded != (s.lb.board, s.lb.job.clone(), s.mod_id.clone()) {
         load(s);
     }
 }
 
 fn load(s: &mut Studio) {
-    s.lb.loaded = (s.lb.board, s.mod_id.clone());
-    let a = json!({"board": s.lb.board, "mod": s.mod_id});
+    if !s.lb.loaded.2.is_empty() && s.lb.loaded.2 != s.mod_id {
+        s.lb.job = None;
+    }
+    s.lb.loaded = (s.lb.board, s.lb.job.clone(), s.mod_id.clone());
+    let a = with_board(s, json!({"mod": s.mod_id}));
     s.run_op("board_show", "board_show", a);
 }
 
@@ -71,6 +96,25 @@ pub fn finish(s: &mut Studio, tag: &str, v: Value) {
                 if s.lb.cut.is_empty() { format!("Board saved to mod '{}'.", s.mod_id) } else { format!("Board saved to mod '{}', but {} license(s) are cut off from the rest.", s.mod_id, s.lb.cut.len()) },
                 !s.lb.cut.is_empty(),
             );
+            load(s);
+        }
+        "jobs_list" => s.lb.jobs = v,
+        "job_new" | "job_set" | "job_delete" => {
+            let slot = v["replaces"].as_u64().map(|n| n as usize);
+            let name = v["name"].as_str().unwrap_or("").to_string();
+            s.lb.job = match (tag, slot) {
+                ("job_delete", _) | (_, Some(_)) => None,
+                _ => v["job"].as_str().map(str::to_string),
+            };
+            if let Some(n) = slot {
+                s.lb.board = n;
+            }
+            s.set_status(match (tag, slot) {
+                ("job_delete", _) => format!("Deleted the job from mod '{}'.", s.mod_id),
+                (_, Some(n)) => format!("{name} takes the place of {} in mod '{}'.", crate::board::JOBS[n - 1], s.mod_id),
+                _ => format!("{name} is kept in mod '{}', not in the game.", s.mod_id),
+            }, false);
+            s.lb.jobs_of.clear();
             load(s);
         }
         "license_cost" => {
@@ -102,19 +146,23 @@ fn short(name: &str) -> String {
 }
 
 pub fn board_tab(s: &mut Studio, ui: &mut egui::Ui) {
-    if s.lb.loaded != (s.lb.board, s.mod_id.clone()) && s.lb.board != 0 {
+    if s.lb.loaded != (s.lb.board, s.lb.job.clone(), s.mod_id.clone()) && s.lb.board != 0 {
         load(s);
     }
-    let job = crate::board::JOBS[s.lb.board.saturating_sub(1).min(11)];
     let Some(show) = s.lb.show.clone() else {
         ui.spinner();
         return;
     };
     let cells = show["cells"].as_array().cloned().unwrap_or_default();
     ui.horizontal(|ui| {
-        ui.label(RichText::new(job).strong().size(14.0));
+        ui.label(RichText::new(show["job"].as_str().unwrap_or("")).strong().size(14.0));
+        if show["custom"].is_object() {
+            let r = show["board"].as_u64().unwrap_or(0) as usize;
+            let t = if r == 0 { "NOT IN THE GAME".to_string() } else { format!("REPLACES {}", crate::board::JOBS[r - 1].to_uppercase()) };
+            crate::theme::chip(ui, &t, crate::theme::CARD_SEL, GOLD);
+        }
         ui.label(RichText::new(format!("{} licenses", cells.len())).color(MUTED));
-        if show["edited"].as_bool() == Some(true) {
+        if show["edited"].as_bool() == Some(true) && !show["custom"].is_object() {
             crate::theme::chip(ui, "EDITED IN THIS MOD", crate::theme::CARD_SEL, GOLD);
         }
         if !s.lb.cut.is_empty() {
@@ -171,7 +219,10 @@ fn canvas(s: &mut Studio, ui: &mut egui::Ui, cells: &[Value]) {
     let hover_cell = pointer.filter(|q| rect.contains(*q)).map(|q| view.at(rect, q)).filter(|(x, y)| (0.0..24.0).contains(x) && (0.0..24.0).contains(y)).map(|(x, y)| (x as usize, y as usize));
     let mut drop: Option<((usize, usize), (usize, usize))> = None;
     if bg.clicked() {
-        s.lb.sel = None;
+        s.lb.sel = hover_cell.filter(|_| s.lb.new.is_none());
+    }
+    if let Some((x, y)) = s.lb.sel.filter(|q| !cells.iter().any(|c| xy(c) == *q)) {
+        p.rect_stroke(at(x, y), 2, Stroke::new(1.5, GOLD), egui::StrokeKind::Inside);
     }
     for c in cells {
         let (x, y) = xy(c);
@@ -255,7 +306,7 @@ fn canvas(s: &mut Studio, ui: &mut egui::Ui, cells: &[Value]) {
         if s.lb.sel == Some(f) {
             s.lb.sel = Some(t);
         }
-        let a = json!({"mod": s.mod_id, "board": s.lb.board, "moves": [{"from": [f.0, f.1], "to": [t.0, t.1]}]});
+        let a = with_board(s, json!({"mod": s.mod_id, "moves": [{"from": [f.0, f.1], "to": [t.0, t.1]}]}));
         s.run_op("board_edit", "board_edit", a);
     }
 }
@@ -263,7 +314,10 @@ fn canvas(s: &mut Studio, ui: &mut egui::Ui, cells: &[Value]) {
 /// The right inspector for the selected license.
 pub fn inspector(s: &mut Studio, ui: &mut egui::Ui) {
     let Some(c) = s.lb.sel.and_then(|(x, y)| cell(s, x, y)) else {
-        ui.label(RichText::new("Click a license to see and edit it. Drag it to an empty cell to move it, or onto another license to swap them.").color(MUTED));
+        match s.lb.sel.filter(|_| s.lb.new.is_none()) {
+            Some((x, y)) => add_card(s, ui, x, y),
+            None => job_card(s, ui),
+        }
         return;
     };
     ui.label(RichText::new(c["name"].as_str().unwrap_or("")).strong().size(14.0));
@@ -305,7 +359,7 @@ pub fn inspector(s: &mut Studio, ui: &mut egui::Ui) {
     });
     ui.label(RichText::new("The cost applies to this license on all 12 boards.").small().color(crate::theme::TEXT_FAINT));
     ui.add_space(4.0);
-    let a = json!({"mod": s.mod_id, "board": s.lb.board, "set": [{"x": c["x"], "y": c["y"], "license": Value::Null}]});
+    let a = with_board(s, json!({"mod": s.mod_id, "set": [{"x": c["x"], "y": c["y"], "license": Value::Null}]}));
     let del = !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::Delete));
     if ui.button("Remove from this board (Del)").on_hover_text(crate::gui::cli("board_edit", &a)).clicked() || del {
         s.lb.sel = None;
@@ -313,19 +367,219 @@ pub fn inspector(s: &mut Studio, ui: &mut egui::Ui) {
     }
 }
 
-/// The 12 boards, for the outliner.
-pub fn outline(s: &mut Studio, ui: &mut egui::Ui, q: &str) {
-    for (i, j) in crate::board::JOBS.iter().enumerate() {
-        if !q.is_empty() && !j.to_lowercase().contains(q) {
-            continue;
-        }
-        if crate::gui_deck::row(ui, s.surface == crate::gui::Surface::Board && s.lb.board == i + 1, j, "").clicked() {
-            if s.lb.board != i + 1 {
-                s.lb.sel = None;
-                s.lb.view.fit();
+
+fn kept<'a>(s: &'a Studio) -> impl Iterator<Item = &'a Value> {
+    s.lb.jobs["jobs"].as_array().into_iter().flatten()
+}
+
+/// A slot's name as this mod has it (a custom job's name where one took the slot).
+pub fn slot_name(s: &Studio, n: usize) -> String {
+    let v = &s.lb.jobs["slots"][n.saturating_sub(1)];
+    v["name"].as_str().map(str::to_string).unwrap_or_else(|| crate::board::JOBS[n.clamp(1, 12) - 1].to_string())
+}
+
+/// The board the op calls mean: a kept job by id, or a slot.
+fn with_board(s: &Studio, mut a: Value) -> Value {
+    match &s.lb.job {
+        Some(j) => a["job"] = json!(j),
+        None => a["board"] = json!(s.lb.board),
+    }
+    a
+}
+
+fn open_board(s: &mut Studio, n: usize, job: Option<String>) {
+    if s.lb.board != n || s.lb.job != job {
+        s.lb.sel = None;
+        s.lb.view.fit();
+    }
+    s.lb.board = n;
+    s.lb.job = job;
+    s.lb.new = None;
+    s.go(crate::gui::Surface::Board);
+}
+
+fn slot_combo(ui: &mut egui::Ui, id: &str, cur: usize, names: &[String]) -> Option<usize> {
+    let text = |n: usize| if n == 0 { "Nothing (keep for later)".to_string() } else { names[n - 1].clone() };
+    let mut pick = None;
+    egui::ComboBox::from_id_salt(id).selected_text(text(cur)).width(ui.available_width() - 8.0).show_ui(ui, |ui| {
+        for n in (1..=12).chain([0]) {
+            if ui.selectable_label(n == cur, text(n)).clicked() && n != cur {
+                pick = Some(n);
             }
-            s.lb.board = i + 1;
-            s.go(crate::gui::Surface::Board);
+        }
+    });
+    pick
+}
+
+/// The job card: make a job, or rename the open one and choose what it replaces.
+fn job_card(s: &mut Studio, ui: &mut egui::Ui) {
+    let slots: Vec<String> = crate::board::JOBS.iter().enumerate().map(|(i, j)| {
+        let n = slot_name(s, i + 1);
+        if n == *j { n } else { format!("{j} (now {n})") }
+    }).collect();
+    if let Some(mut f) = s.lb.new.take() {
+        ui.label(RichText::new("New job").strong().size(14.0));
+        ui.label(RichText::new("Name").small().color(MUTED));
+        ui.add(egui::TextEdit::singleline(&mut f.name).hint_text("Spellblade").char_limit(crate::jobs::NAME_MAX).desired_width(f32::INFINITY));
+        about_edit(ui, &mut f.about);
+        ui.label(RichText::new("Start from").small().color(MUTED));
+        let mut starts = vec![("blank".to_string(), "Empty board".to_string())];
+        starts.extend((1..=12).map(|n| (n.to_string(), slot_name(s, n))));
+        starts.extend(kept(s).filter(|j| j["replaces"].is_null()).map(|j| (j["job"].as_str().unwrap_or("").to_string(), j["name"].as_str().unwrap_or("").to_string())));
+        let cur = starts.iter().find(|x| x.0 == f.from).map(|x| x.1.clone()).unwrap_or_default();
+        egui::ComboBox::from_id_salt("jobfrom").selected_text(cur).width(ui.available_width() - 8.0).show_ui(ui, |ui| {
+            for (k, n) in &starts {
+                ui.selectable_value(&mut f.from, k.clone(), n);
+            }
+        });
+        ui.label(RichText::new("Replaces in the game").small().color(MUTED));
+        if let Some(n) = slot_combo(ui, "jobslot", f.slot, &slots) {
+            f.slot = n;
+        }
+        ui.add_space(4.0);
+        let a = json!({"mod": s.mod_id, "name": f.name.trim(), "description": f.about.trim(), "from": f.from, "replaces": if f.slot == 0 { Value::Null } else { json!(f.slot) }});
+        let mut close = false;
+        ui.horizontal(|ui| {
+            if ui.add_enabled_ui(!f.name.trim().is_empty(), |ui| gold_button(ui, "Create job")).inner.on_hover_text(crate::gui::cli("job_new", &a)).clicked() {
+                s.run_op("job_new", "job_new", a);
+                close = true;
+            }
+            close |= ui.button("Cancel").clicked();
+        });
+        ui.label(RichText::new("The game has 12 job slots, so a new job takes the place of one. The job it replaces comes back when you change this or turn the mod off.").small().color(crate::theme::TEXT_FAINT));
+        if !close {
+            s.lb.new = Some(f);
+        }
+        return;
+    }
+    let custom = s.lb.show.as_ref().map(|v| v["custom"].clone()).unwrap_or_default();
+    if let Some(id) = custom["job"].as_str().map(str::to_string) {
+        let name = custom["name"].as_str().unwrap_or("").to_string();
+        if s.lb.name.0 != id || s.lb.name.1 != name {
+            s.lb.name = (id.clone(), name.clone(), name.clone());
+        }
+        ui.horizontal(|ui| {
+            crate::theme::chip(ui, "YOUR JOB", crate::theme::CARD_SEL, GOLD);
+            ui.label(RichText::new(format!("from {}", custom["from"].as_str().unwrap_or(""))).small().color(crate::theme::TEXT_FAINT));
+        });
+        ui.label(RichText::new("Name").small().color(MUTED));
+        let r = ui.add(egui::TextEdit::singleline(&mut s.lb.name.2).char_limit(crate::jobs::NAME_MAX).desired_width(f32::INFINITY));
+        if r.lost_focus() && s.lb.name.2.trim() != name && !s.lb.name.2.trim().is_empty() {
+            let a = json!({"mod": s.mod_id, "job": id, "name": s.lb.name.2.trim()});
+            s.run_op("job_set", "job_set", a);
+        }
+        let about = custom["description"].as_str().unwrap_or("").to_string();
+        if s.lb.about.0 != id || s.lb.about.1 != about {
+            s.lb.about = (id.clone(), about.clone(), about.clone());
+        }
+        if about_edit(ui, &mut s.lb.about.2).lost_focus() && s.lb.about.2.trim() != about {
+            let a = json!({"mod": s.mod_id, "job": id, "description": s.lb.about.2.trim()});
+            s.run_op("job_set", "job_set", a);
+        }
+        ui.label(RichText::new("Replaces in the game").small().color(MUTED));
+        let cur = custom["replaces"].as_u64().unwrap_or(0) as usize;
+        if let Some(n) = slot_combo(ui, "jobslot2", cur, &slots) {
+            let a = json!({"mod": s.mod_id, "job": id, "replaces": if n == 0 { Value::Null } else { json!(n) }});
+            s.run_op("job_set", "job_set", a);
+        }
+        ui.add_space(4.0);
+        let a = json!({"mod": s.mod_id, "job": id});
+        if ui.button("Delete job").on_hover_text(format!("The original job comes back. Undo brings this one back.\n{}", crate::gui::cli("job_delete", &a))).clicked() {
+            s.run_op("job_delete", "job_delete", a);
+        }
+    } else {
+        ui.label(RichText::new(slot_name(s, s.lb.board)).strong().size(14.0));
+        if ui.button("Make a new job from this").clicked() {
+            s.lb.new = Some(NewJob { name: String::new(), about: String::new(), from: s.lb.board.to_string(), slot: s.lb.board });
         }
     }
+    ui.add_space(4.0);
+    ui.label(RichText::new("Click a license to edit it, or an empty cell to add one. Drag to move or swap.").small().color(crate::theme::TEXT_FAINT));
+}
+
+/// The two lines the job wheel shows. Empty keeps the description of the job it started from.
+fn about_edit(ui: &mut egui::Ui, t: &mut String) -> egui::Response {
+    ui.label(RichText::new("Description on the job wheel").small().color(MUTED));
+    ui.add(egui::TextEdit::multiline(t).hint_text("Same as the job it starts from").char_limit(2 * crate::jobs::ABOUT_LINE + 1).desired_rows(3).desired_width(f32::INFINITY))
+}
+
+/// An empty cell: every license, the ones not on this board first.
+fn add_card(s: &mut Studio, ui: &mut egui::Ui, x: usize, y: usize) {
+    ui.label(RichText::new("Add a license").strong().size(14.0));
+    ui.label(RichText::new(format!("cell {x}, {y}")).small().color(crate::theme::TEXT_FAINT));
+    ui.add(egui::TextEdit::singleline(&mut s.lb.add).hint_text("Search licenses").desired_width(f32::INFINITY));
+    let q = s.lb.add.trim().to_lowercase();
+    let on: std::collections::HashSet<u64> = s.lb.show.as_ref().and_then(|v| v["cells"].as_array()).into_iter().flatten().filter_map(|c| c["license"].as_u64()).collect();
+    let mut rows: Vec<(u64, String)> = s.all.get("licenses").and_then(|v| v["rows"].as_array()).into_iter().flatten().filter_map(|r| Some((r["rec"].as_u64()?, r["name"].as_str()?.to_string()))).filter(|r| !r.1.trim().is_empty() && (q.is_empty() || r.1.to_lowercase().contains(&q))).collect();
+    rows.sort_by_key(|r| on.contains(&r.0));
+    let mut pick = None;
+    egui::ScrollArea::vertical().id_salt("addlic").max_height((ui.available_height() * 0.6).max(120.0)).auto_shrink([false, true]).show_rows(ui, 18.0, rows.len(), |ui, range| {
+        for (id, name) in &rows[range] {
+            if crate::gui_deck::row(ui, false, name, if on.contains(id) { "on board" } else { "" }).clicked() {
+                pick = Some(*id);
+            }
+        }
+    });
+    if let Some(id) = pick {
+        let a = with_board(s, json!({"mod": s.mod_id, "set": [{"x": x, "y": y, "license": id}]}));
+        s.run_op("board_edit", "board_edit", a);
+    }
+}
+
+/// The jobs, for the list beside the tools: the game's 12 slots, then jobs kept for later.
+pub fn outline(s: &mut Studio, ui: &mut egui::Ui, q: &str) {
+    if s.lb.jobs_of != s.mod_id {
+        s.lb.jobs_of = s.mod_id.clone();
+        let a = json!({"mod": s.mod_id});
+        s.run_op("jobs_list", "jobs_list", a);
+    }
+    if ui.add(egui::Button::new("+ New job").min_size(Vec2::new(ui.available_width(), 18.0))).clicked() {
+        let n = s.lb.board.clamp(1, 12);
+        if s.surface != crate::gui::Surface::Board {
+            open_board(s, n, None);
+        }
+        s.lb.sel = None;
+        s.lb.new = Some(NewJob { name: String::new(), about: String::new(), from: n.to_string(), slot: n });
+    }
+    let here = s.surface == crate::gui::Surface::Board;
+    for (i, j) in crate::board::JOBS.iter().enumerate() {
+        let name = slot_name(s, i + 1);
+        if !q.is_empty() && !j.to_lowercase().contains(q) && !name.to_lowercase().contains(q) {
+            continue;
+        }
+        let custom = !s.lb.jobs["slots"][i]["job"].is_null();
+        let r = crate::gui_deck::row(ui, here && s.lb.job.is_none() && s.lb.board == i + 1, &name, if custom { "yours" } else { "" });
+        let r = if custom { r.on_hover_text(format!("Replaces {j}")) } else { r };
+        if r.clicked() {
+            open_board(s, i + 1, None);
+        }
+    }
+    let later: Vec<(String, String)> = kept(s).filter(|j| j["replaces"].is_null()).map(|j| (j["job"].as_str().unwrap_or("").to_string(), j["name"].as_str().unwrap_or("").to_string())).collect();
+    if !later.is_empty() {
+        crate::theme::section(ui, "Not in the game");
+        for (id, name) in later {
+            if !q.is_empty() && !name.to_lowercase().contains(q) {
+                continue;
+            }
+            if crate::gui_deck::row(ui, here && s.lb.job.as_deref() == Some(id.as_str()), &name, "").clicked() {
+                let n = s.lb.board.max(1);
+                open_board(s, n, Some(id));
+            }
+        }
+    }
+}
+
+/// The mod changed under the board (undo, redo, an action): read the jobs and the board again.
+pub fn reset(s: &mut Studio) {
+    s.lb.jobs_of.clear();
+    s.lb.loaded.0 = 0;
+}
+
+/// The open job is no longer in the mod (an undo took it away): show the slot's board instead.
+pub fn job_gone(s: &mut Studio) -> bool {
+    let gone = s.lb.job.take().is_some();
+    if gone {
+        load(s);
+    }
+    gone
 }

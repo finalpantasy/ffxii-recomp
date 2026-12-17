@@ -139,6 +139,26 @@ Closed on 2026-12-17 (hidden, muted runs; evidence in `A:/AI/ffxii-win/modkit/li
 - Ability records (battle_pack section 14, 0x3C bytes, 543 records by action id; magicks 0x00-0x50, technicks 0x9E-0xB5): +0x5 hit, +0x6 radius, +0x8 effect type, +0xA MP, +0xC target bits, +0x10 power, +0x12 chance %, +0x13 element bits, +0x18 status mask. Checked in game for MP: with `p 14 r 0 0xa u8 *= 3` the loaded table held 24 for Cure (8) and a character with every license paid 16, while the untouched 8 MP magicks cost 5 (`modkit/live-mag1`). Power matches known values; the other fields are read from the data only.
 - Not done: enemies as a table (stats are per area, so the Balancer changes them at runtime), and older saves are refused.
 
+## Small tool bar and custom jobs (2026-12-17)
+
+- Tool bar (`src/toolbar.rs`): one narrow column of 20 small icons, one per tool. Drag an icon to move it, drag the bar wider for more columns, right-click for icon size or to reset the order. The list beside it is narrower and folds away (Ctrl+B, or click the tool that is open). Ctrl +/- zooms the app. All of it, plus the mod that was open last, is kept in `%APPDATA%/ffxii-mod-studio/ui.json` (`FFXII_MOD_UI` names another file).
+- A custom job (`src/jobs.rs`; ops `jobs_list`, `job_new`, `job_set`, `job_delete`, and `job` in `board_show`/`board_edit`) is a record of its own, `<mod>/jobs/<id>.json`: name, description, start job, license board, and `replaces` (slot 1-12, or null to keep it for later).
+- How it reaches the game: it takes one of the 12 slots. The Studio writes `board_<n>.bin` (`in` and `ch`), the name (`menu_command.bin` string 4+n) and the job wheel description (`menu_message.bin` string 103+n, two lines plus the preview-button line) for us, fr, de, it and es. Turning the mod off, or deleting or moving the job, brings the original back. A second job put in the same slot moves the first one out but keeps it.
+- What a slot keeps: its zodiac art on the wheel. Characters who already have the replaced job get the new board. Not checked: what happens to licenses they learned that the new board lacks.
+- Checked in game (hidden run): the name in the party menu, board header and job wheel, the new description, and picking the job (job byte 0, no fatal).
+- Other languages (kr, ch, cn, in) keep the old name and description.
+
+### More than 12 jobs (not built)
+
+The job record already has room: a party record stores each job as a whole byte (+0x1C3 first, +0x1C4 second, 0xFF none), and custom jobs do not depend on a slot. The limit is in the code and the menu:
+
+1. Job setters 0x323740 (first) and 0x3236F0 (second) refuse ids above 0xB; so does the board lookup 0x3FC900, and 0x237632.
+2. The 12 loaded boards are pointers at 0x2EBF1A0 (index = job byte). The next global, 0x2EBF200, is in use, so a longer list needs its own table. The loader loop is 0x2369F6-0x236A24; the other readers are 0x233E0D, 0x238319-0x2385BA, 0x3289B2, 0x55B46C, 0x55E306, 0x55E735, 0x55F8B3, 0x55F9F2, 0x5600D3 and 0x560769.
+3. Names and descriptions come from fixed string numbers (5-16 and 104-115), so extra jobs need their own text lookup.
+4. The job wheel draws 12 signs, so extra jobs need a second page or a list.
+
+Plan: an engine extension with entry hooks on those functions that reads `jobs/*.json` without a slot and gives them ids from 12 up. A save that uses such an id must fall back safely when the mod is off (treat an unknown id as no job, and keep the choice in the mod save state).
+
 ## Next slices
 
 1. Item and data editing:

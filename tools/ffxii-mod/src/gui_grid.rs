@@ -217,7 +217,7 @@ pub fn surface(s: &mut Studio, ui: &mut egui::Ui) {
     let fixed: f32 = widths.iter().map(|w| w.1).sum();
     let name_w = (ui.available_width() - fixed - 8.0).max(140.0);
     widths[1].1 = name_w;
-    let row_h = 20.0;
+    let row_h = 18.0;
 
     // Header row.
     let (hr, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::hover());
@@ -567,7 +567,7 @@ fn context_inspector(s: &mut Studio, ui: &mut egui::Ui, sf: &Surface) {
         Surface::Randomizer => ("Shuffles chest contents from a seed into the active mod and runs the lock-out check.", &["randomize", "check"]),
         Surface::Gambits => ("A save's gambit sets per character. The save is backed up before every write, and History can undo it.", &["save_list", "save_show", "gambit_set", "gambit_auto"]),
         Surface::Equipment => ("Optimizes or sets each character's gear from inventory and licenses. Writes the save after a backup.", &["equip_options", "equip_optimize", "equip_set"]),
-        Surface::Board => ("The license board of a job. Drag to move or swap licenses; click one for its LP cost.", &["boards_list", "board_show", "board_edit", "license_cost"]),
+        Surface::Board => ("Jobs and their license boards. A new job takes one of the game's 12 slots.", &["boards_list", "jobs_list", "job_new", "job_set", "board_show", "board_edit", "license_cost"]),
         Surface::Balancer => ("Foe HP and strength, EXP and LP as a runtime Luau script, plus shop prices as operation patches.", &["balance"]),
         Surface::Placement => ("Chests of one map on a top-down plot. Drag to move, click to edit contents.", &["chest_maps", "map_chests", "chest_place"]),
         Surface::Diff => ("Every field the visible layers change against vanilla, with each layer's operation, and the conflicts.", &["diff", "layers"]),
@@ -577,10 +577,11 @@ fn context_inspector(s: &mut Studio, ui: &mut egui::Ui, sf: &Surface) {
     };
     ui.label(RichText::new(what).color(th::TEXT_DIM));
     ui.add_space(4.0);
-    th::section(ui, "Ops (CLI and MCP)");
-    for o in ops {
-        ui.label(RichText::new(if o.starts_with("ffxii-dev") { o.to_string() } else { format!("ffxii-mod call {o}") }).monospace().small().color(th::TEXT_FAINT));
-    }
+    egui::CollapsingHeader::new(RichText::new("Commands").small().color(th::TEXT_FAINT)).show(ui, |ui| {
+        for o in ops {
+            ui.label(RichText::new(if o.starts_with("ffxii-dev") { o.to_string() } else { format!("ffxii-mod call {o}") }).monospace().small().color(th::TEXT_FAINT));
+        }
+    });
     ui.add_space(4.0);
     th::section(ui, "Writes to");
     if !matches!(sf, Surface::Gambits | Surface::Equipment) {

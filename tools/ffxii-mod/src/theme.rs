@@ -65,19 +65,19 @@ pub fn apply(ctx: &egui::Context) {
     v.slider_trailing_fill = true;
     ctx.set_visuals(v);
     let mut s = (*ctx.global_style()).clone();
-    s.spacing.item_spacing = Vec2::new(6.0, 4.0);
-    s.spacing.button_padding = Vec2::new(8.0, 3.0);
-    s.spacing.interact_size = Vec2::new(28.0, 22.0);
-    s.spacing.slider_width = 160.0;
+    s.spacing.item_spacing = Vec2::new(5.0, 2.0);
+    s.spacing.button_padding = Vec2::new(6.0, 1.0);
+    s.spacing.interact_size = Vec2::new(26.0, 18.0);
+    s.spacing.slider_width = 130.0;
     s.spacing.scroll.floating = false;
     s.spacing.scroll.bar_width = 6.0;
     s.spacing.scroll.dormant_background_opacity = 0.0;
     for (ts, size) in [
-        (egui::TextStyle::Body, 13.0),
-        (egui::TextStyle::Button, 13.0),
-        (egui::TextStyle::Monospace, 12.5),
+        (egui::TextStyle::Body, 12.5),
+        (egui::TextStyle::Button, 12.5),
+        (egui::TextStyle::Monospace, 12.0),
         (egui::TextStyle::Small, 11.0),
-        (egui::TextStyle::Heading, 16.0),
+        (egui::TextStyle::Heading, 14.5),
     ] {
         if let Some(f) = s.text_styles.get_mut(&ts) {
             f.size = size;
@@ -120,7 +120,7 @@ pub fn block<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
         .fill(CARD_BG)
         .stroke(Stroke::new(1.0, LINE_SOFT))
         .corner_radius(CornerRadius::same(6))
-        .inner_margin(egui::Margin::same(8))
+        .inner_margin(egui::Margin::same(6))
         .show(ui, |ui| add(ui))
         .inner
 }
@@ -165,6 +165,21 @@ pub fn segmented(ui: &mut egui::Ui, items: &[(&str, Color32)], sel: usize, tips:
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Icon {
+    Sword,
+    Shield,
+    Helm,
+    Armor,
+    Ring,
+    Potion,
+    Magick,
+    Gear,
+    Card,
+    Shop,
+    Chest,
+    Dice,
+    Sliders,
+    Person,
+    Gambit,
     Data,
     Saves,
     Board,
@@ -191,12 +206,98 @@ pub enum Icon {
 pub fn icon(p: &egui::Painter, r: Rect, k: Icon, col: Color32) {
     let c = r.center();
     let s = r.width().min(r.height()) * 0.3;
-    let st = Stroke::new(1.6, col);
+    let st = Stroke::new((r.width() * 0.055).clamp(1.1, 1.6), col);
     let pt = |x: f32, y: f32| Pos2::new(c.x + x * s, c.y + y * s);
     let line = |a: Pos2, b: Pos2| {
         p.line_segment([a, b], st);
     };
+    let shape = |v: &[(f32, f32)], fill: f32| {
+        let pts: Vec<Pos2> = v.iter().map(|q| pt(q.0, q.1)).collect();
+        p.add(egui::Shape::convex_polygon(pts, col.gamma_multiply(fill), st));
+    };
+    let boxed = |a: (f32, f32), b: (f32, f32)| {
+        p.rect_stroke(Rect::from_two_pos(pt(a.0, a.1), pt(b.0, b.1)), 1.0, st, egui::StrokeKind::Middle);
+    };
     match k {
+        Icon::Sword => {
+            shape(&[(1.05, -1.05), (0.95, -0.55), (-0.3, 0.6), (-0.6, 0.3), (0.55, -0.95)], 0.35);
+            line(pt(-0.85, 0.05), pt(-0.05, 0.85));
+            line(pt(-0.5, 0.5), pt(-1.0, 1.0));
+        }
+        Icon::Shield => shape(&[(-0.85, -0.9), (0.85, -0.9), (0.8, 0.15), (0.0, 1.05), (-0.8, 0.15)], 0.3),
+        Icon::Helm => {
+            shape(&[(-0.9, 0.4), (-0.85, -0.3), (-0.4, -0.9), (0.4, -0.9), (0.85, -0.3), (0.9, 0.4)], 0.3);
+            line(pt(-1.05, 0.4), pt(1.05, 0.4));
+            line(pt(0.0, -0.2), pt(0.0, 0.95));
+        }
+        Icon::Armor => {
+            shape(&[(-0.6, -0.1), (0.6, -0.1), (0.55, 1.0), (-0.55, 1.0)], 0.3);
+            for f in [-1.0, 1.0] {
+                line(pt(f * 0.6, -0.1), pt(f * 1.05, -0.2));
+                line(pt(f * 1.05, -0.2), pt(f * 0.75, -0.95));
+                line(pt(f * 0.75, -0.95), pt(f * 0.3, -0.95));
+                line(pt(f * 0.3, -0.95), pt(0.0, -0.55));
+            }
+        }
+        Icon::Ring => {
+            p.circle_stroke(pt(0.0, 0.35), 0.65 * s, st);
+            shape(&[(-0.4, -0.75), (0.0, -1.1), (0.4, -0.75), (0.0, -0.3)], 0.6);
+        }
+        Icon::Potion => {
+            shape(&[(-0.3, -0.25), (0.3, -0.25), (0.8, 0.6), (0.55, 1.0), (-0.55, 1.0), (-0.8, 0.6)], 0.35);
+            boxed((-0.3, -1.0), (0.3, -0.25));
+        }
+        Icon::Magick => {
+            shape(&[(0.0, -1.1), (0.55, -0.1), (0.6, 0.5), (0.3, 1.0), (-0.3, 1.0), (-0.6, 0.5), (-0.55, -0.1)], 0.3);
+            shape(&[(0.0, 0.1), (0.25, 0.6), (0.0, 0.95), (-0.25, 0.6)], 0.8);
+        }
+        Icon::Gear => {
+            p.circle_stroke(c, 0.62 * s, st);
+            p.circle_filled(c, 0.2 * s, col);
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::FRAC_PI_4;
+                line(pt(a.cos() * 0.65, a.sin() * 0.65), pt(a.cos() * 1.05, a.sin() * 1.05));
+            }
+        }
+        Icon::Card => {
+            boxed((-1.0, -0.7), (1.0, 0.7));
+            p.circle_filled(pt(-0.5, -0.1), 0.22 * s, col);
+            line(pt(0.05, -0.2), pt(0.7, -0.2));
+            line(pt(0.05, 0.2), pt(0.7, 0.2));
+        }
+        Icon::Shop => {
+            shape(&[(-0.8, -0.3), (0.8, -0.3), (0.95, 1.0), (-0.95, 1.0)], 0.3);
+            line(pt(-0.4, -0.3), pt(-0.35, -0.95));
+            line(pt(-0.35, -0.95), pt(0.35, -0.95));
+            line(pt(0.35, -0.95), pt(0.4, -0.3));
+        }
+        Icon::Chest => {
+            shape(&[(-1.0, -0.2), (-0.8, -0.8), (0.8, -0.8), (1.0, -0.2)], 0.4);
+            boxed((-1.0, -0.2), (1.0, 0.85));
+            p.circle_filled(pt(0.0, 0.1), 0.2 * s, col);
+        }
+        Icon::Dice => {
+            boxed((-0.85, -0.85), (0.85, 0.85));
+            for (x, y) in [(-0.4, -0.4), (0.4, 0.4), (0.0, 0.0), (0.4, -0.4), (-0.4, 0.4)] {
+                p.circle_filled(pt(x, y), 0.15 * s, col);
+            }
+        }
+        Icon::Sliders => {
+            for (y, x) in [(-0.7, 0.4), (0.0, -0.4), (0.7, 0.15)] {
+                line(pt(-1.0, y), pt(1.0, y));
+                p.circle_filled(pt(x, y), 0.24 * s, col);
+            }
+        }
+        Icon::Person => {
+            p.circle_stroke(pt(0.0, -0.5), 0.45 * s, st);
+            shape(&[(-0.9, 1.0), (-0.65, 0.35), (-0.25, 0.15), (0.25, 0.15), (0.65, 0.35), (0.9, 1.0)], 0.3);
+        }
+        Icon::Gambit => {
+            for y in [-0.7, 0.0, 0.7] {
+                p.circle_filled(pt(-0.8, y), 0.16 * s, col);
+                line(pt(-0.35, y), pt(1.0, y));
+            }
+        }
         Icon::Data => {
             p.rect_stroke(Rect::from_two_pos(pt(-1.0, -0.9), pt(1.0, 0.9)), 1.5, st, egui::StrokeKind::Middle);
             line(pt(-1.0, -0.3), pt(1.0, -0.3));

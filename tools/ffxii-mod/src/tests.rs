@@ -190,3 +190,85 @@ fn csv_and_json_round_trip_then_import_only_edits() {
     let l = crate::layers::import_lines("magicks", &rows, "id,mp\n3001,20\n").unwrap();
     assert_eq!(l, ["p 14 r 1 0xa u8 = 20"]);
 }
+
+#[test]
+fn a_custom_job_takes_a_slot_and_gives_it_back() {
+    use crate::{board, jobs};
+    use serde_json::json;
+    let Some(mut g) = archive() else { return };
+    let root = std::env::temp_dir().join(format!("ffxii-mod-jobs-{}", std::process::id()));
+    let mods = modfs::Mods { root: root.clone() };
+    let mut run = |op: &str, a: serde_json::Value| jobs::op(&mut g, &mods, op, &a);
+    let file = |n: usize| root.join("m/files").join(board::path("in", n));
+    let names = || std::fs::read_to_string(root.join("m/patch/ps2data/image/ff12/test_battle/us/binaryfile/menu_command.bin.txt")).unwrap_or_default();
+
+    run("job_new", json!({"mod": "m", "name": "Spellblade", "from": "Red Battlemage", "replaces": "White Mage"})).unwrap();
+    let copied = board::Board::parse(&std::fs::read(file(1)).unwrap()).unwrap();
+    assert!(copied.cells == board::Board::parse(&archive().unwrap().read(&board::path("in", 4)).unwrap()).unwrap().cells);
+    assert_eq!(names(), "s 5 = Spellblade\n");
+    // With no description of its own it shows the start job's, in each language.
+    let about = |l: &str| std::fs::read_to_string(root.join(format!("m/patch/ps2data/image/ff12/test_battle/{l}/binaryfile/menu_message.bin.txt"))).unwrap_or_default();
+    assert!(about("us").starts_with("s 104 = Battlemages equally skilled") && about("fr").starts_with("s 104 = "));
+    run("job_set", json!({"mod": "m", "job": "spellblade", "description": "Line one.\nLine two."})).unwrap();
+    assert_eq!(about("us"), "s 104 = Line one.\\nLine two.\\n{0F 48 80} Preview License Board\n");
+    assert!(run("job_set", json!({"mod": "m", "job": "spellblade", "description": "a\nb\nc"})).is_err());
+
+    // A second job on the same slot moves the first one out, but keeps it.
+    let v = run("job_new", json!({"mod": "m", "name": "Dark Knight", "from": "blank", "replaces": 1})).unwrap();
+    assert_eq!(v["moved_out"], json!("spellblade"));
+    assert_eq!(names(), "s 5 = Dark Knight\n");
+    run("job_set", json!({"mod": "m", "job": "spellblade", "replaces": "Shikari"})).unwrap();
+    assert!(names().contains("s 16 = Spellblade"));
+
+    // Out of the game: the original's board and name come back; the job's own record stays.
+    run("job_set", json!({"mod": "m", "job": "spellblade", "replaces": null})).unwrap();
+    run("job_delete", json!({"mod": "m", "job": "Dark Knight"})).unwrap();
+    assert!(!file(1).exists() && !file(12).exists() && names().is_empty() && about("us").is_empty());
+    let l = run("jobs_list", json!({"mod": "m"})).unwrap();
+    assert_eq!(l["jobs"].as_array().unwrap().len(), 1);
+    assert_eq!(l["jobs"][0]["licenses"], json!(143));
+    assert!(run("job_new", json!({"mod": "m", "name": "A name that is far too long"})).is_err());
+    assert!(run("job_new", json!({"mod": "m", "name": "Spellblade"})).is_err());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn tools_drag_to_a_new_place_and_are_remembered() {
+    use crate::{gui::Surface, toolbar};
+    use eframe::egui::{self, Event, PointerButton, Pos2, RawInput, Rect, Vec2};
+    let saved = std::env::temp_dir().join(format!("ffxii-mod-ui-{}.json", std::process::id()));
+    std::env::set_var("FFXII_MOD_UI", &saved);
+    let ctx = egui::Context::default();
+    let mut p = toolbar::Prefs::parse(&serde_json::Value::Null);
+    let first = p.order[0];
+    let s = p.size;
+    let mut clicked = None;
+    let mut frame = |p: &mut toolbar::Prefs, events: Vec<Event>| {
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(s, 900.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            if let Some(t) = toolbar::show(ui, p, &Surface::Shops) {
+                clicked = Some(t.key);
+            }
+        });
+        out.textures_delta.clear();
+    };
+    let cell = |i: usize| Pos2::new(s * 0.5, s * (i as f32 + 0.5));
+    let button = |pos: Pos2, pressed: bool| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+    frame(&mut p, vec![Event::PointerMoved(cell(0))]);
+    frame(&mut p, vec![button(cell(0), true)]);
+    for i in 1..=5 {
+        frame(&mut p, vec![Event::PointerMoved(cell(i))]);
+    }
+    frame(&mut p, vec![button(cell(5), false)]);
+    frame(&mut p, vec![]);
+    assert_eq!(p.order[5], first);
+    assert_eq!(toolbar::Prefs::load().order, p.order);
+    // A plain click still opens the tool.
+    frame(&mut p, vec![Event::PointerMoved(cell(0))]);
+    frame(&mut p, vec![button(cell(0), true)]);
+    frame(&mut p, vec![button(cell(0), false)]);
+    frame(&mut p, vec![]);
+    let top = p.order[0];
+    assert_eq!(clicked, Some(top));
+    let _ = std::fs::remove_file(saved);
+}
