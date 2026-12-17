@@ -8,6 +8,8 @@ license = "MIT"
 [dependencies]
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 serde_json = "1"
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow"] }
+png = "0.18"
 
 [profile.release]
 opt-level = 3

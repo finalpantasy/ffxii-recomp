@@ -6,7 +6,26 @@ mod vbf;
 #[allow(dead_code)]
 #[path = "../../ffxii-dev/src/textfmt.rs"]
 mod textfmt;
+#[allow(dead_code)]
+#[path = "../../ffxii-story/src/codec.rs"]
+mod codec;
+mod balance;
+mod board;
+mod gui_deck;
+mod gui_grid;
+mod theme;
+mod layers;
 mod chests;
+mod gamedata;
+mod gambits;
+mod equip;
+mod gui;
+mod gui_balance;
+mod gui_board;
+mod gui_place;
+mod gui_equip;
+mod gui_save;
+mod save;
 mod faces;
 mod game;
 mod items;
@@ -61,6 +80,14 @@ fn main() {
     } else {
         false
     };
+    if args.is_empty() || args[0] == "gui" {
+        hide_own_console();
+        if let Err(e) = gui::run(vbf, mods) {
+            eprintln!("ffxii-mod: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let mut ctx = ops::Ctx::new(vbf.as_deref(), mods.as_deref());
     match run(&mut ctx, args, json_out) {
         Ok(s) => {
@@ -71,6 +98,23 @@ fn main() {
         Err(e) => {
             eprintln!("ffxii-mod: {e}");
             std::process::exit(1);
+        }
+    }
+}
+
+/// Double-clicked: Windows made a console just for this process; close it so only the window shows. Started from a
+/// terminal, the console is shared and stays.
+fn hide_own_console() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
+            fn FreeConsole() -> i32;
+        }
+        let mut ids = [0u32; 4];
+        if unsafe { GetConsoleProcessList(ids.as_mut_ptr(), 4) } == 1 {
+            unsafe { FreeConsole() };
         }
     }
 }
@@ -138,6 +182,54 @@ fn run(ctx: &mut ops::Ctx, mut a: Vec<String>, json_out: bool) -> Result<String,
             };
             let v = ops::call(ctx, &op, &args)?;
             return Ok(serde_json::to_string_pretty(&v).unwrap());
+        }
+        "pack-hex" => {
+            let secs = ctx.game_mut()?.pack()?;
+            let k: usize = pos(&a, 0, "<section>")?.parse().map_err(|_| "section is a number")?;
+            let s = secs.get(k).ok_or("no such section")?;
+            if a.len() == 1 {
+                return Ok(match game::st2e(s) { Some((st, n, sz)) => format!("section {k}: {} bytes, st2e start {st:#x} count {n} size {sz:#x}", s.len()), None => format!("section {k}: {} bytes, not st2e", s.len()) });
+            }
+            let off = items::parse_int(&pos(&a, 1, "<offset>")?).ok_or("bad offset")? as usize;
+            let len = a.get(2).and_then(|x| items::parse_int(x)).unwrap_or(0x40) as usize;
+            let mut o = String::new();
+            for r in (off..(off + len).min(s.len())).step_by(16) {
+                o += &format!("{r:06X}: {}\n", s[r..(r + 16).min(s.len())].iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" "));
+            }
+            return Ok(o);
+        }
+        "data-dump" => {
+            let d = gamedata::Data::load(ctx.game_mut()?)?;
+            let mut o = String::new();
+            match pos(&a, 0, "<what>")?.as_str() {
+                "gambits" => for g in &d.gambits { o += &format!("{:04X} {:?} {:04X?} {} gil {}\n", g.id, g.targets, g.conds, g.cost, g.name); },
+                "abilities" => for x in &d.abilities { o += &format!("{:04X} t={:02X} mp={} {}\n", x.id, x.target, x.mp, x.name); },
+                "gear" => { let s = ctx.game_mut()?.pack()?[13].clone(); for i in 0..557usize { let r = &s[0x20 + i * 0x34..0x20 + i * 0x34 + 0x34]; o += &format!("{:04X} c{:02x} s{:02x} b6={:02x} 18={:02x?} 24={:02x?} 28={:04x} 2c={:02x?} {}\n", 0x1000 + i, r[4], r[7], r[6], &r[0x18..0x20], &r[0x24..0x28], u16::from_le_bytes([r[0x28], r[0x29]]), &r[0x2C..0x30], d.words.get(1).and_then(|w| w.get(i)).cloned().unwrap_or_default()); } }
+                "boards" => for n in 1..=12usize { let b = board::Board::parse(&ctx.game_mut()?.read(&board::path("in", n))?)?; let mut names: Vec<String> = b.cells.iter().filter(|&&c| c != board::EMPTY).map(|&c| d.licenses.get(c as usize).map(|l| l.name.clone()).unwrap_or_default()).collect(); names.sort(); names.dedup(); o += &format!("board {n}: {} cells, islands {}: {}\n", b.cells.iter().filter(|&&c| c != board::EMPTY).count(), b.islands().len(), names.join(", ")); },
+                "licenses" => for l in &d.licenses { o += &format!("{:3} cost {:3} {:02x?} {:04X?} {}\n", l.index, l.cost, l.raw, l.contents, l.name); o += &format!("    {}\n", l.desc); },
+                w => { let t: usize = w.parse().map_err(|_| "what")?; for (i, s) in d.words.get(t).cloned().unwrap_or_default().iter().enumerate() { o += &format!("{i:3} {s}\n"); } }
+            }
+            return Ok(o);
+        }
+        "file-hex" => {
+            let s = ctx.game_mut()?.read(&pos(&a, 0, "<archive path>")?)?;
+            let off = a.get(1).and_then(|x| items::parse_int(x)).unwrap_or(0) as usize;
+            let len = a.get(2).and_then(|x| items::parse_int(x)).unwrap_or(s.len() as i64) as usize;
+            let mut o = format!("{} bytes\n", s.len());
+            for r in (off..(off + len).min(s.len())).step_by(16) {
+                o += &format!("{r:06X}: {}\n", s[r..(r + 16).min(s.len())].iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" "));
+            }
+            return Ok(o);
+        }
+        "save-hex" => {
+            let s = save::SaveFile::open(std::path::Path::new(&pos(&a, 0, "<save>")?))?;
+            let off = items::parse_int(&pos(&a, 1, "<offset>")?).ok_or("bad offset")? as usize;
+            let len = a.get(2).and_then(|x| items::parse_int(x)).unwrap_or(0x40) as usize;
+            let mut o = String::new();
+            for r in (off..(off + len).min(s.image.len())).step_by(16) {
+                o += &format!("{r:06X}: {}\n", s.image[r..(r + 16).min(s.image.len())].iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" "));
+            }
+            return Ok(o);
         }
         "mcp" => return faces::mcp(ctx),
         "serve" => {

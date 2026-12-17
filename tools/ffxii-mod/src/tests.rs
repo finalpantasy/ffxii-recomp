@@ -156,3 +156,37 @@ fn archive_chests_scan_known_map() {
     assert_eq!((c[0].gil_chance, c[0].gil[0], c[0].armlet), (30, 260, [0x3F, 0x19]));
     assert_eq!(g.resolve("Broadsword").unwrap(), 0x1001);
 }
+
+fn magick_rows() -> Vec<crate::layers::Row> {
+    let n = crate::layers::table("magicks").unwrap().4.len();
+    let row = |rec: usize, name: &str, v: i64| crate::layers::Row {
+        id: 0x3000 + rec as u16,
+        rec,
+        name: name.into(),
+        cells: (0..n).map(|_| crate::layers::Cell { vanilla: v, value: v, by: vec![], over: vec![] }).collect(),
+    };
+    vec![row(0, "Cure", 8), row(1, "Big, \"Cure\"", 48)]
+}
+
+#[test]
+fn formula_writes_only_matching_rows() {
+    let rows = magick_rows();
+    let f = crate::layers::parse_formula("mp *= 0.5 where mp > 10 and name ~ cure").unwrap();
+    let l = crate::layers::formula_lines("magicks", &rows, &f, None).unwrap();
+    assert_eq!(l, ["p 14 r 1 0xa u8 *= 0.5"]);
+    let op = crate::layers::parse_line(&l[0]).unwrap();
+    assert_eq!((op.sec, op.rec, op.off), (14, 1, 0xA));
+    assert!(crate::layers::formula_lines("magicks", &rows, &f, Some(&[0])).unwrap().is_empty());
+    assert!(crate::layers::parse_formula("make it cheap").is_err());
+}
+
+#[test]
+fn csv_and_json_round_trip_then_import_only_edits() {
+    let rows = magick_rows();
+    let csv = crate::layers::csv("magicks", &rows);
+    assert!(crate::layers::import_lines("magicks", &rows, &csv).unwrap().is_empty());
+    let json = crate::layers::rows_json("magicks", &rows);
+    assert!(crate::layers::import_lines("magicks", &rows, &json.to_string()).unwrap().is_empty());
+    let l = crate::layers::import_lines("magicks", &rows, "id,mp\n3001,20\n").unwrap();
+    assert_eq!(l, ["p 14 r 1 0xa u8 = 20"]);
+}
