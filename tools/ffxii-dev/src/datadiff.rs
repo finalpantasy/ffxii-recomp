@@ -276,6 +276,7 @@ struct Patch {
     rm_strings: BTreeSet<String>,
     edits: Vec<(usize, usize, Bytes)>,
     files: BTreeMap<usize, String>,
+    adds: BTreeMap<usize, String>,
 }
 
 fn parse_patch(text: &str) -> Result<Patch, String> {
@@ -324,6 +325,11 @@ fn parse_patch(text: &str) -> Result<Patch, String> {
         if line.as_bytes().get(at) == Some(&b' ') {
             at += 1;
         }
+        if left.len() == 3 && left[0] == "add" && left[1] == "s" {
+            let j: usize = left[2].parse().map_err(|_| format!("line {}: bad string index", no + 1))?;
+            p.adds.insert(j, line[at..].to_string());
+            continue;
+        }
         p.strings.insert(left.join(" "), line[at..].to_string());
     }
     Ok(p)
@@ -341,7 +347,7 @@ fn parse_num(s: &str) -> Option<usize> {
 fn apply_patch(orig: &[u8], text: &str, base: &Path) -> Result<Bytes, String> {
     let p = parse_patch(text)?;
     let mut out = orig.to_vec();
-    let text_part = !p.strings.is_empty() || !p.fields.is_empty() || !p.rm_strings.is_empty() || !p.rm_records.is_empty();
+    let text_part = !p.adds.is_empty() || !p.strings.is_empty() || !p.fields.is_empty() || !p.rm_strings.is_empty() || !p.rm_records.is_empty();
     if text_part {
         let kind = detect(orig);
         let units = units(orig)?;
@@ -350,6 +356,10 @@ fn apply_patch(orig: &[u8], text: &str, base: &Path) -> Result<Bytes, String> {
             let old = units.get(key).ok_or(format!("no unit '{key}'"))?;
             let raw = encode_unit(unit_kind(kind, key), &unescape(t)?, old).map_err(|e| format!("{key}: {e}"))?;
             rep.insert(key.clone(), raw);
+        }
+        for (j, t) in &p.adds {
+            let raw = encode_unit(Kind::Ebp, &unescape(t)?, &[]).map_err(|e| format!("add s {j}: {e}"))?;
+            rep.insert(format!("a {j}"), raw);
         }
         for f in &p.fields {
             let mut cur = match rep.get(&f.key) {
@@ -375,6 +385,26 @@ fn apply_patch(orig: &[u8], text: &str, base: &Path) -> Result<Bytes, String> {
         for (prefix, drop) in per {
             out = remove_records(&out, &prefix, &drop)?;
         }
+    }
+    // Pack containers: whole sections from files, byte edits on top.
+    if !out.starts_with(b"EBP2") && (!p.files.is_empty() || !p.edits.is_empty()) {
+        let mut secs = pack_sections(&out).ok_or("not a pack container")?;
+        let mut ks: BTreeSet<usize> = p.edits.iter().map(|e| e.0).collect();
+        ks.extend(p.files.keys().copied());
+        for k in ks {
+            let mut sec = match p.files.get(&k) {
+                Some(f) => std::fs::read(base.join(f)).map_err(|e| format!("{f}: {e}"))?,
+                None => secs.get(k).ok_or(format!("no pack section {k}"))?.clone(),
+            };
+            for (_, off, hex) in p.edits.iter().filter(|x| x.0 == k) {
+                if off + hex.len() > sec.len() {
+                    return Err(format!("e {k} 0x{off:X}: outside the section"));
+                }
+                sec[*off..off + hex.len()].copy_from_slice(hex);
+            }
+            *secs.get_mut(k).ok_or(format!("no pack section {k}"))? = sec;
+        }
+        return Ok(pack_build(&secs));
     }
     // EBP2 code sections: a section file first, the byte edits on top.
     let mut ks: BTreeSet<usize> = p.edits.iter().map(|e| e.0).collect();
@@ -616,15 +646,41 @@ pub(crate) fn batch(orig: &str, modroot: &str, out: Option<&str>, vbf: Option<&s
                     // Section 2 is the text table: diff its strings.
                     if k == 2 {
                         let (uo, um) = (ebp_text_section_units(sec).ok_or("bad original text section")?, ebp_text_section_units(&modb).ok_or("bad modded text section")?);
-                        if uo.len() != um.len() {
-                            return Err(format!("text section has {} strings, the original {}", um.len(), uo.len()));
-                        }
                         let mut d = DiffOut { lines: vec![], skipped: vec![] };
-                        for (i, (a, b)) in uo.iter().zip(&um).enumerate() {
-                            if a.raw != b.raw {
-                                match text_for(Kind::Ebp, &b.raw, &a.raw) {
-                                    Some(t) => d.lines.push(format!("s {i} = {t}")),
-                                    None => d.skipped.push(format!("s {i}")),
+                        // Pairs (original index, mod index) that line up; strings the mod
+                        // adds become `add s <final index>`, strings it drops `remove s <i>`.
+                        let (ro, rm): (Vec<&Bytes>, Vec<&Bytes>) = (uo.iter().map(|u| &u.raw).collect(), um.iter().map(|u| &u.raw).collect());
+                        let pairs: Vec<(usize, usize)> = if uo.len() == um.len() {
+                            (0..uo.len()).map(|i| (i, i)).collect()
+                        } else if um.len() > uo.len() {
+                            align(&rm, &ro).into_iter().map(|(m, o)| (o, m)).collect()
+                        } else {
+                            align(&ro, &rm)
+                        };
+                        if pairs.len() != uo.len().min(um.len()) {
+                            return Err(format!("text section has {} strings, the original {}, and they do not line up", um.len(), uo.len()));
+                        }
+                        let (mut mo, mut mm) = (vec![false; uo.len()], vec![false; um.len()]);
+                        for &(o, m) in &pairs {
+                            mo[o] = true;
+                            mm[m] = true;
+                            if uo[o].raw != um[m].raw {
+                                match text_for(Kind::Ebp, &um[m].raw, &uo[o].raw) {
+                                    Some(t) => d.lines.push(format!("s {o} = {t}")),
+                                    None => d.skipped.push(format!("s {o}")),
+                                }
+                            }
+                        }
+                        for (o, kept) in mo.iter().enumerate() {
+                            if !kept {
+                                d.lines.push(format!("remove s {o}"));
+                            }
+                        }
+                        for (m, kept) in mm.iter().enumerate() {
+                            if !kept {
+                                match text_for(Kind::Ebp, &um[m].raw, &[]) {
+                                    Some(t) => d.lines.push(format!("add s {m} = {t}")),
+                                    None => d.skipped.push(format!("add s {m}")),
                                 }
                             }
                         }
@@ -746,7 +802,14 @@ pub(crate) fn batch(orig: &str, modroot: &str, out: Option<&str>, vbf: Option<&s
                 let (so, sm) = (if sec.starts_with(b"st2e") { Kind::St2e } else { section_kind(sec) }, detect(&modb));
                 let sm = if modb.starts_with(b"st2e") { Kind::St2e } else if words_end(&modb) != 0 { Kind::Words } else { sm };
                 if so == Kind::None || so != sm {
-                    return Ok((format!("copy: binary section ({so:?} in the original)"), 0));
+                    // A section that is not text or records: its bytes as a section file.
+                    let stem = Path::new(base).file_name().and_then(|s| s.to_str()).unwrap_or("pack");
+                    let name = format!("{stem}.e{k}.bin");
+                    let c = containers.entry(base.to_string()).or_default();
+                    c.files.push((name.clone(), modb.clone()));
+                    c.lines.push(format!("e {k} file {name}"));
+                    c.inputs.push(Input::Section(k, f.clone()));
+                    return Ok((format!("patched; binary pack section {k} as a section file ({} -> {} bytes)", sec.len(), modb.len()), 1));
                 }
                 let pre = format!("p {k} ");
                 let (a, b) = if so == Kind::Words { (trim(sec), trim(&modb)) } else { (sec.clone(), modb.clone()) };

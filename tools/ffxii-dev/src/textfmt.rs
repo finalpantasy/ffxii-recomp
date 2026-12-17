@@ -276,7 +276,7 @@ fn lay_out_compact(now: &[Bytes], own: &[bool], table: usize, body: &mut Bytes, 
     }
 }
 
-pub fn ebp_build(d: &[u8], rep: &BTreeMap<usize, Bytes>, rm: &std::collections::BTreeSet<usize>) -> Result<Bytes, String> {
+pub fn ebp_build(d: &[u8], rep: &BTreeMap<usize, Bytes>, rm: &std::collections::BTreeSet<usize>, adds: &BTreeMap<usize, Bytes>) -> Result<Bytes, String> {
     let mut e = ebp_read(d).filter(|e| e.t != 0).ok_or("not an EBP2 file with text")?;
     let mut now: Vec<Bytes> = e.units.iter().map(|u| u.raw.clone()).collect();
     for (&i, b) in rep {
@@ -292,6 +292,17 @@ pub fn ebp_build(d: &[u8], rep: &BTreeMap<usize, Bytes>, rm: &std::collections::
         e.units.remove(i);
         now.remove(i);
         e.attrs.remove(i);
+    }
+    // New strings take their final index, lowest first, beside their neighbor, with its attribute.
+    for (&j, b) in adds {
+        if j > now.len() {
+            return Err(format!("added string {j} is past the end"));
+        }
+        let offset = if j > 0 { e.units[j - 1].offset } else { 0 };
+        let attr = if j > 0 { e.attrs[j - 1] } else { e.attrs.first().copied().unwrap_or(0) };
+        e.units.insert(j, Unit { offset, raw: b.clone() });
+        now.insert(j, b.clone());
+        e.attrs.insert(j, attr);
     }
     let (mut body, mut offs) = (Bytes::new(), vec![]);
     let table = 4 * e.units.len();
@@ -780,14 +791,22 @@ fn rebuild_strings(kind: Kind, d0: &[u8], rep0: &RawUnits, rm: &KeySet) -> Resul
         (p.len() == 2 && p[0] == "s").then(|| to_index(p[1])).flatten().ok_or(format!("bad string key '{key}'"))
     };
     let mut idx = BTreeMap::new();
+    let mut adds = BTreeMap::new();
     for (key, raw) in &rep {
+        if let Some(n) = key.strip_prefix("a ") {
+            if kind != Kind::Ebp {
+                return Err("added strings apply to EBP2 scripts".into());
+            }
+            adds.insert(to_index(n.trim()).ok_or(format!("bad add key '{key}'"))?, raw.clone());
+            continue;
+        }
         idx.insert(index(key)?, raw.clone());
     }
     let mut drop = std::collections::BTreeSet::new();
     for key in rm {
         drop.insert(index(key)?);
     }
-    if kind == Kind::Ebp { ebp_build(&d, &idx, &drop) } else { st2_build(&d, &idx, &drop) }
+    if kind == Kind::Ebp { ebp_build(&d, &idx, &drop, &adds) } else { st2_build(&d, &idx, &drop) }
 }
 
 fn rebuild_words(d: &[u8], rep: &RawUnits, rm: &KeySet) -> Result<Bytes, String> {
