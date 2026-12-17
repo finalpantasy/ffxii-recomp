@@ -229,3 +229,17 @@ ffxii-dev strip <dir|img...> [--match s] [--cols 4] [--cell 480] [--out f.png]  
 
 `bars` ignores a 0.5% stray-pixel allowance per row or column, so HUD marks do not hide a bar.
 `diff` needs equal sizes. `strip` skips its own `strip.png` and `sheet.png`.
+
+## Scenario launcher
+
+```
+ffxii-dev --port 7790 scenario <name> --base <data dir> [--map HEX[:ENT]] [--story N] [--shots 12] [--gap 3] [--lua CODE] [--env K=V] [--wait TEXT]
+```
+
+Replaces `lanes/coverage-run/lbx.sh`: copies the base data folder to `<root>/data-<name>`, patches
+`FrameLimit`/`Language`, starts the hidden muted game with `FFXII_QUICK=1`, waits for the ready line,
+writes the story value (u16 at 0x2164480, `--story-addr` to change), runs any `--lua`, warps in a
+background thread while the shot timer runs, stops the game (by recorded PID) and writes
+`s1.png..` plus `strip.png` into `<root>/<name>/`. Needs `FFXII_DEV_EXE`, `FFXII_GAME_DIR` (and
+`FFXII_DEV_PATH`) as `launch` does. Root defaults to `A:/AI/ffxii-win/lanes/scenarios`
+(`FFXII_SCEN_ROOT`). `scenario --help` lists all options.

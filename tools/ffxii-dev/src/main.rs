@@ -5,6 +5,7 @@
 mod cheat;
 mod mcp;
 mod analysis;
+mod scenario;
 mod sheet;
 mod walk;
 
@@ -19,6 +20,10 @@ pub const DEFAULT_PORT: u16 = 7750;
 
 const USAGE: &str = "\
 ffxii-dev [--port N] <command> ...   (port: --port, FFXII_DEVPORT, or 7750)
+
+Scenario (starts a hidden muted game, warps, shoots, stops, builds strip.png):
+  scenario <name> --base <data dir> [--map HEX[:ENT]] [--story N] [--shots 12] [--gap 3] ...
+                               scenario --help lists every option
 
 Frame capture (offline, no game needed):
   sheet <dir> [--log f] [--only 0,3-9] [--cols 4] [--cell 480] [--out f.png]
@@ -637,6 +642,7 @@ fn main() {
         "bars" => analysis::bars(&args),
         "diff" => analysis::diff(&args),
         "strip" => analysis::strip(&args),
+        "scenario" => scenario::run(port, &args),
         "sheet" => sheet::sheet(&args),
         "passes" => sheet::passes(&args),
         "mcp" => {
