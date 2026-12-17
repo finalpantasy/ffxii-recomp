@@ -103,6 +103,7 @@ dependencies = [
  "gtx-modlint",
  "gtx-oracle-fuzz",
  "gtx-perfdiff",
+ "gtx-perflab",
  "gtx-savediff",
  "gtx-scenario",
  "gtx-symbols",
@@ -193,6 +194,14 @@ dependencies = [
 
 [[package]]
 name = "gtx-perfdiff"
+version = "0.1.0"
+dependencies = [
+ "gtx-core",
+ "serde_json",
+]
+
+[[package]]
+name = "gtx-perflab"
 version = "0.1.0"
 dependencies = [
  "gtx-core",

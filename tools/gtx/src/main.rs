@@ -15,6 +15,7 @@ fn main() {
         Some("framegraph") => gtx_framegraph::run(rest),
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         Some("farm") => gtx_farm::run(rest),
         _ => {
             eprintln!("usage: gtx <hooks-audit|perfdiff|savediff|modlint|scenario|lifter-diff|oracle-fuzz|symbols|importwatch|framegraph|farm> [args]\nevery tool prints JSON on stdout; exit 0 pass, 1 findings, 2 bad usage; --game FILE.json picks the game adapter");
@@ -28,6 +29,11 @@ fn main() {
         _ => {
             eprintln!("usage: gtx <hooks-audit|perfdiff|savediff|modlint|scenario|lifter-diff|oracle-fuzz|symbols|importwatch|framegraph|assetlab> [args]\nevery tool prints JSON on stdout; exit 0 pass, 1 findings, 2 bad usage; --game FILE.json picks the game adapter");
 >>>>>>> refs/heads/claude/gtx-assetlab-f9ca4c
+=======
+        Some("perflab") => gtx_perflab::run(rest),
+        _ => {
+            eprintln!("usage: gtx <hooks-audit|perfdiff|savediff|modlint|scenario|lifter-diff|oracle-fuzz|symbols|importwatch|framegraph|perflab> [args]\nevery tool prints JSON on stdout; exit 0 pass, 1 findings, 2 bad usage; --game FILE.json picks the game adapter");
+>>>>>>> refs/heads/claude/gtx-perflab-7b6827
             gtx_core::USAGE
         }
     };

@@ -23,6 +23,7 @@ gtx-importwatch = { path = "crates/importwatch" }
 gtx-framegraph = { path = "crates/framegraph" }
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 gtx-farm = { path = "crates/farm" }
 =======
 gtx-inspector = { path = "crates/inspector" }
@@ -30,6 +31,9 @@ gtx-inspector = { path = "crates/inspector" }
 =======
 gtx-assetlab = { path = "crates/assetlab" }
 >>>>>>> refs/heads/claude/gtx-assetlab-f9ca4c
+=======
+gtx-perflab = { path = "crates/perflab" }
+>>>>>>> refs/heads/claude/gtx-perflab-7b6827
 
 [profile.release]
 opt-level = 3
