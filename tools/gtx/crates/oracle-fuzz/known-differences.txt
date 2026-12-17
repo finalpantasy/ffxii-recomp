@@ -1,0 +1,11 @@
+# Known retail-vs-lifted differences (analysis/retail-compare.md, "Full sweep"). One rule per line:
+#   VA|*  [| substring of the mismatch text]   # why
+# A matching rule makes a mismatch (or a harness crash) "known": stored in the corpus, not a failure.
+16F080  # CPUID feature probe: the recomp reports its own CPU feature set
+172580  # CPUID-driven dispatch choice (same result either way)
+172680  # CPUID-driven dispatch choice
+809458  # CPUID feature probe
+80893C  # CRT __isa_available setup: XGETBV/feature result differs by design
+7EF630  # rsqrtps (matches with the host-instruction patch 0045; kept for RECOMP_EXACT_RCP=1 runs)
+7EF790  # rsqrtps, vector normalization
+36A850  # harness limit: two trials crash the process during the native run
