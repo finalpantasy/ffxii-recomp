@@ -2,11 +2,14 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <sstream>
+
+#include "section_container.h"
 
 namespace fs = std::filesystem;
 
@@ -633,6 +636,7 @@ Index Build(const std::string& root_s, const std::unordered_set<std::string>& di
     for (const auto& c : list) out.push_back({c.second, c.first});
   }
 
+  std::map<std::string, std::map<int, std::vector<std::pair<size_t, std::string>>>> sect;
   for (auto& [path, list] : cand) {
     auto better = [&](const auto& a, const auto& b) {
       return Ranks(ix.mods[a.first], ix.mods[b.first]);
@@ -644,6 +648,18 @@ Index Build(const std::string& root_s, const std::unordered_set<std::string>& di
                               [&](const auto& c) { return !seen.insert(c.first).second; }),
                list.end());
     for (const auto& c : list) ix.mods[c.first].files++;
+    // Section files patch a container instead of being served (section_container.h).
+    std::string container;
+    int sn = 0;
+    if (text::ParseSectionPath(path, container, sn)) {
+      if (container.find(".dir/") != std::string::npos) {
+        ix.errors.push_back(path + ": section file inside a section (nested .dir) is not supported; ignored");
+        continue;
+      }
+      auto& out = sect[container][sn];
+      for (const auto& c : list) out.push_back(c);
+      continue;
+    }
     ix.files[path] = {list[0].second, list[0].first};
     ix.mods[list[0].first].won++;
     if (list.size() > 1) {
@@ -652,6 +668,33 @@ Index Build(const std::string& root_s, const std::unordered_set<std::string>& di
       Conflict cf{path, ix.mods[list[0].first].id, {}};
       for (size_t k = 1; k < list.size(); k++) cf.losers.push_back(ix.mods[list[k].first].id);
       ix.conflicts.push_back(std::move(cf));
+    }
+  }
+  // Sections: highest rank wins each one ("section_4" and "section_004" are
+  // the same section; a mod's first spelling counts). Two mods on one section
+  // is a priority overlap.
+  for (auto& [container, secs] : sect) {
+    for (auto& [n, list] : secs) {
+      std::stable_sort(list.begin(), list.end(),
+                       [&](const auto& a, const auto& b) { return Ranks(ix.mods[a.first], ix.mods[b.first]); });
+      std::unordered_set<size_t> seen;
+      list.erase(std::remove_if(list.begin(), list.end(),
+                                [&](const auto& c) { return !seen.insert(c.first).second; }),
+                 list.end());
+      auto& out = ix.sections[container][n];
+      for (const auto& c : list) out.push_back({c.second, c.first});
+      ix.mods[list[0].first].won++;
+      if (list.size() > 1) {
+        char name[32];
+        std::snprintf(name, sizeof name, ".dir/section_%03d", n);
+        Conflict cf{container + name, ix.mods[list[0].first].id, {}};
+        for (size_t k = 1; k < list.size(); k++) cf.losers.push_back(ix.mods[list[k].first].id);
+        ix.conflicts.push_back(std::move(cf));
+      }
+    }
+    if (!ix.copies.count(container)) {
+      auto& c = ix.copies[container];
+      if (const auto w = ix.files.find(container); w != ix.files.end()) c.push_back(w->second);
     }
   }
   return ix;
@@ -703,6 +746,14 @@ std::string Index::Report() const {
   for (const auto& p : patched) {
     o << "  patch " << p << ":";
     for (const auto& e : patches.at(p)) o << " " << mods[e.mod].id;
+    o << "\n";
+  }
+  std::vector<std::string> split;
+  for (const auto& kv : sections) split.push_back(kv.first);
+  std::sort(split.begin(), split.end());
+  for (const auto& p : split) {
+    o << "  sections " << p << ":";
+    for (const auto& [n, list] : sections.at(p)) o << " " << n << "=" << mods[list[0].mod].id;
     o << "\n";
   }
   for (const auto& e : errors) o << "  error " << e << "\n";

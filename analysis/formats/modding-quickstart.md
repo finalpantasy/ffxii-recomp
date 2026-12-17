@@ -115,6 +115,25 @@ The report labels each overlap:
 
 The report (`mods-report.txt`, `--mods-list`) has a `merge <path>` block for each merged file. A line naming a record that does not exist or a field past the record's end is skipped and reported. `--mods-list` exits 1 on a patch line it could not apply.
 
+## Section files (External File Loader layout)
+
+Mods made for the retail External File Loader replace one section of a container with
+`<archive path>.dir/section_NNN.bin` (`section_4.bin` also works). They work unchanged under a
+mod's `files/` folder or in the loose root, for example
+`files/ps2data/plan_master/in/plan_map/gol_a/area/gol_a.ard.dir/section_004.bin`.
+
+- Supported containers: `.ard` (`FF12AR03`, slots 0x08-0x30, sections padded to 0x10), offset-table packs
+  (u32 0 is the table size, padded to 0x40) and EBP2 scripts. A section starts at its slot and runs to the
+  next larger slot or the file end. Slots of 0 or 0xFFFFFFFF are empty and cannot be replaced.
+- A replaced section is written at the old start and zero-padded to the alignment. Every later slot
+  moves by the size change. Nothing is appended.
+- Each section is ranked on its own: the highest-ranked mod wins, and two mods on one section show as a
+  conflict (`<path>.dir/section_NNN`). Sections apply on top of the highest-ranked whole copy, then text
+  and data patches apply. The report's `sections` lines say which mod supplied each section and what it
+  was applied to.
+- An unknown container, an empty or missing section, a nested `.dir` or a lower-ranked whole copy that
+  cannot be merged is reported in `mods-report.txt`. In the first two cases the file is served unchanged.
+
 ## Play profiles and mod kinds
 
 mod.ini `kind = cosmetic | qol | gameplay | content` labels a mod. Unlabeled mods with scripts, native or WASM modules, `patch/` or `files/` count as gameplay; mods with only `textures/` count as cosmetic. `profiles = classic, ...` limits a mod to those play profiles. The profile comes from the Mods menu (first row), `--profile NAME` or `Profile` in `ffxii_recomp.ini`: `vanilla` runs cosmetic mods only, `classic` runs cosmetic mods plus mods that list `classic`, and `modded` (default) or a custom name runs every mod whose `profiles` is empty or names it. Each profile keeps its own list of mods turned off (`ModsDisabled` for modded, `ModsDisabled.<profile>` otherwise). `--mods-list` prints the profile and each mod's kind; excluded mods show "not in the <profile> profile".

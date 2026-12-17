@@ -31,6 +31,7 @@
 // whichever side declared it. The reason is kept in ModInfo::off_reason.
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -109,6 +110,12 @@ struct Index {
   // all text patches. A path in either map is merged when it is a text file.
   std::unordered_map<std::string, std::vector<Entry>> copies;
   std::unordered_map<std::string, std::vector<Entry>> patches;
+  // Section files (`<path>.dir/section_NNN.*`, section_container.h): container
+  // path -> section number -> providers ranked best first. They are never
+  // served as files. Build also gives each such container a `copies` entry
+  // (its ranked whole copies, the winner alone if only one mod has one, or an
+  // empty list), so callers that open the archive for copies open it here too.
+  std::unordered_map<std::string, std::map<int, std::vector<Entry>>> sections;
   std::vector<Conflict> conflicts;
   std::vector<std::string> errors;  // manifest problems, duplicate ids, order cycles
   std::vector<std::string> order_notes;  // order lines that overrode priority

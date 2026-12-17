@@ -10,6 +10,7 @@
 #include <set>
 #include <sstream>
 
+#include "section_container.h"
 #include "text_merge.h"
 
 namespace ffxii::text {
@@ -40,6 +41,9 @@ ModTextMerges MergeModText(const mods::Index& ix, vbf::Archive& archive, Resourc
     if (!archive.IsOpen() || !archive.Has(path)) {
       // Nothing to merge against: copies stay whole-file, patches cannot apply.
       if (patched) problem(archive.IsOpen() ? "not in the archive; patch not applied" : "archive not open; patch not applied");
+      if (ix.sections.count(path))
+        problem(archive.IsOpen() ? "not in the archive; section files not applied"
+                                 : "archive not open; section files not applied");
       continue;
     }
     // One source per mod: its whole copy (if any) and its patch (if any).
@@ -75,6 +79,71 @@ ModTextMerges MergeModText(const mods::Index& ix, vbf::Archive& archive, Resourc
     if (!archive.Read(path, base, err)) {
       problem(err);
       continue;
+    }
+    // Section files (section_container.h): the highest-ranked whole copy (or
+    // the original) with the winning sections written in, then text patches.
+    if (const auto sit = ix.sections.find(path); sit != ix.sections.end()) {
+      Bytes built = base;
+      std::string from = "original";
+      if (!copies.empty() && by_mod[copies[0].mod].has_file) {
+        built = by_mod[copies[0].mod].file;
+        from = "whole copy from " + ix.mods[copies[0].mod].id;
+      }
+      std::map<int, Bytes> secs;
+      std::string who;
+      bool ok = true;
+      for (const auto& [n, list] : sit->second) {
+        if (!ReadHost(list[0].host, secs[n])) {
+          problem("cannot read " + list[0].host + "; section files not applied");
+          ok = false;
+          break;
+        }
+        who += " " + std::to_string(n) + "=" + ix.mods[list[0].mod].id;
+      }
+      const char* kind = SectionContainerKind(built);
+      if (ok && !ApplySectionFiles(built, secs, built, err)) {
+        problem("section files not applied (" + err + "); file served unchanged");
+        ok = false;
+      }
+      if (ok) {
+        rep << "  sections " << path << ":" << who << " on " << from << " (" << kind << ")\n";
+        if (copies.size() > 1) {
+          rep << "        needs-patch: whole copies from";
+          for (size_t k = 1; k < copies.size(); k++) rep << " " << ix.mods[copies[k].mod].id;
+          rep << " are not merged with section files; only the top copy is used\n";
+          ++res.problems;
+        }
+        if (patched) {
+          if (Detect(built) == Kind::kNone && !IsEbp(built)) {
+            problem("not a text or data file this tool can patch; patch not applied over section files");
+          } else {
+            std::vector<Source> sources;
+            for (const auto& e : pit->second) {
+              Source s = by_mod[e.mod];  // pit is ranked best first
+              s.has_file = false;
+              s.file.clear();
+              s.patch_for = ix.mods[e.mod].patch_for;
+              s.registry_scope = path;
+              sources.push_back(std::move(s));
+            }
+            MergeResult mr;
+            if (!Merge(built, sources, mr, err, registry)) {
+              problem("needs-patch: text patches do not apply over section files (" + err + ")");
+            } else {
+              rep << "  merge " << path << ": " << mr.changed << " units changed by";
+              for (const auto& s : sources) rep << " " << s.mod;
+              rep << " over section files\n";
+              for (const auto& n : mr.notes) {
+                rep << "        " << n << "\n";
+                if (n.find("skipped") != std::string::npos || n.find("failed") != std::string::npos) ++res.problems;
+              }
+              built = std::move(mr.out);
+            }
+          }
+        }
+        res.files[path] = std::make_shared<const Bytes>(std::move(built));
+        continue;
+      }
     }
     if (Detect(base) == Kind::kNone && !IsEbp(base)) {
       if (patched) problem("not a text or data file this tool can patch; patch not applied");

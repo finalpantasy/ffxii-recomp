@@ -34,6 +34,10 @@ add_executable(text_formats_test tests/text_formats_test.cpp ${FFXII_TEXT_SOURCE
 target_compile_features(text_formats_test PRIVATE cxx_std_20)
 target_link_libraries(text_formats_test PRIVATE ZLIB::ZLIB)
 add_test(NAME text_formats COMMAND text_formats_test)
+# Split-container section files (<path>.dir/section_NNN.bin) in mod folders.
+add_executable(section_container_test tests/section_container_test.cpp src/text_formats.cpp src/mod_index.cpp)
+target_compile_features(section_container_test PRIVATE cxx_std_20)
+add_test(NAME section_container COMMAND section_container_test)
 
 add_executable(movie_channel_map_test audio/movie_channel_map_test.cpp)
 target_compile_features(movie_channel_map_test PRIVATE cxx_std_20)
