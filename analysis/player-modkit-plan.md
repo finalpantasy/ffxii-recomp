@@ -1,0 +1,137 @@
+# Player modding toolkit (`ffxii-mod`)
+
+Goal: let players edit and mod the game quickly, from a shell, an AI assistant (MCP) or a local web page,
+without touching the game install. Every result is an ordinary mod folder that the recomp's mod loader
+already understands (`mod.ini`, `files/`, `patch/*.txt`, `textures/`, `scripts/*.luau`), so mods made
+with the tool merge with hand-made ones and show in the launcher's Mods tab and the in-game Mods menu.
+
+## Architecture
+
+`tools/ffxii-mod` (Rust, one exe). One core (`ops.rs`: a catalog of operations with JSON schemas and one
+`call(op, args)` entry) behind three faces:
+
+- CLI: `ffxii-mod <command>` (`--json` for machine output, `ops` lists everything, `call <op> [JSON]`
+  runs any operation).
+- MCP over stdio: `ffxii-mod mcp`. tools/list is the op catalog, tools/call runs an op.
+- Local JSON API: `ffxii-mod serve [--port 8724]` on 127.0.0.1. `GET /api/ops`, `POST /api/<op>` with
+  JSON arguments. Requests with a non-local `Origin` header get 403, so a web page cannot drive it. Bodies
+  are limited to 1 MiB.
+
+The tool reads the archive through the VBF reader and the text and pack code of `tools/ffxii-dev`
+(shared with `#[path]`, not copied). The mods folder is `--mods`, else `FFXII_MODS_DIR`, else `./mods`.
+It refuses any folder inside the game install except `<game dir>/mods`. Tool state for a mod (shop edits,
+randomizer seed and settings) is kept in `<mod>/ffxii-mod.json`, so reruns rebuild from the archive
+original, not from the last output.
+
+## Slice 1 (done, 2026-12-17)
+
+| Op | What it writes |
+| --- | --- |
+| `mod_new`, `mods_list` | `mod.ini` (id, name, version, priority, kind, description) |
+| `items_list`, `item_show`, `fields` | read only: names, ids and the field catalog |
+| `item_set` | `p 13 r <rec> <off> <type> <op> <value>` lines in every language's `battle_pack.bin` patch |
+| `shops_list`, `shop_show`, `shop_edit` | a whole rebuilt `files/.../shop_data.bin` |
+| `chests_list`, `randomize`, `check` | `e 0 <off> = <hex>` lines in each map script's patch, plus `spoiler.txt` |
+
+Verified:
+
+- `cargo test --release`: 9 of 9 pass. They cover the shop tree round trip, chest encoding, settings and
+  RNG, the lock-out check over 50 seeds, a forced lock-out being caught, patch lines, the logic file, a
+  byte-identical rebuild of the archive's `shop_data.bin` and a chest scan of a known map.
+- The recomp's `--mods-list` on a folder with an item mod, a shop mod and a randomizer mod exits 0. It
+  merges 9 `battle_pack.bin` patches and 2,922 map script patches, and serves the shop file.
+- Live, in a hidden and muted run (`ffxii-dev scenario`, save 029, the 9aa913f exe):
+  - Broadsword read attack 99 and price 7 in the loaded pack (records start at section + 0x20 at
+    runtime).
+  - After a warp to Giza Plains (map 0x0FD), the game served `sav_d01.ebp` as "merged text" from the
+    randomizer mod.
+  - The run had no fatal error. Logs are in `lanes/scenarios/modkit1` and `modkit2`.
+- MCP: `initialize`, `tools/list`, `item_show` and `item_set` work, and `item_set` wrote a patch line. The
+  HTTP API answered `shops_list` and returned 403 for a foreign Origin.
+
+Not verified: no chest was opened in game, and no shop was visited.
+
+## Data formats used
+
+- Gear, section 13 of `battle_pack.bin`: 557 records of 0x34 bytes; id = 0x1000 + record. Fields: price
+  u16 0x12, defense 0x18, magick resist 0x19, attack 0x1A, evade 0x1D.
+- Consumables, section 18: 64 records of 0x0C bytes; price u16 at 0x0A.
+- Names, section 61: word tables.
+- Raw `0xOFF:type=value` edits reach any other byte until it has a name.
+- `shop_data.bin` exists only under `test_battle/in/`. It is a tree of 12-byte nodes:
+  - Header: u16 kind (low byte 0x64; high byte 0 map, 1 switch, 2 list), u16 0, u16 element size,
+    u16 count, u32 absolute element pointer.
+  - Map elements: u32 key and a node pointer.
+  - Switch elements: u16 condition (2 = story >= value, 0 = otherwise, 3 = unknown), u16 value and a node
+    pointer.
+  - List elements: u16 item ids, padded to 4 bytes.
+  - The layout is depth first. The rebuild is byte-identical, so stock lists can grow or shrink.
+- Treasure chests are records of 0x18 bytes in EBP2 section 0 of each map script
+  (`plan_master/<lang>/plan_map/<area>/<map>/global/<map>.ebp`); layout in `level-editing-research.md`.
+  - The scanner takes the first strict run of slots 0, 1, 2… below section offset 0x1000. It finds 1,661
+    chests in 326 maps and no key items.
+  - The game opens the `us` script for the field (`in` only for area `.ard` files). The randomizer
+    therefore patches every language copy, and finds the record by its bytes where a language moved it
+    (de/es/fr/it copies of mic_b06, mic_c01 and mic_c02).
+
+## Randomizer and logic
+
+- Seed plus settings string (`pool=global|area|map,armlet=1,kind=1,spawn=0`): splitmix64 seeded with
+  FNV-1a, so the same seed and settings give the same mod.
+- Logic (`logic/ffxii.logic`, extendable with `--logic FILE` or the `logic` argument):
+  - `gate <story> <items>`: a story gate needs these items.
+  - `progression <items>`: items that must always be obtainable.
+  - `sphere <map|area> <story>`: when a place opens.
+  - Story spheres come from `tools/storyrun/mapstages.tsv`. Places not listed there count as reachable
+    only after the last gate, the safe side.
+- Progression items are placed first (assumed fill) into chests that always spawn and never give gil.
+  Everything else is shuffled within its pool. Chest slots, positions, opened flags and spawn data are
+  kept.
+- `verify` replays the result before anything is written. It checks that no chest was emptied, that
+  every progression item is present and certain, and that every gate stays passable. If it fails, the
+  mod is not written.
+- No chest holds a key item, so the built-in gate list is empty today. The solver matters once shops,
+  drops or key items join the pool.
+- The spoiler log goes only to `<mod>/spoiler.txt`.
+
+## Limits found
+
+- New items: the tables are fixed-count st2e sections. Rebuilt resident tables must not grow past their
+  original size (`config-menu-rows.md`), so "add an item" means repurposing unused or test records until
+  a runtime table extension exists.
+- Shops: it is not known yet which shop index belongs to which merchant. Keys 679–685 look like the
+  Rabanastre shops.
+- 2,922 patch files (nine languages) for one randomizer is a lot for the index build. Option: write only
+  the languages the game opens.
+- Technick and gambit names are not decoded (shown as `technick 40xx`).
+
+## Next slices
+
+1. Item and data editing:
+   - Name more fields (equipment effects, elements, statuses), consumables, magick and technick costs,
+     enemy stats (`game-data-tables.md`).
+   - Add `item_add` on unused records.
+   - Text edits through `patch/*.txt` key lines.
+2. Randomizer:
+   - Add shops and drops to the pools.
+   - Add a "languages the game opens" option.
+   - Check a chest opened in game.
+   - Map shop indexes to merchants.
+3. Graphics: `texture_export` (archive `.dds.phyre` mip 0 to DDS named by content hash) and
+   `texture_import` (DDS into `<mod>/textures/<hash>.dds`, size and format check).
+4. Functionality: `script_new <template>` from `analysis/maps/hookpoints.tsv` and the `ffxii.*` Luau API
+   (hook, filter, settings rows declared through mod.ini `setting =`).
+5. Level editing:
+   - Chest move, contents and spawn as named ops (the research found the format and the smallest edit:
+     move a chest by its x/z).
+   - Adding a chest needs a script call to syscall 0x355210 and a free opened-flag index. NPC placement
+     is not found yet.
+6. Live mode:
+   - `--live` writes the mod into a folder the game watches (`--mods-watch`) and reloads the area through
+     the dev port.
+   - Item stats can be poked directly into the loaded pack (0x208E680, section pointers absolute,
+     records at section + 0x20).
+
+Player options: the tool has no in-game option of its own yet. Mods it makes are ordinary mods, so they
+already appear in the launcher's Mods tab and the in-game Mods menu (on/off and profiles). A randomizer
+seed row in the Mods menu belongs with slice 2.

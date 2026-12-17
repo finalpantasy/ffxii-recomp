@@ -1,0 +1,157 @@
+// Unit tests that need no game data, plus archive tests that run when FFXII_VBF (or the default path) exists.
+use crate::chests::{self, Chest};
+use crate::rando::{self, Logic, MapChests, Rng, Settings};
+use crate::{game, items, modfs, shops};
+
+fn chest(slot: u8, items: [u16; 2], spawn: u8, gil: u8) -> Chest {
+    Chest { off: 0x200 + 0x18 * slot as usize, slot, x: 100 + slot as i16, z: 50, flags: 0x40, opened: 0xFF, spawn, gil_chance: gil, items, armlet: [0x3F, 0x19], gil: [100, 100] }
+}
+
+#[test]
+fn shop_tree_round_trip() {
+    use shops::Node::*;
+    let t = Map(vec![
+        (7, List(vec![1, 2, 3])),
+        (9, Switch(vec![(2, 500, List(vec![0x1001])), (0, 0, List(vec![0x1002, 0x1003]))])),
+    ]);
+    let b = shops::build(&t);
+    assert_eq!(shops::parse(&b).unwrap(), t);
+    let st = shops::stocks(&t);
+    assert_eq!(st.len(), 3);
+    assert_eq!(st[1].path, "0");
+    assert_eq!(st[1].when, vec![(2, 500)]);
+    let mut t2 = t.clone();
+    shops::list_mut(shops::shop_mut(&mut t2, 1).unwrap(), "1").unwrap().push(0x1004);
+    assert_eq!(shops::stocks(&shops::parse(&shops::build(&t2)).unwrap())[2].items, vec![0x1002, 0x1003, 0x1004]);
+    assert!(shops::list_mut(shops::shop_mut(&mut t2, 1).unwrap(), "").is_err());
+}
+
+#[test]
+fn chest_encode_scan() {
+    let mut sec = vec![0u8; 0x400];
+    for i in 0..3u8 {
+        let c = chest(i, [i as u16, 0x1001], 80, 30);
+        sec[c.off..c.off + 0x18].copy_from_slice(&chests::encode(&c));
+    }
+    let mut f = vec![0u8; 0x80];
+    f[..4].copy_from_slice(b"EBP2");
+    f[0x10..0x14].copy_from_slice(&0x80u32.to_le_bytes());
+    f.extend(sec);
+    let found = chests::scan(&f);
+    assert_eq!(found.len(), 3);
+    assert_eq!(found[2].items, [2, 0x1001]);
+}
+
+#[test]
+fn settings_and_rng() {
+    let s = Settings::parse("pool=area,spawn=1").unwrap();
+    assert_eq!(s.pool, "area");
+    assert!(s.always_spawn && s.armlet);
+    assert_eq!(Settings::parse(&s.to_string()).unwrap(), s);
+    assert!(Settings::parse("pool=moon").is_err());
+    let (mut a, mut b) = (Rng::new("seed", "x"), Rng::new("seed", "x"));
+    assert_eq!((0..8).map(|_| a.next()).collect::<Vec<_>>(), (0..8).map(|_| b.next()).collect::<Vec<_>>());
+    assert_ne!(Rng::new("seed", "x").next(), Rng::new("seed", "y").next());
+}
+
+fn world() -> (Vec<MapChests>, Logic) {
+    let mut logic = Logic::default();
+    logic.sphere.insert("aaa".into(), 100);
+    logic.sphere.insert("bbb".into(), 500);
+    logic.gates.insert(300, vec![0x8001]);
+    logic.progression.insert(0x8001);
+    let maps = vec![
+        MapChests { map: "aaa_a01".into(), path: "x/in/aaa_a01.ebp".into(), chests: vec![chest(0, [1, 2], 80, 30), chest(1, [0x8001, 0x8001], 100, 0), chest(2, [5, 6], 100, 0)] },
+        MapChests { map: "bbb_a01".into(), path: "x/in/bbb_a01.ebp".into(), chests: vec![chest(0, [3, 4], 100, 0), chest(1, [0x1001, 7], 50, 10)] },
+    ];
+    let mut maps = maps;
+    maps[0].chests[1].armlet = [0x8001, 0x8001];
+    (maps, logic)
+}
+
+#[test]
+fn randomizer_keeps_gates_passable() {
+    let (orig, logic) = world();
+    for seed in 0..50 {
+        let mut rng = Rng::new(&seed.to_string(), "");
+        let out = rando::randomize(&orig, &Settings::default(), &logic, &mut rng).unwrap();
+        assert!(rando::verify(&orig, &out.maps, &logic).is_empty(), "seed {seed}");
+        // the key item must sit in an always-there chest of map aaa (sphere 100 < gate 300)
+        let (_, l) = out.progression_placed[0];
+        assert_eq!(out.maps[l.map].map, "aaa_a01");
+    }
+}
+
+#[test]
+fn verify_catches_lockouts() {
+    let (orig, logic) = world();
+    // key item moved behind its own gate
+    let mut bad = orig.clone();
+    bad[0].chests[1].items = [5, 6];
+    bad[0].chests[1].armlet = [5, 6];
+    bad[1].chests[0].items = [0x8001; 2];
+    bad[1].chests[0].armlet = [0x8001; 2];
+    let p = rando::verify(&orig, &bad, &logic);
+    assert!(p.iter().any(|s| s.contains("story gate 300")), "{p:?}");
+    // key item in a chest that may not spawn
+    let mut bad = orig.clone();
+    bad[0].chests[1].spawn = 50;
+    assert!(rando::verify(&orig, &bad, &logic).iter().any(|s| s.contains("not certain")));
+    // key item removed
+    let mut bad = orig.clone();
+    bad[0].chests[1].items = [1, 1];
+    bad[0].chests[1].armlet = [1, 1];
+    assert!(rando::verify(&orig, &bad, &logic).iter().any(|s| s.contains("is gone")));
+    // chest emptied
+    let mut bad = orig.clone();
+    bad[1].chests[1].items = [0xFFFF; 2];
+    bad[1].chests[1].armlet = [0xFFFF; 2];
+    bad[1].chests[1].gil_chance = 0;
+    assert!(rando::verify(&orig, &bad, &logic).iter().any(|s| s.contains("gives nothing")));
+}
+
+#[test]
+fn patch_lines() {
+    assert_eq!(items::edit_line(0x1001, "attack=40").unwrap(), "p 13 r 1 0x1A u8 = 40");
+    assert_eq!(items::edit_line(0x0000, "price*=2").unwrap(), "p 18 r 0 0x0A u16 *= 2");
+    assert_eq!(items::edit_line(0x1001, "0x1C:u8=5").unwrap(), "p 13 r 1 0x1C u8 = 5");
+    assert!(items::edit_line(0x1001, "attack=300").is_err());
+    assert!(items::edit_line(0x2000, "price=1").is_err());
+    assert_eq!(modfs::line_key("p 13 r 1 0x1A u8 = 40  # Broadsword"), "p 13 r 1 0x1A u8");
+    assert_eq!(modfs::line_key("p 13 r 1 0x1A u8 *= 2"), "p 13 r 1 0x1A u8");
+    assert!(modfs::valid_id("my-mod_1.0") && !modfs::valid_id("../x") && !modfs::valid_id("a b"));
+}
+
+#[test]
+fn logic_file_parses() {
+    let l = Logic::load(Some("gate 3000 8010 8011\nprogression 0x1100\nsphere zzz 42\n")).unwrap();
+    assert_eq!(l.gates[&3000], vec![0x8010, 0x8011]);
+    assert!(l.is_progression(0x1100) && l.is_progression(0x8010) && l.is_progression(0x8100));
+    assert_eq!(l.map_sphere("zzz_a01"), Some(42));
+    assert_eq!(l.map_sphere("rbn_a01").is_some(), true, "built-in spheres from mapstages.tsv");
+    assert!(Logic::load(Some("gate x")).is_err());
+}
+
+// --- with the archive -------------------------------------------------------------------------------------------
+fn archive() -> Option<game::Game> {
+    let p = game::vbf_path(None);
+    std::path::Path::new(&p).exists().then(|| game::Game::open(&p).unwrap())
+}
+
+#[test]
+fn archive_shop_data_rebuilds_exactly() {
+    let Some(mut g) = archive() else { return };
+    let d = g.read(game::SHOP_PATH).unwrap();
+    assert_eq!(shops::build(&shops::parse(&d).unwrap()), d);
+}
+
+#[test]
+fn archive_chests_scan_known_map() {
+    let Some(mut g) = archive() else { return };
+    let d = g.read("ps2data/plan_master/in/plan_map/sav_d/sav_d01/global/sav_d01.ebp").unwrap();
+    let c = chests::scan(&d);
+    // Giza Plains records live at file 0x280 (section 0 offset 0x200), 30% gil, 260 gil, armlet 0x3F/0x19 (chests.md)
+    assert_eq!(c[0].off, 0x200);
+    assert_eq!((c[0].gil_chance, c[0].gil[0], c[0].armlet), (30, 260, [0x3F, 0x19]));
+    assert_eq!(g.resolve("Broadsword").unwrap(), 0x1001);
+}
