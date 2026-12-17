@@ -14,11 +14,22 @@ pub struct Ctx {
     pub mods_arg: Option<String>,
     game: Option<Game>,
     chest_cache: Option<Vec<MapChests>>,
+    data: Option<crate::gamedata::Data>,
 }
 
 impl Ctx {
     pub fn new(vbf: Option<&str>, mods: Option<&str>) -> Ctx {
-        Ctx { vbf_path: game::vbf_path(vbf), mods_arg: mods.map(str::to_string), game: None, chest_cache: None }
+        Ctx { vbf_path: game::vbf_path(vbf), mods_arg: mods.map(str::to_string), game: None, chest_cache: None, data: None }
+    }
+    pub fn game_mut(&mut self) -> Result<&mut Game, String> {
+        self.game()
+    }
+    fn data(&mut self) -> Result<&crate::gamedata::Data, String> {
+        if self.data.is_none() {
+            let d = crate::gamedata::Data::load(self.game()?)?;
+            self.data = Some(d);
+        }
+        Ok(self.data.as_ref().unwrap())
     }
     fn game(&mut self) -> Result<&mut Game, String> {
         if self.game.is_none() {
@@ -49,6 +60,11 @@ pub fn catalog() -> Vec<(&'static str, &'static str, Value)> {
         ("chests_list", "List treasure chests (map, position, spawn and gil chances, items). Filter by map name or item.", s(json!({"map": str_("map name or prefix, e.g. sav_d01 or grm"), "item": str_("item id or name"), "limit": json!({"type": "integer"})}), &[])),
         ("randomize", "Make a treasure randomizer mod from a seed and settings, with the lock-out check. Spoiler log goes to the mod folder only.", s(json!({"mod": str_("mod id (created if missing; its old randomizer patches are replaced)"), "seed": str_("any text"), "settings": str_("pool=global|area|map,armlet=1|0,kind=1|0,spawn=0|1"), "logic": str_("extra logic lines (gate/progression/sphere)")}), &["mod", "seed"])),
         ("check", "Re-run the lock-out check on a mod's written chest patches.", s(json!({"mod": str_("mod id"), "logic": str_("extra logic lines")}), &["mod"])),
+        ("save_list", "List the game saves (FFXII_nnn) in the save folder or a given folder, with party level and play time.", s(json!({"dir": str_("folder with FFXII_nnn files (default: the game's save folders)")}), &[])),
+        ("save_show", "Show a save's party: level, gambit slots, active set and all three gambit sets with names.", s(json!({"save": str_("path to an FFXII_nnn save")}), &["save"])),
+        ("gambit_options", "What one character can put in gambit slots: owned gambits, learned magicks and technicks, items in the bag.", s(json!({"save": str_("save path"), "character": str_("0-5 or Vaan, Ashe, Fran, Balthier, Basch, Penelo")}), &["save", "character"])),
+        ("gambit_set", "Write one gambit set of one character into a save (backs the save up first). Slots: [{condition, action, on}] by id or name, up to 12; pairs the game refuses are rejected.", s(json!({"save": str_("save path"), "character": str_("0-5 or name"), "set": json!({"type": "integer", "description": "1-3 (default: the active set)"}), "slots": json!({"type": "array", "items": {"type": "object"}})}), &["save", "character", "slots"])),
+        ("gambit_auto", "Build gambit sets from what each character has unlocked. Presets: balanced, cover, healer, damage, items. Preview unless write=true (backs the save up first).", s(json!({"save": str_("save path"), "preset": str_("balanced, cover, healer, damage or items"), "characters": arr("characters (default: all six)"), "set": json!({"type": "integer"}), "write": json!({"type": "boolean"})}), &["save"])),
         ("archive_find", "Search the archive for a byte pattern (research: where does the game keep this data?). Returns file and offset of each hit.", s(json!({"hex": str_("bytes as hex, spaces allowed"), "glob": str_("archive path glob (default ps2data/image/ff12/*)"), "limit": json!({"type": "integer"})}), &["hex"])),
     ]
 }
@@ -280,6 +296,100 @@ pub fn call(ctx: &mut Ctx, op: &str, a: &Value) -> Result<Value, String> {
             let problems = rando::verify(&orig, &now, &logic);
             Ok(json!({"mod": m, "chest_lines": lines, "lockout_check": if problems.is_empty() { "passed" } else { "failed" }, "problems": problems}))
         }
+        "save_list" => {
+            let dirs: Vec<std::path::PathBuf> = match arg("dir") {
+                Some(d) => vec![d.into()],
+                None => crate::save::save_dirs(),
+            };
+            let mut out = vec![];
+            for d in dirs {
+                for p in crate::save::list_saves(&d) {
+                    let mut e = json!({"save": p.display().to_string(), "slot": p.file_name().map(|n| n.to_string_lossy()[6..].to_string())});
+                    match crate::save::SaveFile::open(&p) {
+                        Ok(s) => {
+                            let frames = s.u32(0x10) as u64;
+                            e["level"] = json!(s.u32(0x48));
+                            e["play_time"] = json!(format!("{}:{:02}", frames / 216_000, frames / 3600 % 60));
+                            e["gil"] = json!(s.gil());
+                            e["map"] = json!(s.u32(0x4C));
+                        }
+                        Err(err) => e["error"] = json!(err),
+                    }
+                    out.push(e);
+                }
+            }
+            Ok(Value::Array(out))
+        }
+        "save_show" => {
+            let s = crate::save::SaveFile::open(std::path::Path::new(&need("save")?))?;
+            Ok(crate::gambits::show(ctx.data()?, &s))
+        }
+        "gambit_options" => {
+            let s = crate::save::SaveFile::open(std::path::Path::new(&need("save")?))?;
+            let c = character(a.get("character"))?;
+            Ok(crate::gambits::options(ctx.data()?, &s, c))
+        }
+        "gambit_set" => {
+            let mut s = crate::save::SaveFile::open(std::path::Path::new(&need("save")?))?;
+            let c = character(a.get("character"))?;
+            let set = match a.get("set").and_then(Value::as_u64) {
+                Some(n @ 1..=3) => n as usize - 1,
+                Some(_) => return Err("gambit_set: set is 1, 2 or 3".into()),
+                None => s.active_set(c),
+            };
+            let d = ctx.data()?;
+            let slots = a.get("slots").and_then(Value::as_array).ok_or("gambit_set: 'slots' is an array")?;
+            if slots.len() > 12 {
+                return Err("gambit_set: at most 12 slots".into());
+            }
+            let mut g = s.gambit_set(c, set);
+            let mut warnings = vec![];
+            let k = crate::gambits::kit(d, &s, c);
+            for i in 0..12 {
+                let sl = slots.get(i).cloned().unwrap_or(Value::Null);
+                let cond = crate::gambits::parse_id(&sl["condition"], d, true)?;
+                let action = crate::gambits::parse_id(&sl["action"], d, false)?;
+                if (cond == 0xFFFF) != (action == 0xFFFF) {
+                    return Err(format!("slot {}: give both a condition and an action, or neither", i + 1));
+                }
+                d.pair_ok(cond, action).map_err(|e| format!("slot {}: {e}", i + 1))?;
+                if cond != 0xFFFF && !k.gambits.contains(&cond) {
+                    warnings.push(format!("slot {}: '{}' is not owned in this save", i + 1, d.gambit_name(cond)));
+                }
+                g.slots[i] = crate::save::Slot { cond, action, on: cond != 0xFFFF && sl.get("on").and_then(Value::as_bool).unwrap_or(true) };
+            }
+            s.set_gambit_set(c, set, &g);
+            let backup = s.write()?;
+            Ok(json!({"save": s.path.display().to_string(), "backup": backup.display().to_string(), "character": crate::gambits::char_name(c), "set": set + 1,
+                      "slots": crate::gambits::set_json(d, &g), "warnings": warnings}))
+        }
+        "gambit_auto" => {
+            let mut s = crate::save::SaveFile::open(std::path::Path::new(&need("save")?))?;
+            let preset = arg("preset").unwrap_or_else(|| "balanced".into());
+            let chars: Vec<usize> = match a.get("characters") {
+                Some(Value::Array(v)) if !v.is_empty() => v.iter().map(|x| character(Some(x))).collect::<Result<_, _>>()?,
+                _ => (0..6).collect(),
+            };
+            let write = a.get("write").and_then(Value::as_bool).unwrap_or(false);
+            let d = ctx.data()?;
+            let mut out = vec![];
+            for &c in &chars {
+                let set = match a.get("set").and_then(Value::as_u64) {
+                    Some(n @ 1..=3) => n as usize - 1,
+                    _ => s.active_set(c),
+                };
+                let (g, notes) = crate::gambits::auto_set(d, &s, c, &preset)?;
+                out.push(json!({"character": c, "name": crate::gambits::char_name(c), "set": set + 1, "slots": crate::gambits::set_json(d, &g), "notes": notes}));
+                if write {
+                    s.set_gambit_set(c, set, &g);
+                }
+            }
+            let mut r = json!({"preset": preset, "written": write, "characters": out});
+            if write {
+                r["backup"] = json!(s.write()?.display().to_string());
+            }
+            Ok(r)
+        }
         "archive_find" => {
             let hex: String = need("hex")?.chars().filter(|c| c.is_ascii_hexdigit()).collect();
             if hex.len() < 4 || hex.len() % 2 != 0 {
@@ -415,4 +525,20 @@ fn spoiler_log(seed: &str, settings: &str, orig: &[MapChests], now: &[MapChests]
         }
     }
     s
+}
+
+/// A character by index (0-5) or party name.
+fn character(v: Option<&Value>) -> Result<usize, String> {
+    let c = match v {
+        Some(Value::Number(n)) => n.as_u64().unwrap_or(99) as usize,
+        Some(Value::String(s)) => match s.trim().parse::<usize>() {
+            Ok(n) => n,
+            Err(_) => crate::save::PARTY_NAMES.iter().position(|n| n.eq_ignore_ascii_case(s.trim())).ok_or_else(|| format!("no character '{s}'"))?,
+        },
+        _ => return Err("'character' is required (0-5 or a name)".into()),
+    };
+    if c >= 6 {
+        return Err("character is 0-5 (Vaan, Ashe, Fran, Balthier, Basch, Penelo)".into());
+    }
+    Ok(c)
 }

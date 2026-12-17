@@ -108,6 +108,23 @@ impl Game {
                     }
                 }
             }
+            // Technicks: 0x4000+n is action-name index 0x9E+n.
+            for n in 0..0x18usize {
+                if let Some(s) = word(0, 0x9E + n) {
+                    m.insert(0x4000 + n as u16, s);
+                }
+            }
+            // Gambits: section 7 record i, name index u16 at +0x14 minus 0x3000 into word table 6.
+            let s7 = &secs[7];
+            if let Some((start, count, size)) = st2e(s7) {
+                for i in 0..count {
+                    let r = start + i * size;
+                    let idx = u16::from_le_bytes([s7[r + 0x14], s7[r + 0x15]]) as usize;
+                    if let Some(s) = idx.checked_sub(0x3000).and_then(|k| word(6, k)) {
+                        m.insert(0x6000 + i as u16, s);
+                    }
+                }
+            }
             self.names_cache = Some(m);
         }
         Ok(self.names_cache.as_ref().unwrap())

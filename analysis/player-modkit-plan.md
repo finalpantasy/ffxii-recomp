@@ -115,6 +115,18 @@ Closed on 2026-12-17 (hidden, muted runs; evidence in `A:/AI/ffxii-win/modkit/li
   whole `--mods-list` run to 1.4 s; the rest is scanning the files and opening the archive.
 - Technick and gambit names are not decoded (shown as `technick 40xx`).
 
+## Mod Studio (desktop app, 2026-12-17)
+
+`ffxii-mod.exe` with no arguments (or `ffxii-mod gui`) opens FFXII Mod Studio, an egui/eframe window in the launcher's frosted-glass style with the crystal accent. The CLI, `mcp` and `serve` are unchanged. Installed next to `FFXII_TZA.exe`, it reads that folder's VBF and writes to `<exe dir>/mods`. Every action runs an existing op on a worker thread, so the AI and MCP can do the same things.
+
+- Items, Shops, Randomizer tabs: `item_set`, `shop_edit`, `randomize` (lock-out check included). Shops now name gambits (section 7 names) and technicks (action names 0x9E+n).
+- Gambits tab: pick a save (`save_list`), pick a character and set, edit 12 slots with condition and action pickers (`gambit_options`), Save (`gambit_set`). Auto-setup presets (Best performance, Cover every angle, Healer, Damage, Items only) fill the editor through `gambit_auto` (preview unless `write: true`). Writes refuse condition/action pairs whose target types do not match (0x327A10 check), back up the save to `<save>.<yyyymmdd-hhmmss>.bak`, and re-encrypt with a decode-back check.
+- Save reading (`src/save.rs`): new-layout images only (353,936 bytes); older 321,168-byte saves are refused with a message. Offsets are in `analysis/formats/save.md` and `analysis/formats/gambits.md`.
+- Verified: a `gambit_set` write on a copy of Steam save 009 loaded in game with the four edited rows in the Gambits menu and in the live evaluator list (0x2089378), no fatal.
+- Test hooks: `FFXII_MOD_SHOT=<png>` saves a screenshot and exits; `FFXII_MOD_TAB`, `FFXII_MOD_FIND`, `FFXII_MOD_PICK`, `FFXII_MOD_SAVE`, `FFXII_MOD_SAVE_DIR`, `FFXII_MOD_ID` set up the view. Run it on the hidden desktop.
+- Next: equipment optimizer, license board editor, balancer (operation patches), placement.
+- Open: the technick id mapping (0x4000+n = action 0x9E+n) is inferred from three known pairs; ability MP cost is not located yet.
+
 ## Next slices
 
 1. Item and data editing:
