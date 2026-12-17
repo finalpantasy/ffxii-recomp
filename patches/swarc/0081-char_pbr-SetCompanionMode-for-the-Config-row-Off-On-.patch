@@ -1,0 +1,43 @@
+From 89fd799ad654979da4c1d3566bbd177c8896fa5f Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 00:38:55 -0500
+Subject: [PATCH 81/81] char_pbr: SetCompanionMode for the Config row (Off, On,
+ High)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ platforms/win32/src/win32/char_pbr.cpp | 4 ++++
+ platforms/win32/src/win32/char_pbr.h   | 2 ++
+ 2 files changed, 6 insertions(+)
+
+diff --git a/platforms/win32/src/win32/char_pbr.cpp b/platforms/win32/src/win32/char_pbr.cpp
+index cd3f352..4768630 100644
+--- a/platforms/win32/src/win32/char_pbr.cpp
++++ b/platforms/win32/src/win32/char_pbr.cpp
+@@ -1086,6 +1086,10 @@ int CompanionMode() {
+   return m;
+ }
+ 
++void SetCompanionMode(int m) {
++  if (m >= 0 && m <= 2) g_comp_mode = m;
++}
++
+ void CompanionDefaults(ID3D11ShaderResourceView** orm, ID3D11ShaderResourceView** height) {
+   if (orm) *orm = g_def_orm.load(std::memory_order_relaxed);
+   if (height) *height = g_def_h.load(std::memory_order_relaxed);
+diff --git a/platforms/win32/src/win32/char_pbr.h b/platforms/win32/src/win32/char_pbr.h
+index b658b12..2de13e3 100644
+--- a/platforms/win32/src/win32/char_pbr.h
++++ b/platforms/win32/src/win32/char_pbr.h
+@@ -46,6 +46,8 @@ void CompanionDefaults(ID3D11ShaderResourceView** orm, ID3D11ShaderResourceView*
+ // Companion use: 0 ORM and height, 1 ORM only, 2 none. FFXII_CHARPBR_COMPANIONS=1 (default),
+ // 2 (ORM only) or 0 sets it at start; F7 cycles it live.
+ int CompanionMode();
++// Sets the companion mode (0, 1 or 2) as the Config row does; the environment variable still wins at start.
++void SetCompanionMode(int m);
+ 
+ // HLSL for a ps_5_0 DXBC blob, or "" with *err set. strength > 0 adds the GGX
+ // specular term; 0 is a plain translation.
+-- 
+2.51.0.windows.1
+

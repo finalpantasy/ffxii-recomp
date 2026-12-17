@@ -1,0 +1,610 @@
+From c101f635178c7945369d17c219f938c9c95dd661 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 00:36:03 -0500
+Subject: [PATCH 80/81] char_pbr: ORM and height companions, parallax occlusion
+
+texture_override loads <hash>_orm.dds and <hash>_h.dds as companions of the
+original texture (also under a color replacement); TexCompanions maps a bound
+t0 view to them. PSSetShaderResources binds them to t27/t28 through Rec, with
+1x1 defaults when absent. GGX uses ORM roughness, metal and AO; POM (8-16
+steps, 0.02 UV x FFXII_CHARPBR_PARALLAX, distance and angle fade) shifts the
+UV for every fetch. Cotangent frame sign follows det[N, dPdx, dPdy].
+F7 / FFXII_CHARPBR_COMPANIONS cycle orm+height, orm only, none;
+FFXII_CHARPBR_SHOW=3 shows the mesh tangent frame against UV directions.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ platforms/win32/src/win32/char_pbr.cpp        | 161 +++++++++++++++++-
+ platforms/win32/src/win32/char_pbr.h          |  21 ++-
+ platforms/win32/src/win32/d3d11.cpp           |  25 ++-
+ .../win32/src/win32/texture_override.cpp      |  98 ++++++++---
+ platforms/win32/src/win32/texture_override.h  |   9 +
+ 5 files changed, 279 insertions(+), 35 deletions(-)
+
+diff --git a/platforms/win32/src/win32/char_pbr.cpp b/platforms/win32/src/win32/char_pbr.cpp
+index 085e5f2..cd3f352 100644
+--- a/platforms/win32/src/win32/char_pbr.cpp
++++ b/platforms/win32/src/win32/char_pbr.cpp
+@@ -163,7 +163,9 @@ struct Translator {
+   std::string out;
+   std::string err;
+   float strength = 0;
+-  int show = 0;  // 1 magenta where the GGX branch runs, 2 the GGX term alone
++  int show = 0;  // 1 magenta where the GGX branch runs, 2 the GGX term alone, 3 tangent check
++  float parallax = 1;  // parallax occlusion strength (x 0.02 UV); 0 none
++  bool pom = false, orm = false, tangent_show = false;  // set by Header
+   int depth = 1;
+   int ntemps = 0;
+   std::vector<std::pair<int, int>> xtemps;  // indexable temps: reg, count
+@@ -721,15 +723,35 @@ std::string Translator::Header(const uint8_t* blob, size_t size) {
+     const int b = Base();
+     Appendf(h, "#define CHARPBR_STRENGTH %.9g\n#define CHARPBR_LDIR %d\n#define CHARPBR_LCOL %d\n#define CHARPBR_FOG %d\n",
+             strength, 41 + b, 47 + b, 54 + b);
++    // PBR companions (texture_override.h), bound by PSSetShaderResources: t27 ORM
++    // (R AO, G roughness, B metal), t28 height (0.5 = surface). The 1x1 defaults
++    // bound when a texture has none leave the milestone-2 path unchanged.
++    auto has_in = [&](uint32_t reg, int comps) {
++      for (const SigElem& e : in) {
++        int n = 0;
++        for (int k = 0; k < 4; k++) n += e.mask >> k & 1;
++        if (e.reg == reg && e.type == 3 && n >= comps) return true;
++      }
++      return false;
++    };
++    const bool comp = res_used[0] && samp_used[0] && samp_mode[0] != 1 && has_in(2, 2) && has_in(3, 3);
++    const bool frame = comp && has_in(5, 3) && has_in(6, 3) && has_in(7, 3);
++    pom = frame && parallax > 0;
++    tangent_show = frame && show == 3;
++    orm = comp;
++    if (comp) h += "Texture2D<float4> t27 : register(t27);\nTexture2D<float> t28 : register(t28);\n";
++    Appendf(h, "#define CHARPBR_POM_SCALE %.9g\n", 0.02 * parallax);
+     h +=
+         "#define CHARPBR_GGX(R) \\\n"
+         "  [branch] if (asint(cb1[45].y) == 0) { \\\n"
+         "    float3 N = normalize(g_N); \\\n"
+         "    float3 V = normalize(asfloat(cb1[20].xyz) - IN.v3.xyz); \\\n"
+-        "    float rough = saturate(1.0f - g_spec.y) * 0.95f + 0.05f; \\\n"
++        "    bool orm = g_orm.w > 0.5f; \\\n"
++        "    float rough = orm ? max(g_orm.y, 0.05f) : saturate(1.0f - g_spec.y) * 0.95f + 0.05f; \\\n"
++        "    float3 F0 = lerp(0.04f, g_alb, g_orm.z); \\\n"
+         "    float a = rough * rough, a2 = a * a; \\\n"
+         "    float NoV = max(dot(N, V), 1e-4f); \\\n"
+-        "    float3 acc = 0; \\\n"
++        "    float3 acc = 0, accm = 0; \\\n"
+         "    [unroll] for (int li = 0; li < 6; li++) { \\\n"
+         "      float3 Lr = asfloat(cb0[CHARPBR_LDIR + li].xyz); \\\n"
+         "      float len2 = dot(Lr, Lr); \\\n"
+@@ -740,31 +762,91 @@ std::string Translator::Header(const uint8_t* blob, size_t size) {
+         "      float dd = NoH * NoH * (a2 - 1.0f) + 1.0f; \\\n"
+         "      float D = a2 / (3.14159265f * dd * dd); \\\n"
+         "      float vis = 0.5f / (NoL * sqrt(NoV * NoV * (1.0f - a2) + a2) + NoV * sqrt(NoL * NoL * (1.0f - a2) + a2) + 1e-5f); \\\n"
+-        "      float fr = 0.04f + 0.96f * pow(1.0f - VoH, 5.0f); \\\n"
+-        "      acc += (len2 > 1e-8f ? D * vis * fr * NoL : 0.0f) * asfloat(cb0[CHARPBR_LCOL + li].xyz); \\\n"
++        "      float pw = pow(1.0f - VoH, 5.0f); \\\n"
++        "      float fr = 0.04f + 0.96f * pw; \\\n"
++        "      float3 col = asfloat(cb0[CHARPBR_LCOL + li].xyz); \\\n"
++        "      acc += (len2 > 1e-8f ? D * vis * fr * NoL : 0.0f) * col; \\\n"
++        "      accm += (len2 > 1e-8f ? D * vis * NoL : 0.0f) * (F0 + (1.0f - F0) * pw) * col; \\\n"
+         "    } \\\n"
+-        "    float3 ggx = CHARPBR_STRENGTH * saturate(g_spec.x) * acc * asfloat(cb0[CHARPBR_FOG].w); \\\n";
++        "    float fog = asfloat(cb0[CHARPBR_FOG].w); \\\n"
++        "    float3 ggx = orm ? CHARPBR_STRENGTH * lerp(saturate(g_spec.x), 1.0f, g_orm.z) * g_orm.x * accm * fog \\\n"
++        "                     : CHARPBR_STRENGTH * saturate(g_spec.x) * acc * fog; \\\n"
++        "    float3 base = orm ? asfloat(R.xyz) * (g_orm.x * (1.0f - 0.65f * g_orm.z)) : asfloat(R.xyz); \\\n";
+     h += show == 1   ? "    R.xyz = asuint(float3(1, 0, 1)); \\\n"
+          : show == 2 ? "    R.xyz = asuint(ggx); \\\n"
+-                     : "    R.xyz = asuint(asfloat(R.xyz) + ggx); \\\n";
++         : tangent_show
++             ? "    R.xyz = asuint(float3(dot(normalize(IN.v6.xyz), g_Tu) > 0 ? 0.0f : 1.0f, \\\n"
++               "                          dot(normalize(IN.v7.xyz), g_Tv) > 0 ? 1.0f : 0.0f, \\\n"
++               "                          dot(normalize(IN.v6.xyz), g_Tu) > 0 ? 1.0f : 0.0f)); \\\n"
++             : "    R.xyz = asuint(base + ggx); \\\n";
+     h += "  }\n";
+   }
+   h += "PSOut main(PSIn IN) {\n  PSOut OUT;\n";
+   for (int i = 0; i < ntemps; i++) Appendf(h, "  uint4 r%d = 0;\n", i);
+   for (auto& x : xtemps) Appendf(h, "  uint4 x%d[%d];\n", x.first, x.second);
+   for (const SigElem& e : outs) Appendf(h, "  uint4 o%u = 0;\n", e.reg);
+-  if (strength > 0) h += "  float4 g_spec = 0;\n  float3 g_N = float3(0, 0, 1);\n";
++  if (strength > 0) {
++    h += "  float4 g_spec = 0;\n  float3 g_N = float3(0, 0, 1);\n";
++    h += "  float4 g_orm = float4(1, 0, 0, 0);\n  float3 g_alb = 0;\n  float3 g_Tu = 0, g_Tv = 0;\n";
++    if (orm) {
++      h += "  {\n"
++           "    float2 cuv = IN.v2.xy, cdx = ddx(cuv), cdy = ddy(cuv);\n";
++      if (pom || tangent_show)
++        // Cotangent frame from screen derivatives: the directions in which u and v
++        // grow on the surface, independent of the mesh's tangent conventions. The sign of
++        // det[N, dPdx, dPdy] flips with screen and world handedness, so it is divided out.
++        h += "    float3 cP = IN.v3.xyz, cNg = normalize(IN.v5.xyz);\n"
++             "    float3 dp1 = ddx(cP), dp2 = ddy(cP);\n"
++             "    float3 dp2p = cross(dp2, cNg), dp1p = cross(cNg, dp1);\n"
++             "    float cs = dot(dp1, dp2p) < 0.0f ? -1.0f : 1.0f; dp2p *= cs; dp1p *= cs;\n"
++             "    g_Tu = normalize(dp2p * cdx.x + dp1p * cdy.x + 1e-20f);\n"
++             "    g_Tv = normalize(dp2p * cdx.y + dp1p * cdy.y + 1e-20f);\n";
++      if (pom)
++        // Parallax occlusion: march the view ray from height 1 to 0 through t28;
++        // height 0.5 stays in place, so flat areas do not swim. Fades out with
++        // distance and at grazing angles. The shifted UV feeds every fetch.
++        h += "    float hw, hh; t28.GetDimensions(hw, hh);\n"
++             "    [branch] if (hw > 1.0f) {\n"
++             "      float3 cV = asfloat(cb1[20].xyz) - cP;\n"
++             "      float dist = length(cV); cV /= max(dist, 1e-6f);\n"
++             "      float NoVg = dot(cNg, cV);\n"
++             "      float fade = saturate((8.0f - dist) * 0.25f) * saturate(NoVg * 4.0f);\n"
++             "      [branch] if (fade > 0.0f) {\n"
++             "        float2 Pd = float2(dot(cV, g_Tu), dot(cV, g_Tv)) / max(NoVg, 0.3f) * (CHARPBR_POM_SCALE * fade);\n"
++             "        float stp = 1.0f / lerp(16.0f, 8.0f, saturate(NoVg));\n"
++             "        float t = 0.0f, pt = 0.0f, pd = 0.0f;\n"
++             "        float hc = t28.SampleGrad(s0, cuv + Pd * 0.5f, cdx, cdy);\n"
++             "        [loop] for (int i = 0; i < 16 && 1.0f - t > hc; i++) {\n"
++             "          pt = t; pd = 1.0f - t - hc;\n"
++             "          t = min(t + stp, 1.0f);\n"
++             "          hc = t28.SampleGrad(s0, cuv + Pd * (0.5f - t), cdx, cdy);\n"
++             "        }\n"
++             "        float after = max(hc - (1.0f - t), 0.0f);\n"
++             "        float tf = t > 0.0f ? lerp(t, pt, after / max(after + pd, 1e-6f)) : 0.0f;\n"
++             "        IN.v2.xy = cuv + Pd * (0.5f - tf);\n"
++             "      }\n"
++             "    }\n";
++      h += "    float ow, oh; t27.GetDimensions(ow, oh);\n"
++           "    [branch] if (ow > 1.0f) {\n"
++           "      g_orm = float4(t27.SampleGrad(s0, IN.v2.xy, cdx, cdy).rgb, 1.0f);\n"
++           "      g_alb = t0.SampleGrad(s0, IN.v2.xy, cdx, cdy).rgb;\n"
++           "    }\n"
++           "  }\n";
++    }
++  }
+   return h;
+ }
+ 
+ }  // namespace
+ 
+ int g_show = 0;
++float g_parallax = 1.0f;
+ 
+ std::string Translate(const uint8_t* blob, size_t size, float strength, std::string* err) {
+   Translator t;
+   t.strength = strength;
+   t.show = g_show;
++  t.parallax = g_parallax;
+   if (!t.Run(blob, size)) {
+     if (err) *err = t.err.empty() ? "translation failed" : t.err;
+     return "";
+@@ -801,6 +883,7 @@ bool SameSignatures(const uint8_t* a, size_t an, const uint8_t* b, size_t bn, st
+ // is created; g_char_pbr_on also changes live. -1 means not set.
+ std::atomic<int> g_setting_on{-1};
+ std::atomic<float> g_setting_strength{-1.0f};
++std::atomic<float> g_setting_parallax{-1.0f};
+ 
+ namespace {
+ 
+@@ -855,6 +938,9 @@ std::atomic<bool> g_any{false};
+ std::atomic<uint64_t> g_binds{0};
+ bool g_f8_prev = false;
+ int g_last_on = -2;
++bool g_f7_prev = false;
++// F7 cycles the companion maps: 0 ORM and height, 1 ORM only, 2 none (dev A/B).
++std::atomic<int> g_comp_mode{-1};
+ 
+ // Translation and compile run once per variant; later copies created with the
+ // same bytecode only need CreatePixelShader. g_build_mu serializes the threads.
+@@ -867,10 +953,42 @@ struct Compiled {
+ std::mutex g_build_mu;
+ Compiled g_compiled[kVariantCount];
+ 
++// 1x1 stand-ins bound at t27/t28 when a texture has no companion: the shader
++// sees width 1 and keeps the milestone-2 path (no parallax, roughness from spec).
++ID3D11Device* g_def_device = nullptr;
++std::atomic<ID3D11ShaderResourceView*> g_def_orm{nullptr}, g_def_h{nullptr};
++
++ID3D11ShaderResourceView* MakeDefault(ID3D11Device* device, DXGI_FORMAT fmt, uint32_t texel) {
++  D3D11_TEXTURE2D_DESC d = {};
++  d.Width = d.Height = 1;
++  d.MipLevels = d.ArraySize = 1;
++  d.Format = fmt;
++  d.SampleDesc.Count = 1;
++  d.Usage = D3D11_USAGE_IMMUTABLE;
++  d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
++  D3D11_SUBRESOURCE_DATA init = {&texel, 4, 4};
++  ID3D11Texture2D* tex = nullptr;
++  if (FAILED(device->CreateTexture2D(&d, &init, &tex)) || !tex) return nullptr;
++  ID3D11ShaderResourceView* srv = nullptr;
++  device->CreateShaderResourceView(tex, nullptr, &srv);
++  tex->Release();
++  return srv;
++}
++
++// Under g_build_mu. Old views are kept alive (a recorded list may still hold them).
++void EnsureDefaults(ID3D11Device* device) {
++  if (device == g_def_device && g_def_orm.load()) return;
++  g_def_device = device;
++  g_def_orm = MakeDefault(device, DXGI_FORMAT_R8G8B8A8_UNORM, 0xFF00FFFFu);
++  g_def_h = MakeDefault(device, DXGI_FORMAT_R8_UNORM, 0x80u);
++}
++
+ bool CompileOnce(int v, const std::vector<uint8_t>& blob, float strength) {
+   Compiled& c = g_compiled[v];
+   if (c.tried) return !c.bytecode.empty();
+   if (const char* e = Env("CHARPBR_SHOW")) g_show = std::atoi(e);
++  if (const char* e = Env("CHARPBR_PARALLAX"); e && *e) g_parallax = std::max(0.0f, float(std::atof(e)));
++  else if (g_setting_parallax.load() >= 0) g_parallax = g_setting_parallax.load();
+   c.tried = true;
+   std::string err;
+   const auto t0 = std::chrono::steady_clock::now();
+@@ -936,6 +1054,7 @@ void Build(ID3D11Device* device, void* host, int v, std::vector<uint8_t> blob) {
+     device->Release();
+     return;
+   }
++  EnsureDefaults(device);
+   const Compiled& c = g_compiled[v];
+   ID3D11PixelShader* ps = nullptr;
+   HRESULT hr = device->CreatePixelShader(c.bytecode.data(), c.bytecode.size(), nullptr, &ps);
+@@ -953,6 +1072,25 @@ void Build(ID3D11Device* device, void* host, int v, std::vector<uint8_t> blob) {
+ 
+ }  // namespace
+ 
++bool Active() {
++  return g_any.load(std::memory_order_relaxed) && g_setting_on.load(std::memory_order_relaxed) == 1;
++}
++
++int CompanionMode() {
++  int m = g_comp_mode.load(std::memory_order_relaxed);
++  if (m < 0) {
++    const char* e = std::getenv("FFXII_CHARPBR_COMPANIONS");
++    m = e ? (std::atoi(e) == 0 ? 2 : std::atoi(e) == 2 ? 1 : 0) : 0;
++    g_comp_mode = m;
++  }
++  return m;
++}
++
++void CompanionDefaults(ID3D11ShaderResourceView** orm, ID3D11ShaderResourceView** height) {
++  if (orm) *orm = g_def_orm.load(std::memory_order_relaxed);
++  if (height) *height = g_def_h.load(std::memory_order_relaxed);
++}
++
+ void OnShader(ID3D11Device* device, const void* host, const void* code, size_t size) {
+   if (!host || size < 20) return;
+   const int v = FindVariant(static_cast<const uint8_t*>(code));
+@@ -973,6 +1111,13 @@ void* OnSetShader(void* host) {
+     WarnF("[charpbr] F8\n");
+   }
+   g_f8_prev = f8;
++  const bool f7 = recomp::g_key_down[0x76].load(std::memory_order_relaxed) != 0;
++  if (f7 && !g_f7_prev) {
++    const int m = (CompanionMode() + 1) % 3;
++    g_comp_mode = m;
++    WarnF("[charpbr] F7 companions: %s\n", m == 0 ? "orm+height" : m == 1 ? "orm only" : "none");
++  }
++  g_f7_prev = f7;
+   const int on = g_setting_on.load(std::memory_order_relaxed) == 1;
+   if (on != g_last_on) {
+     g_last_on = on;
+diff --git a/platforms/win32/src/win32/char_pbr.h b/platforms/win32/src/win32/char_pbr.h
+index 2e6f01f..b658b12 100644
+--- a/platforms/win32/src/win32/char_pbr.h
++++ b/platforms/win32/src/win32/char_pbr.h
+@@ -12,7 +12,15 @@
+ //   CHARPBR_DUMP=1          write the generated HLSL to charpbr-<variant>.hlsl.
+ //   CHARPBR_BREAK=1         corrupt the generated source (tests the fallback).
+ //   CHARPBR_OPT=0..3        fxc optimization level (default 3).
+-//   CHARPBR_SHOW=1          mark the pixels that run the GGX branch.
++//   CHARPBR_SHOW=1|2|3      mark the pixels that run the GGX branch / show the
++//                           GGX term alone / tangent check (green: bitangent
++//                           along +v, the DirectX "green down" normal maps).
++//   CHARPBR_PARALLAX=<k>    parallax occlusion depth, k x 0.02 UV (default 1, 0
++//                           off; overrides g_setting_parallax).
++//
++// PBR companions (texture_override.h: <hash>_orm.dds, <hash>_h.dds) are bound at
++// t27/t28 with each t0; textures without them get 1x1 defaults, which leave the
++// output equal to the plain GGX path.
+ // F8 toggles between the original and the replacement while running.
+ #include <atomic>
+ #include <cstddef>
+@@ -20,6 +28,7 @@
+ #include <string>
+ 
+ struct ID3D11Device;
++struct ID3D11ShaderResourceView;
+ 
+ namespace recomp::hle::charpbr {
+ 
+@@ -27,6 +36,16 @@ namespace recomp::hle::charpbr {
+ extern std::atomic<int> g_setting_on;
+ // GGX strength baked into the replacements; -1 not set (default).
+ extern std::atomic<float> g_setting_strength;
++// Parallax depth (x 0.02 UV) baked into the replacements; -1 not set (default 1).
++extern std::atomic<float> g_setting_parallax;
++
++// True while replacements exist and are turned on.
++bool Active();
++// The 1x1 stand-ins for t27 (ORM) and t28 (height); not AddRef'd, may be null.
++void CompanionDefaults(ID3D11ShaderResourceView** orm, ID3D11ShaderResourceView** height);
++// Companion use: 0 ORM and height, 1 ORM only, 2 none. FFXII_CHARPBR_COMPANIONS=1 (default),
++// 2 (ORM only) or 0 sets it at start; F7 cycles it live.
++int CompanionMode();
+ 
+ // HLSL for a ps_5_0 DXBC blob, or "" with *err set. strength > 0 adds the GGX
+ // specular term; 0 is a plain translation.
+diff --git a/platforms/win32/src/win32/d3d11.cpp b/platforms/win32/src/win32/d3d11.cpp
+index c6522fc..1661ac2 100644
+--- a/platforms/win32/src/win32/d3d11.cpp
++++ b/platforms/win32/src/win32/d3d11.cpp
+@@ -2343,7 +2343,7 @@ D3D11_SET_BINDINGS(HSSetConstantBuffers, D3dHsSetCb, ID3D11Buffer)
+ D3D11_SET_BINDINGS(DSSetConstantBuffers, D3dDsSetCb, ID3D11Buffer)
+ D3D11_SET_BINDINGS(CSSetConstantBuffers, D3dCsSetCb, ID3D11Buffer)
+ D3D11_SET_BINDINGS(VSSetShaderResources, D3dVsSetSrv, ID3D11ShaderResourceView)
+-D3D11_SET_BINDINGS(PSSetShaderResources, D3dPsSetSrv, ID3D11ShaderResourceView)
++// PSSetShaderResources: below, with the PBR companion slots.
+ D3D11_SET_BINDINGS(GSSetShaderResources, D3dGsSetSrv, ID3D11ShaderResourceView)
+ D3D11_SET_BINDINGS(HSSetShaderResources, D3dHsSetSrv, ID3D11ShaderResourceView)
+ D3D11_SET_BINDINGS(DSSetShaderResources, D3dDsSetSrv, ID3D11ShaderResourceView)
+@@ -2355,6 +2355,29 @@ D3D11_SET_BINDINGS(HSSetSamplers, D3dHsSetSampler, ID3D11SamplerState)
+ D3D11_SET_BINDINGS(DSSetSamplers, D3dDsSetSampler, ID3D11SamplerState)
+ D3D11_SET_BINDINGS(CSSetSamplers, D3dCsSetSampler, ID3D11SamplerState)
+ #undef D3D11_SET_BINDINGS
++// PSSetShaderResources also binds the PBR companions of slot 0 (texture_override.h)
++// to t27 (ORM) and t28 (height) while the character shader replacements are on; the
++// replacements read them, every other shader ignores those slots. Absent companions
++// bind 1x1 defaults, which the shaders treat as "no map". Recorded like the call
++// itself, so interpolated frames get the same bindings.
++HLE_NAMED_X(kDll, "ID3D11DeviceContext::PSSetShaderResources", D3dPsSetSrv, kCdecl, true) {
++  const uint32_t start = uint32_t(Arg(c, 1)), count = uint32_t(Arg(c, 2));
++  auto values = GuestInterfaces<ID3D11ShaderResourceView>(Arg(c, 3), count);
++  Rec(Arg(c, 0), &ID3D11DeviceContext::PSSetShaderResources, start, count, Arr(values.data(), count));
++  if (start == 0 && count && charpbr::Active() && TexOverrideEnabled()) {
++    ID3D11ShaderResourceView* pair[2] = {nullptr, nullptr};
++    const gaddr guest = Arg(c, 3) ? Rd64(Arg(c, 3)) : 0;
++    DxvkObject* object = guest ? com::As<DxvkObject>(guest) : nullptr;
++    const int mode = charpbr::CompanionMode();
++    if (mode < 2) TexCompanions(object, &pair[0], mode == 0 ? &pair[1] : nullptr);
++    ID3D11ShaderResourceView* def[2] = {nullptr, nullptr};
++    charpbr::CompanionDefaults(&def[0], &def[1]);
++    for (int k = 0; k < 2; ++k)
++      if (!pair[k]) pair[k] = def[k];
++    Rec(Arg(c, 0), &ID3D11DeviceContext::PSSetShaderResources, 27u, 2u, Arr(pair, 2u));
++  }
++  return 0;
++}
+ 
+ #define D3D11_SET_SHADER(method, handler, type)                                            \
+   HLE_NAMED_X(kDll, "ID3D11DeviceContext::" #method, handler, kCdecl, true) {            \
+diff --git a/platforms/win32/src/win32/texture_override.cpp b/platforms/win32/src/win32/texture_override.cpp
+index 432884c..b78a220 100644
+--- a/platforms/win32/src/win32/texture_override.cpp
++++ b/platforms/win32/src/win32/texture_override.cpp
+@@ -211,6 +211,8 @@ struct TexState {
+   std::atomic<bool> dirty{false};
+   std::atomic<uint32_t> gen{0};
+   std::shared_ptr<TexReplacement> rep;
++  // PBR companions of the same base hash: [0] <hash>_orm.dds, [1] <hash>_h.dds.
++  std::shared_ptr<TexReplacement> comp[2];
+   // Replacements bound before: kept alive until the texture dies, so a view
+   // pointer another thread just read stays valid. At most kMaxChanges + 1.
+   std::vector<std::shared_ptr<TexReplacement>> history;
+@@ -221,6 +223,7 @@ struct TexView {
+   DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;  // the guest view's format
+   std::atomic<uint32_t> gen{~0u};
+   std::atomic<ID3D11ShaderResourceView*> bind{nullptr};
++  std::atomic<ID3D11ShaderResourceView*> comp_bind[2] = {};
+ };
+ 
+ namespace {
+@@ -228,9 +231,10 @@ struct Config {
+   std::mutex mu;
+   std::vector<std::string> dirs;
+   std::atomic<bool> scanned{false};
+-  std::unordered_map<uint64_t, std::string> files;  // hash -> path, first dir wins
+-  std::unordered_map<uint64_t, std::weak_ptr<TexReplacement>> loaded;
+-  std::unordered_set<uint64_t> failed;
++  // Per kind (0 base colour, 1 _orm companion, 2 _h companion): hash -> path, first dir wins.
++  std::unordered_map<uint64_t, std::string> files[3];
++  std::unordered_map<uint64_t, std::weak_ptr<TexReplacement>> loaded[3];
++  std::unordered_set<uint64_t> failed[3];
+   std::string dump;
+   std::unordered_set<uint64_t> dumped;
+   std::atomic<bool> enabled{false};
+@@ -255,6 +259,15 @@ bool ParseHashStem(const std::string& stem, uint64_t* out) {
+   return true;
+ }
+ 
++// 0 for a base-colour replacement, 1 for <hash>_orm (R AO, G roughness, B metal),
++// 2 for <hash>_h (height). Companions never replace the texture itself; the
++// character shaders fetch them next to the base texture (TexCompanions).
++int CompanionKind(const std::string& stem) {
++  std::string tail = stem.substr(16);
++  for (char& ch : tail) ch = char(std::tolower(uint8_t(ch)));
++  return tail == "_orm" ? 1 : tail == "_h" ? 2 : 0;
++}
++
+ // Caller holds Cfg().mu.
+ void ScanLocked(Config& c) {
+   if (c.scanned) return;
+@@ -282,14 +295,17 @@ void ScanLocked(Config& c) {
+       std::string ext = p.extension().string();
+       for (char& ch : ext) ch = char(std::tolower(uint8_t(ch)));
+       uint64_t h = 0;
+-      if (ext == ".dds" && ParseHashStem(p.stem().string(), &h))
+-        c.files.emplace(h, p.string());  // emplace keeps the higher-priority dir
++      const std::string stem = p.stem().string();
++      if (ext == ".dds" && ParseHashStem(stem, &h))
++        c.files[CompanionKind(stem)].emplace(h, p.string());  // keeps the higher-priority dir
+     }
+   }
+-  c.enabled = !c.dump.empty() || !c.files.empty();
++  c.enabled = !c.dump.empty() || !c.files[0].empty() || !c.files[1].empty() ||
++              !c.files[2].empty();
+   if (LogOn())
+-    std::fprintf(stderr, "[tex] %zu replacement(s) in %zu dir(s)%s%s\n", c.files.size(),
+-                 dirs.size(), c.dump.empty() ? "" : ", dumping to ", c.dump.c_str());
++    std::fprintf(stderr, "[tex] %zu replacement(s), %zu _orm and %zu _h companion(s) in %zu dir(s)%s%s\n",
++                 c.files[0].size(), c.files[1].size(), c.files[2].size(), dirs.size(),
++                 c.dump.empty() ? "" : ", dumping to ", c.dump.c_str());
+ }
+ 
+ // ---- dump -------------------------------------------------------------------
+@@ -471,30 +487,30 @@ std::shared_ptr<TexReplacement> LoadDds(const std::string& path, ID3D11Device* d
+   return rep;
+ }
+ 
+-std::shared_ptr<TexReplacement> Lookup(uint64_t hash, ID3D11Device* device,
++std::shared_ptr<TexReplacement> Lookup(int kind, uint64_t hash, ID3D11Device* device,
+                                        const D3D11_TEXTURE2D_DESC& original) {
+   Config& c = Cfg();
+   std::string path;
+   {
+     std::lock_guard<std::mutex> lock(c.mu);
+-    auto f = c.files.find(hash);
+-    if (f == c.files.end() || c.failed.count(hash)) return nullptr;
+-    if (auto live = c.loaded[hash].lock()) return live;  // same image in several textures
++    auto f = c.files[kind].find(hash);
++    if (f == c.files[kind].end() || c.failed[kind].count(hash)) return nullptr;
++    if (auto live = c.loaded[kind][hash].lock()) return live;  // same image in several textures
+     path = f->second;
+   }
+   // Loading runs outside the lock: a 4K BC7 file is 21 MB with mips.
+   std::shared_ptr<TexReplacement> rep = LoadDds(path, device);
+   std::lock_guard<std::mutex> lock(c.mu);
+   if (!rep) {
+-    c.failed.insert(hash);
++    c.failed[kind].insert(hash);
+     return nullptr;
+   }
+-  if (auto raced = c.loaded[hash].lock()) return raced;
+-  c.loaded[hash] = rep;
++  if (auto raced = c.loaded[kind][hash].lock()) return raced;
++  c.loaded[kind][hash] = rep;
+   if (LogOn()) {
+     const bool aspect = uint64_t(rep->width) * original.Height == uint64_t(rep->height) * original.Width;
+-    std::fprintf(stderr, "[tex] %016llX %ux%u -> %s %ux%u fmt %u mips %u%s\n",
+-                 (unsigned long long)hash, original.Width, original.Height, path.c_str(),
++    std::fprintf(stderr, "[tex] %016llX%s %ux%u -> %s %ux%u fmt %u mips %u%s\n",
++                 (unsigned long long)hash, kind == 1 ? " orm" : kind == 2 ? " height" : "", original.Width, original.Height, path.c_str(),
+                  rep->width, rep->height, uint32_t(rep->format), rep->mips,
+                  aspect ? "" : " (aspect ratio differs: UVs will stretch)");
+   }
+@@ -518,6 +534,8 @@ void Resolve(TexState& s, const uint8_t* mip0, size_t pitch) {
+     s.is_volatile = true;
+     if (s.rep) s.history.push_back(std::move(s.rep));
+     s.rep = nullptr;
++    for (auto& comp : s.comp)
++      if (comp) s.history.push_back(std::move(comp));
+     s.shadow.clear();
+     s.shadow.shrink_to_fit();
+     s.gen.fetch_add(1, std::memory_order_release);
+@@ -530,10 +548,16 @@ void Resolve(TexState& s, const uint8_t* mip0, size_t pitch) {
+   s.hash = hash;
+   s.hashed = true;
+   Dump(s, mip0, pitch);
+-  std::shared_ptr<TexReplacement> rep = Lookup(hash, s.device, s.desc);
+-  if (rep == s.rep) return;
++  std::shared_ptr<TexReplacement> rep = Lookup(0, hash, s.device, s.desc);
++  std::shared_ptr<TexReplacement> comp[2] = {Lookup(1, hash, s.device, s.desc),
++                                             Lookup(2, hash, s.device, s.desc)};
++  if (rep == s.rep && comp[0] == s.comp[0] && comp[1] == s.comp[1]) return;
+   if (s.rep) s.history.push_back(std::move(s.rep));
++  for (auto& old : s.comp)
++    if (old) s.history.push_back(std::move(old));
+   s.rep = std::move(rep);
++  s.comp[0] = std::move(comp[0]);
++  s.comp[1] = std::move(comp[1]);
+   s.gen.fetch_add(1, std::memory_order_release);
+ }
+ }  // namespace
+@@ -545,7 +569,7 @@ void D3d11AddTextureDir(const char* dir) {
+   std::lock_guard<std::mutex> lock(c.mu);
+   c.dirs.emplace_back(dir);
+   c.scanned = false;
+-  c.files.clear();
++  for (auto& m : c.files) m.clear();
+   ScanLocked(c);
+ }
+ 
+@@ -553,8 +577,8 @@ void D3d11ClearTextureDirs() {
+   Config& c = Cfg();
+   std::lock_guard<std::mutex> lock(c.mu);
+   c.dirs.clear();
+-  c.files.clear();
+-  c.failed.clear();
++  for (auto& m : c.files) m.clear();
++  for (auto& m : c.failed) m.clear();
+   c.scanned = false;
+   ScanLocked(c);
+ }
+@@ -637,9 +661,9 @@ void TexOnCreateSrv(DxvkObject* view, DxvkObject* texture,
+   view->tex_view = std::move(v);
+ }
+ 
+-ID3D11ShaderResourceView* TexBindSrv(DxvkObject* object) {
+-  auto* original = reinterpret_cast<ID3D11ShaderResourceView*>(object->host);
+-  TexView& v = *object->tex_view;
++namespace {
++// Brings the view's bound replacement and companions up to date with its texture.
++void Refresh(TexView& v) {
+   TexState& s = *v.tex;
+   if (s.dirty.load(std::memory_order_acquire)) {
+     std::lock_guard<std::mutex> lock(s.mu);
+@@ -650,10 +674,34 @@ ID3D11ShaderResourceView* TexBindSrv(DxvkObject* object) {
+   if (gen != v.gen.load(std::memory_order_acquire)) {
+     std::lock_guard<std::mutex> lock(s.mu);
+     v.bind.store(s.rep ? s.rep->View(v.format) : nullptr, std::memory_order_relaxed);
++    // Companions hold data, not colour: always a linear view.
++    for (int k = 0; k < 2; ++k)
++      v.comp_bind[k].store(s.comp[k] ? s.comp[k]->View(DXGI_FORMAT_UNKNOWN) : nullptr,
++                           std::memory_order_relaxed);
+     v.gen.store(s.gen.load(std::memory_order_relaxed), std::memory_order_release);
+   }
++}
++}  // namespace
++
++ID3D11ShaderResourceView* TexBindSrv(DxvkObject* object) {
++  auto* original = reinterpret_cast<ID3D11ShaderResourceView*>(object->host);
++  TexView& v = *object->tex_view;
++  Refresh(v);
+   ID3D11ShaderResourceView* bind = v.bind.load(std::memory_order_relaxed);
+   return bind ? bind : original;
+ }
+ 
++bool TexCompanions(DxvkObject* object, ID3D11ShaderResourceView** orm,
++                   ID3D11ShaderResourceView** height) {
++  ID3D11ShaderResourceView* sink = nullptr;
++  if (!height) height = &sink;
++  *orm = *height = nullptr;
++  if (!object || !object->tex_view) return false;
++  TexView& v = *object->tex_view;
++  Refresh(v);
++  *orm = v.comp_bind[0].load(std::memory_order_relaxed);
++  *height = v.comp_bind[1].load(std::memory_order_relaxed);
++  return *orm || *height;
++}
++
+ }  // namespace recomp::hle
+diff --git a/platforms/win32/src/win32/texture_override.h b/platforms/win32/src/win32/texture_override.h
+index 5043f6c..19ae71f 100644
+--- a/platforms/win32/src/win32/texture_override.h
++++ b/platforms/win32/src/win32/texture_override.h
+@@ -19,6 +19,11 @@
+ // guest keeps its texture and views; binding one of its shader resource views
+ // binds a view of the replacement instead (same sRGB-ness as the guest view).
+ // Render targets, depth, UAV, arrays, cubes, MSAA and staging textures are skipped.
++//
++// <hash>_orm.dds (R AO, G roughness, B metal) and <hash>_h.dds (height, 0.5 =
++// surface) are PBR companions, not replacements: they never replace the texture
++// and are keyed by the game texture's own hash, also when <hash>.dds replaces
++// its colour. The character shaders fetch them through TexCompanions.
+ 
+ #include <d3d11.h>
+ 
+@@ -49,5 +54,9 @@ void TexOnCreateSrv(DxvkObject* view, DxvkObject* texture,
+                     const D3D11_SHADER_RESOURCE_VIEW_DESC* desc);
+ // Bind time, for a view with tex_view set: the host view to bind.
+ ID3D11ShaderResourceView* TexBindSrv(DxvkObject* view);
++// Linear views of the companions of a guest view (null where absent; not
++// AddRef'd, alive while the guest texture lives). False when neither exists.
++bool TexCompanions(DxvkObject* view, ID3D11ShaderResourceView** orm,
++                   ID3D11ShaderResourceView** height);
+ 
+ }  // namespace recomp::hle
+-- 
+2.51.0.windows.1
+

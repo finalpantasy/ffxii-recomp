@@ -66,6 +66,10 @@ namespace recomp::hle::charpbr {
 // strength is read when the first character shader is created, -1 for the default.
 extern std::atomic<int> g_setting_on;
 extern std::atomic<float> g_setting_strength;
+extern std::atomic<float> g_setting_parallax;
+// Companion maps: 0 ORM and height (parallax), 1 ORM only, 2 none.
+int CompanionMode();
+void SetCompanionMode(int m);
 }  // namespace recomp::hle::charpbr
 
 namespace recomp {
@@ -1097,24 +1101,44 @@ void SetBars(int v) {
 // ---- Character Shading row (borrowed main-page id 0x1E) ----
 // Id 0x1E (type 7 record, settings getter 0x17E430) is in no list, like 0x1D. The row picks
 // the original character pixel shaders or SwARc char_pbr.cpp's GGX replacements, at once
-// (F8 flips the same switch). Choices Off (the original) then On.
+// (F8 flips the same switch). Choices Off (the original), On (GGX, plus ORM maps from mods) and
+// High (also parallax from mod height maps; F7 cycles the same companion mode).
 constexpr uint8_t kPbrRow = 0x1E;
 constexpr uint16_t kPbrLabel = 1239, kPbrHelp = 3300;  // "s 239", help "s 300": empty in retail
 
-int CharPbr() { return ::recomp::hle::charpbr::g_setting_on.load() == 1 ? 1 : 0; }
+namespace cp = ::recomp::hle::charpbr;
+
+// Menu index: 0 Off, 1 On, 2 High.
+int CharPbr() {
+  if (cp::g_setting_on.load() != 1) return 0;
+  return cp::CompanionMode() == 0 ? 2 : 1;
+}
+
+const char* CharPbrName(int v) { return v == 2 ? "high" : v == 1 ? "on" : "off"; }
 
 void SetCharPbr(int v) {
-  if ((v != 0 && v != 1) || v == CharPbr()) return;
-  ::recomp::hle::charpbr::g_setting_on.store(v);
-  IniSet("CharacterPBR", v ? "1" : "0");
-  std::fprintf(stderr, "[config_rows] character shading %s\n", v ? "on" : "off");
+  if (v < 0 || v > 2 || v == CharPbr()) return;
+  cp::g_setting_on.store(v ? 1 : 0);
+  if (v) cp::SetCompanionMode(v == 2 ? 0 : 1);
+  IniSet("CharacterPBR", std::to_string(v));
+  std::fprintf(stderr, "[config_rows] character shading %s\n", CharPbrName(v));
 }
 
 // --char-pbr / --char-pbr-strength (FFXII_CHAR_PBR, FFXII_CHAR_PBR_STRENGTH) over the ini.
 void ApplyCharPbr() {
   const char* e = Env("FFXII_CHAR_PBR");
   const std::string on = e ? std::string(e) : IniGet("CharacterPBR");
-  ::recomp::hle::charpbr::g_setting_on.store(on == "1" || on == "on" ? 1 : 0);
+  const int v = on == "2" || on == "high" ? 2 : on == "1" || on == "on" ? 1 : 0;
+  cp::g_setting_on.store(v ? 1 : 0);
+  // FFXII_CHARPBR_COMPANIONS (a debug switch) keeps its say at start.
+  if (v && !std::getenv("FFXII_CHARPBR_COMPANIONS")) cp::SetCompanionMode(v == 2 ? 0 : 1);
+  const char* px = Env("FFXII_CHAR_PBR_PARALLAX");
+  const std::string pk = px ? std::string(px) : IniGet("CharacterPBRParallax");
+  if (!pk.empty()) {
+    const float f = float(std::atof(pk.c_str()));
+    if (f >= 0.0f && f <= 4.0f) cp::g_setting_parallax.store(f);
+    else std::fprintf(stderr, "[config_rows] character parallax %s out of 0-4, using the default\n", pk.c_str());
+  }
   const char* s = Env("FFXII_CHAR_PBR_STRENGTH");
   const std::string k = s ? std::string(s) : IniGet("CharacterPBRStrength");
   if (!k.empty()) {
@@ -1122,7 +1146,7 @@ void ApplyCharPbr() {
     if (f >= 0.0f && f <= 4.0f) ::recomp::hle::charpbr::g_setting_strength.store(f);
     else std::fprintf(stderr, "[config_rows] character shading strength %s out of 0-4, using the default\n", k.c_str());
   }
-  std::fprintf(stderr, "[config_rows] character shading %s, strength %s\n", CharPbr() ? "on" : "off",
+  std::fprintf(stderr, "[config_rows] character shading %s, strength %s\n", CharPbrName(CharPbr()),
                k.empty() ? "default" : k.c_str());
 }
 
@@ -1234,15 +1258,17 @@ bool PatchMainRecords() {
   PutEntry(Guest(bars2 + 4), 0x3F, 1057, kBarsHelp);   // On
   PutEntry(Guest(bars2 + 10), 0x3F, 1058, kBarsHelp);  // Off
   std::memcpy(Guest(kMainTable + 8ull * kBarsRow), &bars2, 8);
-  // Character Shading: Off (the original shaders) then On.
-  const uint64_t pbr2 = recomp::HeapAllocProcess(4 + 6 * 2, true);
+  // Character Shading: Off (the original shaders), On, High (retail "High", s 291).
+  const uint64_t pbr2 = recomp::HeapAllocProcess(4 + 6 * 3, true);
   if (!pbr2) return false;
   std::memcpy(Guest(pbr2), Guest(pbr), 2);
   Guest(pbr2)[0] = 2;
   Guest(pbr2)[1] = kPbrRow;
-  std::memcpy(Guest(pbr2 + 2), &nb, 2);
+  const uint16_t np = 3;
+  std::memcpy(Guest(pbr2 + 2), &np, 2);
   PutEntry(Guest(pbr2 + 4), 0x3F, 1058, kPbrHelp);   // Off
   PutEntry(Guest(pbr2 + 10), 0x3F, 1057, kPbrHelp);  // On
+  PutEntry(Guest(pbr2 + 16), 0x3F, 1291, kPbrHelp);  // High
   std::memcpy(Guest(kMainTable + 8ull * kPbrRow), &pbr2, 8);
   for (int i = 0; i < 3; i++) {
     const uint64_t r = dst[i];
@@ -1361,7 +1387,8 @@ text::Replacements HelpStrings(const std::string& lang) {
        "Widen the camera's view. 100% is the original game.",
        "Soften or sharpen shadow edges. Original is the game's own edge.",
        "Show or hide the black bars at the top and bottom of story scenes.",
-       "Light the characters with sharper, more natural highlights. Off is the original game."},
+       "Light the characters with sharper, more natural highlights. High adds depth from mod height maps. "
+       "Off is the original game."},
       {"fr", "Choisissez l'API graphique, et le GPU sur les PC qui en ont plusieurs. "
              "Prend effet au prochain démarrage.",
        "Affiche le jeu à une résolution plus basse ou plus haute que la fenêtre. "
