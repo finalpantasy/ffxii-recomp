@@ -93,3 +93,75 @@ pub fn run(args: &[String]) -> Result<String, String> {
     }
     Ok(report)
 }
+
+/// `shaders <dir> [--log game.log] [--hash H] [--sort size|draws]`: one row per dumped shader with
+/// stage, hash, bytes, instruction lines, constant buffers, textures, sample and discard counts;
+/// with `--log`, also the passes (and draw counts) that used it in the logged frame. `--hash H`
+/// prints that shader's full disassembly instead (any case, prefix allowed).
+pub fn shaders(args: &[String]) -> Result<String, String> {
+    let (mut dir, mut log, mut hash, mut sort) = (None::<String>, None::<String>, None::<String>, "size".to_string());
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--log" => { log = args.get(i + 1).cloned(); i += 1 }
+            "--hash" => { hash = args.get(i + 1).map(|s| s.to_lowercase()); i += 1 }
+            "--sort" => { sort = args.get(i + 1).cloned().unwrap_or(sort); i += 1 }
+            a => dir = Some(a.to_string()),
+        }
+        i += 1;
+    }
+    let dir = dir.ok_or("shaders: usage: shaders <dir> [--log game.log] [--hash H] [--sort size|draws]")?;
+    // hash (lowercase) -> list of "pNN(draws)"
+    let mut used: std::collections::HashMap<String, (Vec<String>, u32)> = Default::default();
+    if let Some(l) = &log {
+        let text = std::fs::read_to_string(l).map_err(|e| format!("{l}: {e}"))?;
+        for line in text.lines() {
+            let Some(p) = line.find("[passlog] f") else { continue };
+            let t: Vec<&str> = line[p + 9..].split_whitespace().collect();
+            let get = |k: &str| t.iter().position(|x| *x == k).and_then(|i| t.get(i + 1)).map(|s| s.to_lowercase());
+            let (Some(pn), Some(draws)) = (t.get(1), get("draws").and_then(|s| s.parse::<u32>().ok())) else { continue };
+            for k in ["vs", "ps"] {
+                if let Some(h) = get(k) {
+                    if h.chars().any(|c| c != '0') {
+                        let e = used.entry(h).or_default();
+                        e.0.push(format!("{pn}({draws})"));
+                        e.1 += draws;
+                    }
+                }
+            }
+        }
+    }
+    let mut rows = Vec::new();
+    for e in std::fs::read_dir(&dir).map_err(|e| format!("{dir}: {e}"))?.flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        let Some(rest) = n.strip_prefix("sh-").and_then(|r| r.strip_suffix(".dxbc")) else { continue };
+        let h = rest.split('-').nth(1).unwrap_or("").to_lowercase();
+        if let Some(want) = &hash {
+            if !h.starts_with(want.as_str()) {
+                continue;
+            }
+            let data = std::fs::read(e.path()).map_err(|e| e.to_string())?;
+            return disassemble(&data);
+        }
+        let data = std::fs::read(e.path()).map_err(|e| e.to_string())?;
+        let t = disassemble(&data).unwrap_or_default();
+        let c = |k: &str| t.lines().filter(|l| l.trim_start().starts_with(k)).count();
+        let stage = t.lines().next().unwrap_or("?").to_string();
+        let u = used.get(&h).cloned().unwrap_or_default();
+        rows.push((h, stage, data.len(), t.lines().count(), c("dcl_constantbuffer"), c("dcl_resource"), c("sample"), c("discard"), u));
+    }
+    if hash.is_some() {
+        return Err("shaders: no shader with that hash".into());
+    }
+    if sort == "draws" {
+        rows.sort_by(|a, b| b.8 .1.cmp(&a.8 .1));
+    } else {
+        rows.sort_by(|a, b| b.2.cmp(&a.2));
+    }
+    let mut o = String::from("hash             stage   bytes  lines  cb  tex  smp  dis  passes\n");
+    for (h, st, by, ln, cb, tx, sm, di, u) in rows {
+        let pl = if u.0.is_empty() { String::new() } else { format!("{} draws: {}", u.1, u.0.iter().take(6).cloned().collect::<Vec<_>>().join(" ")) };
+        o.push_str(&format!("{h:16} {st:7} {by:6} {ln:6} {cb:3} {tx:4} {sm:4} {di:4}  {pl}\n"));
+    }
+    Ok(o)
+}

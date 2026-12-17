@@ -270,3 +270,25 @@ The dev port serves one connection at a time, so never hold a `Client` open whil
 connection needs the game (`scenario` connects per shot). MCP tools added: `shot_tools` (bars, diff,
 strip, sheet, passes, dxbc, recap with a CLI-style `args` list) and `game_scenario`. Copy the game exe to
 `A:/AI/ffxii-win/tooling-bin/` and point `FFXII_DEV_EXE` there; do not run lane exes.
+
+## Live capture, regression check, shader table
+
+```
+ffxii-dev scenario <name> --base <data> --map HEX --story N --capture-at S [--shaders]
+ffxii-dev regress <baseline dir> <new dir> [--match s] [--max-changed 1.0] [--min-psnr 35] [--thresh 8] [--out r.png] [--bless]
+ffxii-dev shaders <dir> [--log game.log] [--hash H] [--sort size|draws]
+```
+
+- `--capture-at S` sets `FFXII_D3D_PASSLOG` and `FFXII_DUMP_TARGETS` (and `FFXII_D3D_DUMP_SHADERS=1` with
+  `--shaders`) at launch and, after the run, writes `sheet.png` (render-target contact sheet), `passes.txt` and
+  `shaders/*.txt` into the run folder. S counts seconds from the game's first Present, so the env
+  cannot be aimed at a moment it has not reached yet: look at `ready after N s` from a plain scenario
+  first (it varied from 18 s to 114 s with machine load and dumps) and choose S a little later. The game
+  stays up until S+20 s.
+- `regress` pairs shots by file name. PASS/FAIL line first; a shot fails above `--max-changed` percent of pixels
+  differing by more than `--thresh`, below `--min-psnr`, with a size change or when missing. `--out` writes
+  baseline | new | diff x8 for the failing pairs; `--bless` copies the new shots over the baseline.
+- `shaders` lists dumped `sh-*.dxbc` files with stage, size, instruction lines, cbuffers, textures, sample and
+  discard counts and, with `--log`, the passes (and draw counts) of the logged frame that use each hash;
+  `--hash` prints one disassembly.
+All three are also in the MCP server (`regress` and `shaders` under `shot_tools`; capture options through `game_scenario`).

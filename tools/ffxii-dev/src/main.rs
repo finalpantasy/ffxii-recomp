@@ -24,6 +24,8 @@ const USAGE: &str = "\
 ffxii-dev [--port N] <command> ...   (port: --port, FFXII_DEVPORT, or 7750)
 
 DXBC shaders (offline):
+  shaders <dir> [--log game.log] [--hash H] [--sort size|draws]
+                               table of dumped shaders (stage, size, cbuffers, textures, passes using each); --hash prints one
   dxbc <file|dir> [--out DIR] [--grep TEXT]
                                fxc-style disassembly of sh-*.dxbc (FFXII_D3D_DUMP_SHADERS=1); --grep keeps shaders containing TEXT
 
@@ -41,6 +43,8 @@ Frame capture (offline, no game needed):
   bars <img...> [--thresh 12]    letterbox: black rows/columns at each edge and the content rectangle
   diff <a> <b> [--out d.png] [--amp 8] [--thresh 8]
                                mean error, PSNR, % pixels changed, changed bounding box, amplified diff image
+  regress <baseline dir> <new dir> [--max-changed 1.0] [--min-psnr 35] [--out r.png] [--bless]
+                               compare two shot series by file name; PASS or FAIL, failing pairs as a sheet
   strip <dir|img...> [--match s] [--cols 4] [--cell 480] [--out f.png]
                                contact sheet of png/ppm shots labeled with file names
   passes <log> [--frame N] [--detail] [--ps HASH]
@@ -650,11 +654,13 @@ fn main() {
 
     let result: Result<String, String> = match cmd.as_str() {
         "bars" => analysis::bars(&args),
+        "regress" => analysis::regress(&args),
         "diff" => analysis::diff(&args),
         "strip" => analysis::strip(&args),
         "scenario" => scenario::run(port, &args),
         "recap" => recap::run(&args),
         "dxbc" => dxbc::run(&args),
+        "shaders" => dxbc::shaders(&args),
         "sheet" => sheet::sheet(&args),
         "passes" => sheet::passes(&args),
         "mcp" => {

@@ -20,6 +20,10 @@ pub const HELP: &str = "scenario <name> --base <data dir> [options]
   --env K=V       env for the game (repeatable; FFXII_QUICK=1 is always set)
   --fps N         FrameLimit written into GameSetting.ini (60)
   --secs N        game watchdog seconds (240)    --keep-data   do not recopy the base data
+  --capture-at S  frame capture: pass log + render-target dumps (+ shaders with --shaders) of the frame
+                  S seconds after the first Present (the field is up around 20-30 s with --quick);
+                  after the run writes sheet.png, passes.txt and shaders/ into the run folder
+  --shaders       with --capture-at: also dump and disassemble the shaders
 Writes s1.png.. and strip.png into the run folder; prints their paths.";
 
 fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
@@ -82,9 +86,15 @@ pub fn run(port: u16, args: &[String]) -> Result<String, String> {
     let mut wait = "[quick] in the field".to_string();
     let (mut luas, mut envs) = (Vec::<String>::new(), Vec::<(String, String)>::new());
     let mut keep = false;
+    let (mut capture_at, mut shaders) = (None::<f64>, false);
     let mut i = 1;
     while i < args.len() {
         let flag = args[i].as_str();
+        if flag == "--shaders" {
+            shaders = true;
+            i += 1;
+            continue;
+        }
         if flag == "--keep-data" {
             keep = true;
             i += 1;
@@ -106,6 +116,7 @@ pub fn run(port: u16, args: &[String]) -> Result<String, String> {
             "--lua" => luas.push(v),
             "--fps" => fps = num(&v)? as u32,
             "--secs" => secs = num(&v)?,
+            "--capture-at" => capture_at = Some(v.parse::<f64>().map_err(|_| "bad --capture-at")?),
             "--env" => {
                 let (k, val) = v.split_once('=').ok_or("--env K=V")?;
                 envs.push((k.into(), val.into()));
@@ -131,6 +142,14 @@ pub fn run(port: u16, args: &[String]) -> Result<String, String> {
     o.run_dir = Some(run.display().to_string());
     o.env.push(("FFXII_QUICK".into(), "1".into()));
     o.env.extend(envs);
+    if let Some(t) = capture_at {
+        o.env.push(("FFXII_D3D_PASSLOG".into(), format!("{t}")));
+        o.env.push(("FFXII_DUMP_TARGETS".into(), format!("{t}")));
+        if shaders {
+            o.env.push(("FFXII_D3D_DUMP_SHADERS".into(), "1".into()));
+        }
+    }
+    let launched = Instant::now();
     eprintln!("{}", launch(port, &o)?.trim_end());
 
     let result = (|| -> Result<String, String> {
@@ -177,6 +196,13 @@ pub fn run(port: u16, args: &[String]) -> Result<String, String> {
                 Err(e) => eprintln!("shot {k}: {e}"),
             }
         }
+        if let Some(t) = capture_at {
+            // keep the game up until the capture window has passed
+            let need = Duration::from_secs_f64(t + 20.0);
+            if launched.elapsed() < need {
+                std::thread::sleep(need - launched.elapsed());
+            }
+        }
         let mut out = String::new();
         if let Some(h) = warp {
             match h.join() {
@@ -190,6 +216,27 @@ pub fn run(port: u16, args: &[String]) -> Result<String, String> {
             out.push_str(&crate::analysis::strip(&args)?);
         }
         out.push_str(&format!("{} shots in {}\n", made.len(), run.display()));
+        if capture_at.is_some() {
+            let rd = run.display().to_string();
+            let log = run.join(format!("dev-{port}.log")).display().to_string();
+            match crate::sheet::sheet(&[rd.clone(), "--log".into(), log.clone(), "--cols".into(), "5".into(), "--cell".into(), "320".into(), "--out".into(), run.join("sheet.png").display().to_string()]) {
+                Ok(s) => out.push_str(&s),
+                Err(e) => out.push_str(&format!("no render-target dumps: {e}\n")),
+            }
+            match crate::sheet::passes(&[log, "--detail".into()]) {
+                Ok(t) => {
+                    std::fs::write(run.join("passes.txt"), &t).ok();
+                    out.push_str(&format!("{} ({} lines)\n", run.join("passes.txt").display(), t.lines().count()));
+                }
+                Err(e) => out.push_str(&format!("no pass log: {e}\n")),
+            }
+            if shaders {
+                match crate::dxbc::run(&[rd, "--out".into(), run.join("shaders").display().to_string()]) {
+                    Ok(s) => out.push_str(&format!("shaders: {} listings in {}\n", s.lines().count(), run.join("shaders").display())),
+                    Err(e) => out.push_str(&format!("shader disassembly: {e}\n")),
+                }
+            }
+        }
         Ok(out)
     })();
     eprintln!("{}", stop(port).unwrap_or_else(|e| e).trim_end());

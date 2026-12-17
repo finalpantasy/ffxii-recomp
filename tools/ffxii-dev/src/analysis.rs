@@ -210,3 +210,114 @@ pub fn strip(args: &[String]) -> Result<String, String> {
     write_png(&out, &sheet)?;
     Ok(format!("{} ({} shots, {}x{})\n", out.display(), files.len(), sheet.w, sheet.h))
 }
+
+/// `regress <baseline dir> <new dir> [--match s] [--max-changed 1.0] [--min-psnr 35] [--thresh 8] [--out report.png] [--bless]`
+/// Pairs the PNG/PPM shots of two runs by file name and compares each pair. Exit text starts
+/// with PASS or FAIL; a pair fails when more than --max-changed percent of pixels differ by more
+/// than --thresh, or its PSNR is under --min-psnr, or the sizes differ, or a shot is missing.
+/// With --out, a contact sheet of the failing pairs (baseline, new, diff x8) is written.
+/// --bless copies the new shots over the baseline.
+pub fn regress(args: &[String]) -> Result<String, String> {
+    let (mut max_changed, mut min_psnr, mut thresh) = (1.0f64, 35.0f64, 8i32);
+    let (mut pat, mut out, mut bless) = (None::<String>, None::<String>, false);
+    let mut dirs = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let v = args.get(i + 1).cloned();
+        match args[i].as_str() {
+            "--max-changed" => { max_changed = v.and_then(|s| s.parse().ok()).ok_or("bad --max-changed")?; i += 1 }
+            "--min-psnr" => { min_psnr = v.and_then(|s| s.parse().ok()).ok_or("bad --min-psnr")?; i += 1 }
+            "--thresh" => { thresh = v.and_then(|s| s.parse().ok()).ok_or("bad --thresh")?; i += 1 }
+            "--match" => { pat = v; i += 1 }
+            "--out" => { out = v; i += 1 }
+            "--bless" => bless = true,
+            a => dirs.push(PathBuf::from(a)),
+        }
+        i += 1;
+    }
+    if dirs.len() != 2 {
+        return Err("regress: usage: regress <baseline dir> <new dir> [--match s] [--max-changed 1.0] [--min-psnr 35] [--thresh 8] [--out report.png] [--bless]".into());
+    }
+    let list = |d: &Path| -> Result<Vec<String>, String> {
+        let mut v: Vec<String> = std::fs::read_dir(d)
+            .map_err(|e| format!("{}: {e}", d.display()))?
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| (n.ends_with(".png") || n.ends_with(".ppm")) && n != "strip.png" && n != "sheet.png")
+            .filter(|n| pat.as_ref().map_or(true, |p| n.contains(p.as_str())))
+            .collect();
+        v.sort();
+        Ok(v)
+    };
+    if bless {
+        std::fs::create_dir_all(&dirs[0]).map_err(|e| e.to_string())?;
+        let names = list(&dirs[1])?;
+        for n in &names {
+            std::fs::copy(dirs[1].join(n), dirs[0].join(n)).map_err(|e| e.to_string())?;
+        }
+        return Ok(format!("blessed {} shots into {}\n", names.len(), dirs[0].display()));
+    }
+    let base = list(&dirs[0])?;
+    let mut report = String::new();
+    let (mut fails, mut sheet_imgs) = (0, Vec::new());
+    for n in &base {
+        let np = dirs[1].join(n);
+        if !np.exists() {
+            report.push_str(&format!("FAIL {n}: missing in new run\n"));
+            fails += 1;
+            continue;
+        }
+        let (a, b) = (load(&dirs[0].join(n))?, load(&np)?);
+        if (a.w, a.h) != (b.w, b.h) {
+            report.push_str(&format!("FAIL {n}: size {}x{} vs {}x{}\n", a.w, a.h, b.w, b.h));
+            fails += 1;
+            continue;
+        }
+        let (mut sq, mut changed) = (0f64, 0u64);
+        let mut d = Img::new(a.w, a.h, 0);
+        for p in 0..a.w * a.h {
+            let mut m = 0i32;
+            for k in 0..3 {
+                let e = a.rgb[p * 3 + k] as i32 - b.rgb[p * 3 + k] as i32;
+                sq += (e * e) as f64;
+                m = m.max(e.abs());
+                d.rgb[p * 3 + k] = (e.unsigned_abs() * 8).min(255) as u8;
+            }
+            changed += (m > thresh) as u64;
+        }
+        let mse = sq / (a.w * a.h * 3) as f64;
+        let psnr = if mse == 0.0 { 99.0 } else { 10.0 * (255.0 * 255.0 / mse).log10() };
+        let pct = 100.0 * changed as f64 / (a.w * a.h) as f64;
+        let bad = pct > max_changed || psnr < min_psnr;
+        report.push_str(&format!("{} {n}: {pct:.3}% changed, PSNR {psnr:.1} dB\n", if bad { "FAIL" } else { "ok  " }));
+        if bad {
+            fails += 1;
+            sheet_imgs.push((n.clone(), a, b, d));
+        }
+    }
+    for n in list(&dirs[1])? {
+        if !base.contains(&n) {
+            report.push_str(&format!("note {n}: new shot with no baseline\n"));
+        }
+    }
+    if let (Some(o), false) = (&out, sheet_imgs.is_empty()) {
+        let cell = 360usize;
+        let (lh, pad) = (12usize, 4usize);
+        let ch = cell * 9 / 16 + 8;
+        let mut sh = Img::new(3 * (cell + pad) + pad, sheet_imgs.len() * (ch + lh + pad) + pad, 24);
+        for (r, (n, a, b, d)) in sheet_imgs.iter().enumerate() {
+            let y0 = pad + r * (ch + lh + pad);
+            sh.text(pad, y0 + 2, &format!("{n}  baseline | new | diff x8"), [255, 255, 0]);
+            for (c, im) in [a, b, d].iter().enumerate() {
+                let th = fit(im, cell, ch);
+                for y in 0..th.h {
+                    let dst = ((y0 + lh + y) * sh.w + pad + c * (cell + pad)) * 3;
+                    sh.rgb[dst..dst + th.w * 3].copy_from_slice(&th.rgb[y * th.w * 3..(y + 1) * th.w * 3]);
+                }
+            }
+        }
+        write_png(Path::new(o), &sh)?;
+        report.push_str(&format!("{o} (failing pairs)\n"));
+    }
+    Ok(format!("{} ({} of {} shots failed)\n{report}", if fails == 0 { "PASS" } else { "FAIL" }, fails, base.len()))
+}
