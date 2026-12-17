@@ -34,7 +34,7 @@ Exit 0 = every budget holds, 1 = a budget is missed or a run failed, 2 = bad usa
 ## Metrics a run records
 
 `fps_mean`, `fps_low1`, `frame_ms_p50/p95/p99/max`, `frames` (dev-port frame counter, about 0.1 ms resolution),
-`load_s` (launch to field), `exe_mb`, `mem_mb` (peak working set), `cpu_cores` and `cpu_t1/t2/t3_pct`
+`load_s` (launch to field), `exe_mb`, `mem_mb` (peak working set), `ext_load_pct` (machine load in mid-window minus the game's own cores: other work; a run over the gate is marked noisy and repeated up to twice), `cpu_cores` and `cpu_t1/t2/t3_pct`
 (busiest threads, from two thread CPU-time samples taken from outside during the bench window), plus per run
 `load_pct_before/after`. GPU pass times are not measured: the recomp does not expose them yet (see Gaps).
 

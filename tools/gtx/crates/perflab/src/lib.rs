@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! gtx perflab run SWEEP.json --game ADAPTER.json [--out DIR] [--max-load 40] [--wait-load SECS=900]
-//!                  [--only id,id] [--repeat N] [--dry-run]
+//!                  [--only id,id] [--repeat N] [--resume] [--dry-run]
 //! gtx perflab report RESULTS.json [--budget BUDGET.json] [--cost-metric frame_ms_p50] [--md FILE]
 //! gtx perflab check  RESULTS.json --budget BUDGET.json
 //! gtx perflab stats  BENCH.tsv...
@@ -112,7 +112,15 @@ fn cmd_run(rest: &[String]) -> Result<i32, String> {
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let (mut results, mut loads) = (vec![], vec![]);
     let mut failed = 0;
+    // --resume: keep the runs of an earlier results.json that have metrics, run only the rest.
+    let prior: Vec<Value> = if flag(rest, "--resume") { read_json(&out.join("results.json").display().to_string()).ok().and_then(|d| d["runs"].as_array().cloned()).unwrap_or_default() } else { vec![] };
     for ((id, settings), ap) in planned.iter().zip(&applied) {
+        if let Some(p) = prior.iter().find(|p| p["id"] == id.as_str() && p["error"].is_null() && p["metrics"].is_object()) {
+            results.push(p.clone());
+            loads.push(p["load_pct_before"].as_f64().unwrap_or(-1.0));
+            loads.push(p["load_pct_after"].as_f64().unwrap_or(-1.0));
+            continue;
+        }
         let load0 = match runner::wait_for_load(max_load, wait) {
             Ok(l) => l,
             Err(l) => {
@@ -135,7 +143,7 @@ fn cmd_run(rest: &[String]) -> Result<i32, String> {
                     (None, d) => Err(format!("unknown driver {d}")),
                 };
                 load1 = runner::cpu_load().unwrap_or(-1.0);
-                let noisy = load1 > max_load;
+                let noisy = load1 > max_load || r.as_ref().ok().and_then(|m| m["ext_load_pct"].as_f64()).map_or(false, |e| e > max_load);
                 match r {
                     Ok(m) if !noisy || attempt == 2 => {
                         reps.push(m);
@@ -143,14 +151,18 @@ fn cmd_run(rest: &[String]) -> Result<i32, String> {
                     }
                     Ok(_) => eprintln!("perflab: {id}: machine load {load1:.0}% after the run; repeating"),
                     Err(e) => {
+                        // a slow boot on a busy machine ends in a timeout: try again before giving up
+                        eprintln!("perflab: {id}: {e}");
                         err = Some(e);
-                        break;
+                        if attempt == 2 {
+                            break;
+                        }
                     }
                 }
                 let _ = runner::wait_for_load(max_load, wait);
             }
         }
-        let noisy = load1 > max_load;
+        let noisy = load1 > max_load || reps.last().and_then(|m| m["ext_load_pct"].as_f64()).map_or(false, |e| e > max_load);
         loads.push(load0);
         loads.push(load1);
         if reps.is_empty() {
@@ -189,7 +201,7 @@ fn md(doc: &Value, costs: &[Value], recs: &[Value], verdicts: &[budget::Verdict]
     }
     if !recs.is_empty() {
         s += "\n## Suggested defaults per machine class\n\nModel: predicted frame ms = slowdown x (baseline + sum of costs); slowdown is an assumption, not measured.\n\n";
-        for r in recs {
+        for r in recs.iter().filter(|r| r["error"].is_null()) {
             s += &format!("- **{}** ({} fps, slowdown {}x, budget {} ms): {} predicted {} ms{}\n", r["class"].as_str().unwrap_or(""), sweep::show(&r["target_fps"]), sweep::show(&r["slowdown"]), f(&r["frame_budget_ms"], 1), r["settings"], f(&r["predicted_frame_ms"], 1), if r["fits"] == false { " (does not fit)" } else { "" });
         }
     }

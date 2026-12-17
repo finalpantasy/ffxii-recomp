@@ -171,6 +171,7 @@ pub fn run_ffxii(id: &str, settings: &Value, sc: &Value, cfg: &FfxiiCfg, ap: &Ap
     let limit = Duration::from_secs_f64(secs + settle + 240.0);
     let pidfile = scen_root.join(&name).join(format!("dev-{}.ghostpid", cfg.port));
     let mut samples: Vec<Sample> = vec![];
+    let mut load_during: Option<f64> = None;
     let mut failed = None;
     loop {
         match child.try_wait() {
@@ -199,6 +200,10 @@ pub fn run_ffxii(id: &str, settings: &Value, sc: &Value, cfg: &FfxiiCfg, ap: &Ap
                 if let Some(pid) = std::fs::read_to_string(&pidfile).ok().and_then(|s| s.split_whitespace().next().and_then(|x| x.parse().ok())) {
                     if let Some(s) = sample_pid(pid) {
                         samples.push(s);
+                        // one machine-wide load reading in the middle of the window, for the external-load check
+                        if samples.len() == 2 && load_during.is_none() {
+                            load_during = cpu_load();
+                        }
                     }
                 }
             }
@@ -238,6 +243,12 @@ pub fn run_ffxii(id: &str, settings: &Value, sc: &Value, cfg: &FfxiiCfg, ap: &Ap
                 }
             }
             m["sample_window_s"] = json!(dt);
+            if let Some(ld) = load_during {
+                // machine load minus this game's own share = what other work was taking
+                let ncpu = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
+                m["ext_load_pct"] = json!((ld - tot / dt / ncpu * 100.0).max(0.0));
+                m["load_during_pct"] = json!(ld);
+            }
         }
         m["mem_mb"] = json!(samples.iter().map(|s| s.ws_mb).fold(0.0, f64::max));
     }
