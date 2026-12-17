@@ -1,0 +1,26 @@
+{
+  "name": "ffxii",
+  "perflab": {
+    "driver": "ffxii-dev",
+    "dev_tool": "A:/AI/ffxii-win/lanes/perflab/bin/ffxii-dev.exe",
+    "exe": "A:/AI/ffxii-win/gtx-scenario/ffxii_recomp.exe",
+    "base": "A:/AI/ffxii-win/lanes/coverage-run/data-029",
+    "game_dir": "E:/SteamLibrary/steamapps/common/FINAL FANTASY XII THE ZODIAC AGE",
+    "port": "7893",
+    "settings": {
+      "fps": {"arg": "--fps", "env": "FFXII_FPS"},
+      "res": {"arg": "--res"},
+      "render_scale": {"env": "FFXII_RENDER_SCALE"},
+      "shadow_scale": {"env": "FFXII_D3D_SHADOW_SCALE"},
+      "dof": {"env": "FFXII_DOF"},
+      "char_pbr": {"env": "FFXII_CHAR_PBR"},
+      "sharpen": {"env": "FFXII_SHARPEN"},
+      "shadows": {"ini": "Shadow"},
+      "anisotropic": {"ini": "Anisotropic"},
+      "msaa": {"ini": "MSAA"},
+      "post_aa": {"ini": "PostAA"},
+      "water": {"ini": "WaterQuality"},
+      "quality": {"ini": "Quality"}
+    }
+  }
+}

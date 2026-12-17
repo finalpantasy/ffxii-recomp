@@ -1,0 +1,20 @@
+{
+  "game": "ffxii",
+  "budgets": [
+    {"id": "base-p95", "metric": "frame_ms_p95", "max": 8.3, "when": {"fps": 240, "render_scale": 1.0, "shadow_scale": 1.0, "dof": "off", "char_pbr": 0}},
+    {"id": "render-scale-2x", "metric": "frame_ms_p50", "cost_of": {"render_scale": 2.0}, "max": 4.0},
+    {"id": "shadow-2x", "metric": "frame_ms_p50", "cost_of": {"shadow_scale": 2.0}, "max": 1.5},
+    {"id": "dof-on", "metric": "frame_ms_p50", "cost_of": {"dof": "on"}, "max": 1.0},
+    {"id": "char-pbr-high", "metric": "frame_ms_p50", "cost_of": {"char_pbr": 2}, "max": 1.0},
+    {"id": "busiest-thread", "metric": "cpu_t1_pct", "max": 90, "optional": true},
+    {"id": "memory", "metric": "mem_mb", "max": 8000, "optional": true},
+    {"id": "load-time", "metric": "load_s", "max": 90},
+    {"id": "exe-size", "metric": "exe_mb", "max": 500}
+  ],
+  "classes": [
+    {"name": "very-low-end", "target_fps": 30, "slowdown": 6.0, "headroom": 0.85, "pins": {"fps": 30}},
+    {"name": "low-end", "target_fps": 60, "slowdown": 3.0, "headroom": 0.85, "pins": {"fps": 60}},
+    {"name": "mid", "target_fps": 120, "slowdown": 1.5, "headroom": 0.85, "pins": {"fps": 120}},
+    {"name": "high-end", "target_fps": 240, "slowdown": 1.0, "headroom": 0.85, "pins": {"fps": 240}}
+  ]
+}

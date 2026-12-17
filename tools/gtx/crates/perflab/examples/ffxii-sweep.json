@@ -1,0 +1,13 @@
+{
+  "name": "ffxii-golmore",
+  "driver": "ffxii-dev",
+  "scenario": {"preset": "party", "secs": 20, "settle": 15},
+  "baseline": {"fps": 240, "res": "1280x720", "render_scale": 1.0, "shadow_scale": 1.0, "dof": "off", "char_pbr": 0},
+  "axes": [
+    {"name": "render_scale", "values": [0.5, 1.0, 2.0]},
+    {"name": "shadow_scale", "values": [0.5, 1.0, 2.0]},
+    {"name": "dof", "values": ["off", "on"]},
+    {"name": "char_pbr", "values": [0, 1, 2]},
+    {"name": "fps", "values": [60, 120, 165, 240], "pin": true}
+  ]
+}
