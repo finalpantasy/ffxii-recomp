@@ -1,0 +1,213 @@
+From 0ddb500518d55ce080433cecd1ce20bc2f91cedd Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 21:05:04 -0500
+Subject: [PATCH] win32 d3d11: drop story-scene cinematic bars (UI strip draws
+ and scene-pass strips)
+
+---
+ platforms/win32/src/win32/d3d11.cpp | 103 ++++++++++++++++++++++------
+ 1 file changed, 82 insertions(+), 21 deletions(-)
+
+diff --git a/platforms/win32/src/win32/d3d11.cpp b/platforms/win32/src/win32/d3d11.cpp
+index 3533445..ff37e97 100644
+--- a/platforms/win32/src/win32/d3d11.cpp
++++ b/platforms/win32/src/win32/d3d11.cpp
+@@ -799,6 +799,7 @@ std::mutex g_mu;
+ std::unordered_map<const void*, uint64_t> g_hash;
+ const void* g_vs = nullptr;
+ const void* g_ps = nullptr;
++uint32_t g_w = 0, g_h = 0;
+ std::vector<Pass> g_passes;
+ int g_frame = 0;
+ 
+@@ -929,11 +930,28 @@ void Dump() {
+ int g_no_letterbox = -1;  // -1: the environment decides
+ namespace {
+ namespace letterbox {
+-constexpr uint64_t kBarPs = 0xA247C1A2C9A7EB55ull;
++constexpr uint64_t kBarPs = 0xA247C1A2C9A7EB55ull;  // scene-pass strips under the bars
+ std::mutex g_mu;
+ std::unordered_set<const void*> g_bar_shaders;
+ const void* g_ps = nullptr;
+ uint32_t g_w = 0, g_h = 0;
++int g_hits = 0;  // bar draws skipped so far (DUMP_ON_BARS)
++// <ID>_D3D_SKIP_PS=<hex DXBC checksum>: drop every draw with that pixel shader (tests).
++uint64_t SkipHash() {
++  static const uint64_t h = [] {
++    const char* e = Env("D3D_SKIP_PS");
++    return e ? std::strtoull(e, nullptr, 16) : 0ull;
++  }();
++  return h;
++}
++std::unordered_set<const void*> g_skip_shaders;
++// The visible bars are 2D quads drawn with the game's UI shader into the finished frame:
++// track that shader, the bound vertex buffer and the persistent guest copies of buffer data.
++constexpr uint64_t kUiPs = 0xA8E24818145574A7ull;
++std::unordered_set<const void*> g_ui_shaders;
++const void* g_vb = nullptr;
++uint32_t g_vb_stride = 0, g_vb_off = 0, g_start = 0;
++std::unordered_map<const void*, std::pair<const uint8_t*, size_t>> g_vb_data;
+ bool On() {
+   static const bool env = [] {
+     const char* e = Env("D3D_NO_LETTERBOX");
+@@ -946,6 +964,14 @@ void OnShader(const void* host, const void* code, size_t size) {
+   if (!host || size < 20) return;
+   uint64_t h;
+   std::memcpy(&h, static_cast<const uint8_t*>(code) + 4, 8);
++  if (SkipHash() && h == SkipHash()) {
++    std::lock_guard<std::mutex> lock(g_mu);
++    g_skip_shaders.insert(host);
++  }
++  if (h == kUiPs) {
++    std::lock_guard<std::mutex> lock(g_mu);
++    g_ui_shaders.insert(host);
++  }
+   if (h != kBarPs) return;
+   std::lock_guard<std::mutex> lock(g_mu);
+   g_bar_shaders.insert(host);
+@@ -960,23 +986,58 @@ void OnTargets(ID3D11RenderTargetView* view) {
+   uint32_t fmt;
+   passlog::ViewSize(view, g_w, g_h, fmt);
+ }
++void OnBufferData(const void* res, const uint8_t* data, size_t size) {
++  if (!On()) return;
++  std::lock_guard<std::mutex> lock(g_mu);
++  g_vb_data[res] = {data, size};
++}
++void OnVb(const void* vb, uint32_t stride, uint32_t off) { g_vb = vb, g_vb_stride = stride, g_vb_off = off; }
++// A UI draw of black full-width strips that touch the top or bottom edge: the story-scene bars.
++bool UiBar() {
++  {
++    std::lock_guard<std::mutex> lock(g_mu);
++    if (!g_ui_shaders.count(g_ps)) return false;
++  }
++  const uint32_t cnt = passlog::g_last_count;
++  if (cnt < 6 || cnt % 3 || !g_vb_stride) return false;
++  std::pair<const uint8_t*, size_t> d{nullptr, 0};
++  {
++    std::lock_guard<std::mutex> lock(g_mu);
++    auto it = g_vb_data.find(g_vb);
++    if (it == g_vb_data.end()) return false;
++    d = it->second;
++  }
++  for (uint32_t t = 0; t < cnt; t += 3) {
++    bool top = false, bottom = false;
++    for (uint32_t i = t; i < t + 3; i++) {
++      const size_t o = g_vb_off + size_t(g_start + i) * g_vb_stride;
++      if (o + 32 > d.second) return false;
++      float f[8];
++      std::memcpy(f, d.first + o, 32);
++      if (f[3] != 1.0f || f[4] != 0.0f || f[5] != 0.0f || f[6] != 0.0f || std::fabs(f[0]) < 1.0f) return false;
++      top |= f[1] >= 1.0f, bottom |= f[1] <= -1.0f;
++    }
++    if (top == bottom) return false;
++  }
++  g_hits++;
++  return true;
++}
+ bool Skip() {
++  if (On() && g_ps && UiBar()) return true;
++  if (SkipHash() && g_ps) {
++    std::lock_guard<std::mutex> lock(g_mu);
++    if (g_skip_shaders.count(g_ps)) return true;
++  }
+   if (!On() || !g_ps) return false;
+   {
+     std::lock_guard<std::mutex> lock(g_mu);
+     if (!g_bar_shaders.count(g_ps)) return false;
+   }
++  // Full-width viewport strips on the top or bottom edge.
+   const float* v = passlog::g_vp;
+-  static int logged = 0;
+   const bool full_width = v[0] == 0.0f && v[2] == float(g_w);
+   const bool edge = v[1] == 0.0f || v[1] + v[3] == float(g_h);
+-  const bool skip = full_width && edge && v[3] > 0.0f && v[3] < float(g_h) * 0.5f;
+-  if (logged < 80 && v[2] > 0.0f) {
+-    logged++;
+-    std::fprintf(stderr, "[letterbox] bar draw vp %g,%g %gx%g rt %ux%u n %u skip %d\n", v[0], v[1], v[2], v[3], g_w, g_h,
+-                 passlog::g_last_count, int(skip));
+-  }
+-  return skip;
++  return full_width && edge && v[3] > 0.0f && v[3] < float(g_h) * 0.5f;
+ }
+ }  // namespace letterbox
+ 
+@@ -1596,6 +1657,7 @@ uint32_t Unmap(Ctx& c) {
+       }
+       CountUnmapBytes(n, mapping.size);
+       if (n) std::memcpy(mapping.host_data, GPtr(mapping.guest_data), n);
++      if (n && mapping.persistent) letterbox::OnBufferData(resource, static_cast<const uint8_t*>(GPtr(mapping.guest_data)), mapping.size);
+       D3D11_BUFFER_DESC cdesc{};
+       if (n && shadowscale::Wanted() && BufferDesc(resource, &cdesc) &&
+           (cdesc.BindFlags & D3D11_BIND_CONSTANT_BUFFER))
+@@ -2330,6 +2392,7 @@ void CheckWorkSize(const char* method, const Ctx& c, int nargs, uint64_t limit)
+   HLE_NAMED_X(kDll, "ID3D11DeviceContext::" #method, handler, kCdecl, true) {            \
+     CheckWorkSize(#method, c, nargs, limit);                                             \
+     passlog::OnDraw(#method[1] == 'i', uint32_t(Arg(c, 1))); \
++    letterbox::g_start = uint32_t(Arg(c, 2));                                          \
+     if (letterbox::Skip()) return 0;                                                   \
+     RecCall(Arg(c, 0), &ID3D11DeviceContext::method) args;                                \
+     return 0;                                                                              \
+@@ -2361,10 +2424,6 @@ HLE_NAMED_X(kDll, "ID3D11DeviceContext::RSSetViewports", D3dRsSetViewports, kCde
+   uint32_t n = uint32_t(Arg(c, 1));
+   const auto* p = reinterpret_cast<const D3D11_VIEWPORT*>(Ptr(Arg(c, 2)));
+   if (n && p) passlog::g_vp[0] = p->TopLeftX, passlog::g_vp[1] = p->TopLeftY, passlog::g_vp[2] = p->Width, passlog::g_vp[3] = p->Height;
+-  if (n && p && letterbox::On() && p->TopLeftY > 0.0f && p->Height > 100.0f) {
+-    static int vlog = 0;
+-    if (vlog < 30) vlog++, std::fprintf(stderr, "[letterbox] viewport %g,%g %gx%g\n", p->TopLeftX, p->TopLeftY, p->Width, p->Height);
+-  }
+   if (shadowscale::Active()) {
+     std::vector<D3D11_VIEWPORT> vps;
+     bool on;
+@@ -2386,10 +2445,6 @@ HLE_NAMED_X(kDll, "ID3D11DeviceContext::RSSetViewports", D3dRsSetViewports, kCde
+ HLE_NAMED_X(kDll, "ID3D11DeviceContext::RSSetScissorRects", D3dRsSetScissors, kCdecl, true) {
+   uint32_t n = uint32_t(Arg(c, 1));
+   const auto* p = reinterpret_cast<const D3D11_RECT*>(Ptr(Arg(c, 2)));
+-  if (n && p && letterbox::On()) {
+-    static int slog = 0;
+-    if (slog < 40) slog++, std::fprintf(stderr, "[letterbox] scissor %ld,%ld %ld,%ld\n", long(p->left), long(p->top), long(p->right), long(p->bottom));
+-  }
+   if (shadowscale::Active()) {
+     std::vector<D3D11_RECT> rects;
+     bool on;
+@@ -2454,6 +2509,8 @@ HLE_NAMED_X(kDll, "ID3D11DeviceContext::IASetVertexBuffers", D3dIaSetVertexBuffe
+             kCdecl, true) {
+   uint32_t count = uint32_t(Arg(c, 2));
+   auto buffers = GuestInterfaces<ID3D11Buffer>(Arg(c, 3), count);
++  if (Arg(c, 1) == 0 && count && Ptr(Arg(c, 4)) && Ptr(Arg(c, 5)))
++    letterbox::OnVb(buffers[0], reinterpret_cast<const UINT*>(Ptr(Arg(c, 4)))[0], reinterpret_cast<const UINT*>(Ptr(Arg(c, 5)))[0]);
+   Rec(Arg(c, 0), &ID3D11DeviceContext::IASetVertexBuffers, uint32_t(Arg(c, 1)), count,
+       Arr(buffers.data(), count), Arr(reinterpret_cast<const UINT*>(Ptr(Arg(c, 4))), count),
+       Arr(reinterpret_cast<const UINT*>(Ptr(Arg(c, 5))), count));
+@@ -2662,11 +2719,13 @@ void MaybeDumpTarget(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* next) {
+     const char* e = Env("DUMP_TARGETS");
+     return e ? std::atof(e) : -1.0;
+   }();
+-  if (start < 0) return;
++  static const bool on_bars = Env("DUMP_ON_BARS") != nullptr;  // start once a story scene draws bars
++  if (start < 0 && !on_bars) return;
+   static const auto t0 = std::chrono::steady_clock::now();
+   static int seq = 0;
+-  if (seq >= 96 ||
+-      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < start)
++  if (seq >= 96) return;
++  if (on_bars ? letterbox::g_hits < 300
++              : std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < start)
+     return;
+   ID3D11RenderTargetView* cur = nullptr;
+   ctx->OMGetRenderTargets(1, &cur, nullptr);
+@@ -3036,8 +3095,10 @@ void D3d11PassLogPresent() {
+     passlog::g_state.store(0);
+   }
+   const auto& times = passlog::Times();
++  static const bool on_bars = Env("PASSLOG_ON_BARS") != nullptr;  // one frame once a story scene draws bars
+   if (next < times.size() &&
+-      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() >= times[next]) {
++      (on_bars ? letterbox::g_hits >= 300 && next == 0
++               : std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() >= times[next])) {
+     passlog::g_frame = int(++next);
+     passlog::g_state.store(2);
+   }
+-- 
+2.51.0.windows.1
+

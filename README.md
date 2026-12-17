@@ -133,6 +133,7 @@ Format notes: [VBF archive](analysis/formats/vbf.md), [game text](analysis/forma
 - Any frame rate at unchanged game speed.
 - Modding foundation: file overrides, text and data merging, Luau, WebAssembly, native modules, per-mod saves, hot reload, mod reports.
 - Graphics options in the game's menu: render scale, field of view, shadow levels and softness, sharpening, interpolation, renderer choice.
+- Story scenes without the black cinematic bars (Config > Cinematic Black Bars, on by default as in the original).
 
 **In progress**
 - Performance: register promotion in the lifter and more hand-tuned overrides, so low-end PCs hold 60 fps and high-end ones hold 240.
@@ -144,6 +145,7 @@ Format notes: [VBF archive](analysis/formats/vbf.md), [game text](analysis/forma
 - Replaceable audio engine with real 5.1/7.1, Windows Spatial Sound and headphone modes.
 - Open content formats and a total-conversion layer: new maps, enemies, abilities and game modes without the campaign's rules.
 - Linux and Steam Deck builds.
+- Subtitle and UI text options: HD and UI fonts, text size, colors, outlines and background boxes for better readability.
 - Ports of popular existing mods, rewritten on the new mod API.
 - Much later: online co-op.
 
