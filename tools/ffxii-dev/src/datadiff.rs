@@ -16,6 +16,7 @@ datadiff --dir <original root | archive.vbf> <mod root> -o <out dir> [--verify] 
   --verify applies each generated patch to the original and compares with the modded bytes (exact bytes,
   bytes up to trailing zero padding, or the same units).";
 
+pub static STRICT_ROOT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub const DEFAULT_VBF: &str = "E:/SteamLibrary/steamapps/common/FINAL FANTASY XII THE ZODIAC AGE/FFXII_TZA.vbf";
 
 // --- diff ------------------------------------------------------------------------------------
@@ -584,6 +585,9 @@ pub(crate) fn batch(orig: &str, modroot: &str, out: Option<&str>, vbf: Option<&s
             None => rel.clone(),
         };
         let name_l = arch.to_lowercase();
+        if STRICT_ROOT.load(std::sync::atomic::Ordering::SeqCst) && !name_l.starts_with("ps2data/") && !name_l.starts_with("gamedata/") {
+            continue;
+        }
         if matches!(Path::new(&name_l).extension().and_then(|e| e.to_str()), Some("lua" | "xml" | "txt" | "md" | "ini" | "json")) && !name_l.contains("ps2data") && !name_l.contains("gamedata") {
             continue; // mod scripts and docs, not game data
         }
