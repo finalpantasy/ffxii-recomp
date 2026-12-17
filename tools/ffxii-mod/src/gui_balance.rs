@@ -4,8 +4,8 @@ use crate::gui::{card, gold_button, heading, Studio};
 use eframe::egui::{self, Color32, RichText};
 use serde_json::{json, Value};
 
-const MUTED: Color32 = Color32::from_rgb(158, 168, 184);
-const GOLD_LIGHT: Color32 = Color32::from_rgb(248, 224, 164);
+const MUTED: Color32 = crate::theme::TEXT_DIM;
+const GOLD_LIGHT: Color32 = crate::theme::TEXT;
 
 /// (name, enemy_hp, enemy_strength, xp, lp, prices)
 const PRESETS: [(&str, [u32; 5]); 5] = [

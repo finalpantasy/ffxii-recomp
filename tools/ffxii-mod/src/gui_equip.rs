@@ -5,10 +5,10 @@ use crate::gui::{card, gold_button, heading, Studio};
 use eframe::egui::{self, Color32, RichText};
 use serde_json::{json, Value};
 
-const MUTED: Color32 = Color32::from_rgb(158, 168, 184);
-const GOLD_LIGHT: Color32 = Color32::from_rgb(248, 224, 164);
-const GOOD: Color32 = Color32::from_rgb(130, 220, 150);
-const BAD: Color32 = Color32::from_rgb(240, 120, 110);
+const MUTED: Color32 = crate::theme::TEXT_DIM;
+const GOLD_LIGHT: Color32 = crate::theme::TEXT;
+const GOOD: Color32 = crate::theme::OK_INK;
+const BAD: Color32 = crate::theme::ERR_INK;
 
 #[derive(Default)]
 pub struct EquipUi {
@@ -95,7 +95,8 @@ pub fn equip_tab(s: &mut Studio, ui: &mut egui::Ui) {
     ui.horizontal_top(|ui| {
         ui.allocate_ui_with_layout(egui::vec2(450.0, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
         card(ui, |ui| {
-            ui.label(RichText::new("Goal").size(18.0).color(GOLD_LIGHT));
+            ui.set_min_width(ui.available_width());
+            ui.label(RichText::new("Goal").size(14.0).color(GOLD_LIGHT));
             ui.horizontal_wrapped(|ui| {
                 for (i, (k, d)) in crate::equip::GOALS.iter().enumerate() {
                     let t = if *k == "hp" { "HP".to_string() } else { let mut t = k.to_string(); t[..1].make_ascii_uppercase(); t };
@@ -104,7 +105,7 @@ pub fn equip_tab(s: &mut Studio, ui: &mut egui::Ui) {
             });
             ui.label(RichText::new(crate::equip::GOALS[s.eq.goal].1).color(MUTED).small());
             ui.add_space(6.0);
-            ui.label(RichText::new("Characters").size(18.0).color(GOLD_LIGHT));
+            ui.label(RichText::new("Characters").size(14.0).color(GOLD_LIGHT));
             ui.horizontal_wrapped(|ui| {
                 let chars = show["characters"].as_array().cloned().unwrap_or_default();
                 for (i, c) in chars.iter().enumerate().take(6) {
@@ -122,7 +123,8 @@ pub fn equip_tab(s: &mut Studio, ui: &mut egui::Ui) {
         });
         ui.add_space(8.0);
         card(ui, |ui| {
-            ui.label(RichText::new("Needs (met first, then the goal)").size(18.0).color(GOLD_LIGHT));
+            ui.set_min_width(ui.available_width());
+            ui.label(RichText::new("Needs (met first, then the goal)").size(14.0).color(GOLD_LIGHT));
             ui.label(RichText::new("Immune to").color(MUTED));
             ui.horizontal_wrapped(|ui| {
                 for (k, &b) in crate::equip::AILMENTS.iter().enumerate() {
@@ -158,22 +160,23 @@ fn results(s: &mut Studio, ui: &mut egui::Ui) {
     };
     let chars = r["characters"].as_array().cloned().unwrap_or_default();
     let any = chars.iter().any(|c| c["changed"].as_bool() == Some(true));
-    ui.horizontal(|ui| {
-        if ui.add_enabled(any, egui::Button::new(RichText::new("Apply to save").strong()).fill(Color32::from_rgb(150, 116, 52))).clicked() {
+    ui.horizontal_wrapped(|ui| {
+        if ui.add_enabled(any, egui::Button::new(RichText::new("Apply to save").strong()).fill(crate::theme::ACCENT)).clicked() {
             let a = args(s, true);
             s.run_op("save_eq_apply", "equip_optimize", a);
         }
         let _ = gold_button;
-        ui.label(RichText::new(if any { "Writes every changed character. Backs the save up first." } else { "Everyone already wears the best gear for this goal." }).color(MUTED));
+        ui.label(RichText::new(if any { "Writes every changed character. Backs the save up first." } else { "Already the best gear for this goal." }).color(MUTED));
     });
     ui.add_space(4.0);
     let mut order: Vec<&Value> = chars.iter().collect();
     order.sort_by_key(|c| c["changed"].as_bool() != Some(true));
     for c in order {
         card(ui, |ui| {
+            ui.set_min_width(ui.available_width());
             let changed = c["changed"].as_bool() == Some(true);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(c["name"].as_str().unwrap_or("")).size(18.0).color(GOLD_LIGHT));
+                ui.label(RichText::new(c["name"].as_str().unwrap_or("")).size(14.0).color(GOLD_LIGHT));
                 ui.label(RichText::new(format!("Lv {}", c["level"])).color(MUTED));
                 if c["needs_total"].as_u64().unwrap_or(0) > 0 {
                     let (m, t) = (c["needs_met"].as_u64().unwrap_or(0), c["needs_total"].as_u64().unwrap_or(0));

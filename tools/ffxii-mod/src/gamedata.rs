@@ -83,7 +83,7 @@ impl Data {
         if let Some((st, n, sz)) = st2e(s14) {
             for i in 0..n {
                 let r = st + i * sz;
-                abilities.push(Ability { id: i as u16, name: w(0, i), target: s14[r + 0xC], mp: s14[r + 0x8] });
+                abilities.push(Ability { id: i as u16, name: w(0, i), target: s14[r + 0xC], mp: s14[r + 0xA] });
             }
         }
         let mut licenses = vec![];

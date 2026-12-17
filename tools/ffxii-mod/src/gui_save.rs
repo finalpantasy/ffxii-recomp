@@ -5,9 +5,9 @@ use crate::gui::{card, gold_button, heading, Studio};
 use eframe::egui::{self, Color32, RichText};
 use serde_json::{json, Value};
 
-const MUTED: Color32 = Color32::from_rgb(158, 168, 184);
-const GOLD_LIGHT: Color32 = Color32::from_rgb(248, 224, 164);
-const ICE: Color32 = Color32::from_rgb(120, 200, 255);
+const MUTED: Color32 = crate::theme::TEXT_DIM;
+const GOLD_LIGHT: Color32 = crate::theme::TEXT;
+const ICE: Color32 = crate::theme::ACCENT;
 
 #[derive(Clone, PartialEq)]
 struct SlotEdit {
@@ -18,11 +18,11 @@ struct SlotEdit {
 
 #[derive(Default)]
 pub struct SaveUi {
-    pub path: String,
-    saves: Vec<Value>,
+    pub path: String,    pub typed: String,
+    pub(crate) saves: Vec<Value>,
     pub show: Option<Value>,
-    ch: usize,
-    set: usize,
+    pub(crate) ch: usize,
+    pub(crate) set: usize,
     opts: Vec<Option<Value>>,
     edit: Vec<Vec<Vec<SlotEdit>>>, // [char][set][slot]
     orig: Vec<Vec<Vec<SlotEdit>>>,
@@ -64,7 +64,7 @@ pub fn on_start(s: &mut Studio) {
     }
 }
 
-fn load(s: &mut Studio) {
+pub fn load(s: &mut Studio) {
     let p = s.gam.path.clone();
     s.gam.show = None;
     s.gam.opts = vec![None; 6];
@@ -194,7 +194,7 @@ pub fn gambits_tab(s: &mut Studio, ui: &mut egui::Ui) {
         for (i, c) in chars.iter().enumerate() {
             let dirty = s.gam.edit.get(i) != s.gam.orig.get(i);
             let txt = format!("{}  Lv {}{}", c["name"].as_str().unwrap_or(""), c["level"], if dirty { " •" } else { "" });
-            if ui.selectable_label(s.gam.ch == i, RichText::new(txt).size(16.0)).clicked() {
+            if ui.selectable_label(s.gam.ch == i, RichText::new(txt).size(14.0)).clicked() {
                 s.gam.ch = i;
                 s.gam.set = (c["active_set"].as_u64().unwrap_or(1) as usize).saturating_sub(1);
             }
@@ -218,7 +218,7 @@ pub fn gambits_tab(s: &mut Studio, ui: &mut egui::Ui) {
     ui.horizontal_top(|ui| {
         ui.allocate_ui_with_layout(egui::vec2(640.0, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(c["name"].as_str().unwrap_or("")).size(20.0).color(GOLD_LIGHT));
+                ui.label(RichText::new(c["name"].as_str().unwrap_or("")).size(14.0).color(GOLD_LIGHT));
                 ui.label(RichText::new(format!("level {}   ·   {} slots unlocked", c["level"], slots_unlocked)).color(MUTED));
             });
             ui.horizontal(|ui| {
@@ -264,7 +264,7 @@ pub fn gambits_tab(s: &mut Studio, ui: &mut egui::Ui) {
         }));
         ui.add_space(16.0);
         ui.allocate_ui_with_layout(egui::vec2(ui.available_width().min(560.0), 0.0), egui::Layout::top_down(egui::Align::Min), |ui| card(ui, |ui| {
-            ui.label(RichText::new("Auto-setup").size(20.0).color(GOLD_LIGHT));
+            ui.label(RichText::new("Auto-setup").size(14.0).color(GOLD_LIGHT));
             ui.label(RichText::new("Builds the best set each character can run now: only gambits you own, magicks and technicks they have learned, and items in the bag.").color(MUTED));
             ui.add_space(6.0);
             for (i, (key, desc)) in crate::gambits::PRESETS.iter().enumerate() {
@@ -301,7 +301,7 @@ fn title(k: &str) -> String {
     .to_string()
 }
 
-fn save_label(x: &Value) -> String {
+pub fn save_label(x: &Value) -> String {
     if let Some(e) = x["error"].as_str() {
         return format!("Save {}  ·  {}", x["slot"].as_str().unwrap_or("?"), if e.contains("older layout") { "older layout" } else { "unreadable" });
     }
@@ -324,13 +324,20 @@ pub fn save_picker(s: &mut Studio, ui: &mut egui::Ui) {
                     }
                 }
             });
-            let r = ui.add(egui::TextEdit::singleline(&mut s.gam.path).hint_text("or paste a save path").desired_width(280.0));
             if let Some(p) = pick {
                 s.gam.path = p;
                 load(s);
-            } else if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                load(s);
             }
+            // The full path holds the Windows user name, so it only shows while it is being typed.
+            ui.menu_button("Other file...", |ui| {
+                ui.label(RichText::new("Paste a save's full path and press Enter").color(MUTED));
+                let r = ui.add(egui::TextEdit::singleline(&mut s.gam.typed).hint_text("...\\FFXII_000").desired_width(420.0));
+                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !s.gam.typed.trim().is_empty() {
+                    s.gam.path = std::mem::take(&mut s.gam.typed).trim().trim_matches('"').to_string();
+                    load(s);
+                    ui.close();
+                }
+            });
             if ui.button("Reload").clicked() {
                 load(s);
             }

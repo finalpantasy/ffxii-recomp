@@ -31,6 +31,10 @@ impl Ctx {
         }
         Ok(self.data.as_ref().unwrap())
     }
+    fn game_data(&mut self) -> Result<(&mut Game, &crate::gamedata::Data), String> {
+        self.data()?;
+        Ok((self.game.as_mut().unwrap(), self.data.as_ref().unwrap()))
+    }
     fn game(&mut self) -> Result<&mut Game, String> {
         if self.game.is_none() {
             self.game = Some(Game::open(&self.vbf_path)?);
@@ -75,6 +79,17 @@ pub fn catalog() -> Vec<(&'static str, &'static str, Value)> {
         ("chest_maps", "Maps that have treasure chests, with how many each has and how many the mod changes.", s(json!({"mod": str_("mod id (optional)")}), &[])),
         ("map_chests", "The chests of one map as the mod has them: position in world units (x, z; orig_x, orig_z), spawn and gil chances, items.", s(json!({"map": str_("map name, e.g. gol_a01"), "mod": str_("mod id (optional)")}), &["map"])),
         ("chest_place", "Move or refill one chest in a mod: x, z (world units), spawn and gil_chance (%), items and armlet [2 items: name, hex id or none], reset: true starts from the original. Rewrites that map's chest patch only.", s(json!({"mod": str_("mod id"), "map": str_("map name"), "slot": json!({"type": "integer"}), "x": json!({"type": "number"}), "z": json!({"type": "number"}), "spawn": json!({"type": "integer"}), "gil_chance": json!({"type": "integer"}), "items": arr("two items"), "armlet": arr("two Diamond Armlet items"), "reset": json!({"type": "boolean"})}), &["mod", "map", "slot"])),
+        ("pack_records", "Raw records of one battle_pack section as hex, with ability names for section 14 (research).", s(json!({"section": {"type": "integer"}, "from": {"type": "integer"}, "count": {"type": "integer"}}), &["section"])),
+        ("tables", "The data tables Mod Studio shows as grids (key, label, columns).", s(json!({}), &[])),
+        ("table", "One data table merged from the game and the visible mods: each row's cells with vanilla value, merged value and which mods set it (blame).", s(json!({"table": str_("consumables, weapons, offhand, head, body, accessories or licenses"), "mods": arr("visible mod ids, lowest rank first (default: every enabled mod)")}), &["table"])),
+        ("formula", "Apply a column formula to a table in a mod, e.g. 'price *= 1.5 where attack > 40 and name ~ sword' (ops = *= += -= =?; conditions on columns, name, id). recs limits it to record numbers (a multi-select). Operation patches, folded into the mod's own earlier edit of each field.", s(json!({"mod": str_("mod id"), "table": str_("table key"), "expr": str_("formula"), "recs": json!({"type": "array", "items": {"type": "integer"}})}), &["mod", "table", "expr"])),
+        ("table_export", "Write a merged table as CSV or JSON (format csv|json) to path (default <mods root>/../ffxii-mod-studio/exports/<table>.<format>).", s(json!({"table": str_("table key"), "format": str_("csv or json"), "path": str_("file path")}), &["table"])),
+        ("table_import", "Read a CSV (id column plus column names) or JSON table and write a set line into the mod for every cell that differs from the merged value.", s(json!({"mod": str_("mod id"), "table": str_("table key"), "path": str_("file path")}), &["mod", "table", "path"])),
+        ("layers", "The mods as layers, lowest rank first: id, name, priority, enabled, patch and file counts.", s(json!({}), &[])),
+        ("mod_set", "Turn a mod on or off in game, or change its priority (rank), in its mod.ini.", s(json!({"mod": str_("mod id"), "enabled": json!({"type": "boolean"}), "priority": json!({"type": "integer"})}), &["mod"])),
+        ("diff", "Every data field the visible mods change, against vanilla: each layer's operation, the merged value, and conflicts (two mods setting one field differently, or shipping the same file).", s(json!({"mods": arr("visible mod ids (default: every enabled mod)")}), &[])),
+        ("snapshot", "Copy a mod folder (mod) or a save file (save) into Mod Studio's history before a change; returns the snapshot id that restore takes (undo).", s(json!({"mod": str_("mod id"), "save": str_("save path")}), &[])),
+        ("restore", "Put a snapshot back: the mod folder or save file returns to how it was when the snapshot was taken (undo and redo).", s(json!({"id": str_("snapshot id")}), &["id"])),
         ("balance", "Global balance multipliers in a mod, as percentages (100 = unchanged): enemy_hp, enemy_strength, xp, lp (a runtime Luau script, also adjustable in the launcher and in-game Mods menu) and prices (operation patches on shop prices). Omitted values keep the mod's current ones; show: true only reads them.", s(json!({"mod": str_("mod id"), "show": json!({"type": "boolean"}), "enemy_hp": json!({"type": "integer"}), "enemy_strength": json!({"type": "integer"}), "xp": json!({"type": "integer"}), "lp": json!({"type": "integer"}), "prices": json!({"type": "integer"})}), &["mod"])),
         ("archive_find", "Search the archive for a byte pattern (research: where does the game keep this data?). Returns file and offset of each hit.", s(json!({"hex": str_("bytes as hex, spaces allowed"), "glob": str_("archive path glob (default ps2data/image/ff12/*)"), "limit": json!({"type": "integer"})}), &["hex"])),
     ]
@@ -428,6 +443,7 @@ pub fn call(ctx: &mut Ctx, op: &str, a: &Value) -> Result<Value, String> {
         }
         "boards_list" | "board_show" | "board_edit" | "license_cost" => board_op(ctx, op, a),
         "balance" => balance_op(ctx, a),
+        "pack_records" | "tables" | "snapshot" | "restore"| "table" | "formula" | "table_export" | "table_import" | "layers" | "mod_set" | "diff" => layer_op(ctx, op, a),
         "chest_maps" | "map_chests" | "chest_place" => placement_op(ctx, op, a),
         "equip_set" => {
             let mut s = crate::save::SaveFile::open(std::path::Path::new(&need("save")?))?;
@@ -973,6 +989,154 @@ fn placement_op(ctx: &mut Ctx, op: &str, a: &Value) -> Result<Value, String> {
             j["x"] = json!(c.x as f64 / 10.0);
             j["z"] = json!(c.z as f64 / 10.0);
             Ok(json!({"mod": m, "map": map.map, "chest": j, "patch_files": w.0, "skipped": w.2}))
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn studio_dir(ctx: &Ctx) -> Result<std::path::PathBuf, String> {
+    let root = ctx.mods()?.root;
+    let base = std::path::absolute(&root).unwrap_or(root);
+    Ok(base.parent().map(|p| p.join("ffxii-mod-studio")).unwrap_or_else(|| std::path::PathBuf::from("ffxii-mod-studio")))
+}
+
+fn layer_op(ctx: &mut Ctx, op: &str, a: &Value) -> Result<Value, String> {
+    use crate::layers;
+    let visible: Option<Vec<String>> = a.get("mods").and_then(Value::as_array).map(|v| v.iter().filter_map(|x| x.as_str().map(str::to_string)).collect());
+    let s = |k: &str| a.get(k).and_then(Value::as_str).map(str::to_string);
+    let rows_of = |ctx: &mut Ctx, key: &str| -> Result<Vec<layers::Row>, String> {
+        let mods = ctx.mods()?;
+        let (g, data) = ctx.game_data()?;
+        layers::merged(g, data, &mods, key, visible.as_deref())
+    };
+    let write = |ctx: &mut Ctx, m: &str, key: &str, rows: &[layers::Row], lines: Vec<String>| -> Result<usize, String> {
+        let t = layers::table(key)?;
+        let mods = ctx.mods()?;
+        mods.ensure(m, None, Some("gameplay"), None)?;
+        let targets = crate::items::pack_targets(ctx.game()?);
+        let first = targets.first().cloned().unwrap_or_default();
+        let folded: Vec<String> = lines
+            .iter()
+            .map(|l| {
+                let o = layers::parse_line(l).unwrap();
+                let col = t.4.iter().find(|c| c.off == o.off).unwrap();
+                let merged = rows.iter().find(|r| r.rec == o.rec).and_then(|r| t.4.iter().position(|c| c.off == o.off).map(|k| r.cells[k].value)).unwrap_or(0);
+                layers::fold(layers::own_op(&mods, m, &first, &crate::modfs::line_key(l)).as_ref(), l, merged, col.ty)
+            })
+            .collect();
+        for t in &targets {
+            mods.set_patch_lines(m, t, &folded)?;
+        }
+        Ok(folded.len())
+    };
+    match op {
+        "pack_records" => {
+            let sec = a["section"].as_u64().ok_or("section is needed")? as usize;
+            let (from, n) = (a["from"].as_u64().unwrap_or(0) as usize, a["count"].as_u64().unwrap_or(64) as usize);
+            let (g, data) = ctx.game_data()?;
+            let secs = g.pack()?;
+            let s = secs.get(sec).ok_or_else(|| format!("no section {sec} (0-{})", secs.len() - 1))?;
+            let (start, count, size) = crate::game::st2e(s).ok_or("that section is not a record table")?;
+            let rows: Vec<Value> = (from..count.min(from + n))
+                .map(|r| json!({"rec": r, "name": if sec == 14 { data.action_name(r as u16) } else { String::new() }, "hex": s[start + r * size..start + (r + 1) * size].iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ")}))
+                .collect();
+            Ok(json!({"section": sec, "records": count, "size": size, "rows": rows}))
+        }
+        "tables" => Ok(Value::Array(
+            layers::TABLES.iter().map(|t| json!({"table": t.0, "label": t.1, "section": t.2, "columns": t.4.iter().map(|c| c.name).collect::<Vec<_>>()})).collect(),
+        )),
+        "table" => {
+            let key = s("table").ok_or("table is required")?;
+            let rows = rows_of(ctx, &key)?;
+            Ok(layers::rows_json(&key, &rows))
+        }
+        "formula" => {
+            let (m, key, expr) = (s("mod").ok_or("mod is required")?, s("table").ok_or("table is required")?, s("expr").ok_or("expr is required")?);
+            let f = layers::parse_formula(&expr)?;
+            let recs: Option<Vec<usize>> = a.get("recs").and_then(Value::as_array).map(|v| v.iter().filter_map(|x| x.as_u64().map(|x| x as usize)).collect());
+            let rows = rows_of(ctx, &key)?;
+            let lines = layers::formula_lines(&key, &rows, &f, recs.as_deref())?;
+            if lines.is_empty() {
+                return Ok(json!({"mod": m, "table": key, "matched": 0, "lines": 0}));
+            }
+            let n = write(ctx, &m, &key, &rows, lines)?;
+            Ok(json!({"mod": m, "table": key, "matched": n, "lines": n}))
+        }
+        "table_export" => {
+            let key = s("table").ok_or("table is required")?;
+            let fmt = s("format").unwrap_or_else(|| "csv".into());
+            let rows = rows_of(ctx, &key)?;
+            let text = if fmt == "json" { serde_json::to_string_pretty(&layers::rows_json(&key, &rows)).unwrap() } else { layers::csv(&key, &rows) };
+            let path = match s("path") {
+                Some(p) => std::path::PathBuf::from(p),
+                None => studio_dir(ctx)?.join("exports").join(format!("{key}.{fmt}")),
+            };
+            if let Some(d) = path.parent() {
+                std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+            Ok(json!({"table": key, "rows": rows.len(), "path": path.display().to_string()}))
+        }
+        "table_import" => {
+            let (m, key, path) = (s("mod").ok_or("mod is required")?, s("table").ok_or("table is required")?, s("path").ok_or("path is required")?);
+            let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+            let rows = rows_of(ctx, &key)?;
+            let lines = layers::import_lines(&key, &rows, &text)?;
+            let n = if lines.is_empty() { 0 } else { write(ctx, &m, &key, &rows, lines)? };
+            Ok(json!({"mod": m, "table": key, "changed_cells": n}))
+        }
+        "layers" => {
+            let mods = ctx.mods()?;
+            let target = crate::items::pack_targets(ctx.game()?).into_iter().next().unwrap_or_default();
+            Ok(Value::Array(
+                layers::layers(&mods)
+                    .iter()
+                    .map(|l| {
+                        let patches = layers::walk(&l.dir.join("patch")).len();
+                        let files = layers::walk(&l.dir.join("files")).len();
+                        let data_lines = std::fs::read_to_string(l.dir.join("patch").join(format!("{target}.txt"))).map(|s| s.lines().filter(|x| layers::parse_line(x).is_some()).count()).unwrap_or(0);
+                        let ini = std::fs::read_to_string(l.dir.join("mod.ini")).unwrap_or_default();
+                        let scripts = ini.lines().any(|x| x.trim_start().starts_with("scripts"));
+                        json!({"id": l.id, "name": l.name, "priority": l.priority, "enabled": l.enabled, "patch_files": patches, "files": files, "data_lines": data_lines, "scripts": scripts})
+                    })
+                    .collect(),
+            ))
+        }
+        "mod_set" => {
+            let m = s("mod").ok_or("mod is required")?;
+            let d = ctx.mods()?.require(&m)?;
+            if let Some(e) = a.get("enabled").and_then(Value::as_bool) {
+                layers::set_ini(&d, "enabled", if e { "true" } else { "false" })?;
+            }
+            if let Some(p) = a.get("priority").and_then(Value::as_i64) {
+                layers::set_ini(&d, "priority", &p.to_string())?;
+            }
+            Ok(json!({"mod": m, "enabled": a.get("enabled"), "priority": a.get("priority")}))
+        }
+        "snapshot" => {
+            let hist = studio_dir(ctx)?.join("history");
+            let target = match (s("mod"), s("save")) {
+                (Some(m), _) => {
+                    if !crate::modfs::valid_id(&m) {
+                        return Err(format!("bad mod id '{m}'"));
+                    }
+                    ctx.mods()?.root.join(m)
+                }
+                (None, Some(p)) => std::path::PathBuf::from(p),
+                _ => return Err("mod or save is required".into()),
+            };
+            let id = layers::snapshot(&hist, &target)?;
+            Ok(json!({"id": id, "target": target.display().to_string()}))
+        }
+        "restore" => {
+            let id = s("id").ok_or("id is required")?;
+            let t = layers::restore(&studio_dir(ctx)?.join("history"), &id)?;
+            Ok(json!({"id": id, "restored": t}))
+        }
+        "diff" => {
+            let mods = ctx.mods()?;
+            let (g, data) = ctx.game_data()?;
+            layers::diff(g, data, &mods, visible.as_deref())
         }
         _ => unreachable!(),
     }

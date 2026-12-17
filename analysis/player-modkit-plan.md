@@ -113,11 +113,10 @@ Closed on 2026-12-17 (hidden, muted runs; evidence in `A:/AI/ffxii-win/modkit/li
   lock (`src/text_mods.cpp`, `src/vbf_reader.cpp`; `FFXII_MERGE_THREADS=1` for serial A/B). The merge
   alone fell from 1.26 s to 0.23 s with byte-identical output (`tests/text_merge_bench.cpp`), and the
   whole `--mods-list` run to 1.4 s; the rest is scanning the files and opening the archive.
-- Technick and gambit names are not decoded (shown as `technick 40xx`).
 
 ## Mod Studio (desktop app, 2026-12-17)
 
-`ffxii-mod.exe` with no arguments (or `ffxii-mod gui`) opens FFXII Mod Studio, an egui/eframe window in the launcher's frosted-glass style with the crystal accent. The CLI, `mcp` and `serve` are unchanged. Installed next to `FFXII_TZA.exe`, it reads that folder's VBF and writes to `<exe dir>/mods`. Every action runs an existing op on a worker thread, so the AI and MCP can do the same things.
+`ffxii-mod.exe` with no arguments (or `ffxii-mod gui`) opens FFXII Mod Studio, an egui/eframe editor (see "Editor shell" below). The CLI, `mcp` and `serve` are unchanged. Installed next to `FFXII_TZA.exe`, it reads that folder's VBF and writes to `<exe dir>/mods`. Every action runs an existing op on a worker thread, so the AI and MCP can do the same things.
 
 - Items, Shops, Randomizer tabs: `item_set`, `shop_edit`, `randomize` (lock-out check included). Shops now name gambits (section 7 names) and technicks (action names 0x9E+n).
 - Gambits tab: pick a save (`save_list`), pick a character and set, edit 12 slots with condition and action pickers (`gambit_options`), Save (`gambit_set`). Auto-setup presets (Best performance, Cover every angle, Healer, Damage, Items only) fill the editor through `gambit_auto` (preview unless `write: true`). Writes refuse condition/action pairs whose target types do not match (0x327A10 check), back up the save to `<save>.<yyyymmdd-hhmmss>.bak`, and re-encrypt with a decode-back check.
@@ -128,12 +127,22 @@ Closed on 2026-12-17 (hidden, muted runs; evidence in `A:/AI/ffxii-win/modkit/li
 - Balancer tab (`balance`): foe stats are per area (`plan_map/<area>/area/<area>.ard`), so whole-file data patches would mean hundreds of copies. The op writes a Luau mod instead: hooks on 0x2F8BB0 (EXP per kill) and 0x2F90C0 (LP per kill) scale the return; a hook on actor init 0x23A570 scales the loaded foe tables (st2e at globals 0x2EBF148 base and 0x2EBF140 per-level, records 0x38: +0x20 max HP, +0x26 STR, +0x27 MAG, +0x2B attack, +0x2F LP, +0x30 gil (0 everywhere), +0x34 EXP) once per load, remembering what it wrote. The four runtime values are `setting =` sliders, so the launcher and in-game Mods menu change them too. Shop prices are `*=` lines on sections 13 (+0x12) and 18 (+0x0A). Verified in Golmore: base HP 1573 -> 787 and per-level 120 -> 60 at 50%, a kill gave each member 813 EXP (271 unscaled) at 300% and 3 LP (1) at 250%. Not done: enemy damage directly (strength scaling instead), drop rates.
 - Placement tab (`chest_maps`, `map_chests`, `chest_place`): chest records hold x, z in tenths of a world unit; `chest_place` rewrites only that map's chest patch (the randomizer still replaces all of them). Verified in Golmore (gol_a01 is map 0x1BF): chest 3 moved to (64.5, 62.7) with spawn 100% stood exactly there as talk object #18, and opening it gave a Potion. Not done: adding new chests (the table size is fixed), NPCs and enemies.
 - Open: older 321,168-byte saves (Steam 011-030) are still refused by the save tabs.
-- Open: the technick id mapping (0x4000+n = action 0x9E+n) is inferred from three known pairs; ability MP cost is not located yet.
+- Open: the technick id mapping (0x4000+n = action 0x9E+n) is inferred from three known pairs.
+
+## Editor shell (2026-12-17)
+
+- Layout after Spira Studio: top bar (Play/Edit/Review, Simple/Pro, active mod, tools, Undo/Redo/Compare/Save), icon rail (Data, Saves, Board, World, Mods, AI) with a searchable outliner, work surface, inspector with the layer stack, and a deck (Ask, History, Diff, Actions) over a status strip. Theme in `src/theme.rs`, shell in `gui.rs`, grids and inspector in `gui_grid.rs`, deck, layers, palette and Simple mode in `gui_deck.rs`.
+- Data model in `src/layers.rs`: each table is the game's table plus every enabled mod's patch lines, merged in the same order as the runtime (highest rank wins a plain set, `=?` only on the original value, relative operations lowest rank first), with the mods behind each cell. Ops: `tables`, `table`, `formula`, `table_export`, `table_import`, `layers`, `mod_set`, `diff`, `snapshot`, `restore`, `pack_records`.
+- Edits are patch lines in the active mod. A change first copies the mod folder or save to `<mods root>/../ffxii-mod-studio/history`, and one batch (replace, action, prompt) is one undo step per mod or save. Recorded actions are JSON files in `ffxii-mod-studio/actions`.
+- The Ask bar is a local phrase parser, not a language model: plain changes, formulas, ops, `replace price *= 2 where name ~ potion`, `record`, `stop`, `play NAME`, `undo`, `redo`. AI clients use the same ops through MCP.
+- The live view (Play mode) shows frames from a running game through the dev port (`FFXII_DEVPORT`, default 7750); checked against a hidden run.
+- Ability records (battle_pack section 14, 0x3C bytes, 543 records by action id; magicks 0x00-0x50, technicks 0x9E-0xB5): +0x5 hit, +0x6 radius, +0x8 effect type, +0xA MP, +0xC target bits, +0x10 power, +0x12 chance %, +0x13 element bits, +0x18 status mask. Checked in game for MP: with `p 14 r 0 0xa u8 *= 3` the loaded table held 24 for Cure (8) and a character with every license paid 16, while the untouched 8 MP magicks cost 5 (`modkit/live-mag1`). Power matches known values; the other fields are read from the data only.
+- Not done: enemies as a table (stats are per area, so the Balancer changes them at runtime), and older saves are refused.
 
 ## Next slices
 
 1. Item and data editing:
-   - Name more fields (equipment effects, elements, statuses), consumables, magick and technick costs,
+   - Name more fields (equipment effects, elements, statuses), consumables,
      enemy stats (`game-data-tables.md`).
    - Add `item_add` on unused records.
    - Text edits through `patch/*.txt` key lines.
