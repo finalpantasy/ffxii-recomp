@@ -210,7 +210,7 @@ fn write_png(path: &Path, w: usize, h: usize, rgba: &[u8], alpha: bool) -> Resul
     }
 }
 
-fn read_png(path: &Path) -> Result<(usize, usize, Vec<u8>), String> {
+pub fn read_png(path: &Path) -> Result<(usize, usize, Vec<u8>), String> {
     let f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut dec = png::Decoder::new(std::io::BufReader::new(f));
     dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
@@ -289,6 +289,9 @@ pub const HELP: &str = "phyre <info|png|pack|verify> ...
   pack <png> <template.dds.phyre> <out.dds.phyre>
                                      same-size PNG to texture, header from the template; unchanged PNG
                                      reproduces the template byte for byte, edited ones regenerate all mips
+  masters <original root> <masters dir> [--all]
+                                     writes missing <masters>/cNNNN/<base>/legacy_color.png (--all: also legacy_normal.png and
+                                     legacy_spec.png); never overwrites an existing file
   verify <file|dir>...               PNG round trip must be byte-identical; also reports whether a
                                      regenerated mip chain matches the original's";
 
@@ -334,6 +337,35 @@ pub fn run(args: &[String]) -> Result<String, String> {
                 n += 1;
             }
             Ok(format!("{n} PNG written to {outp}\n"))
+        }
+        "masters" => {
+            let mut pos = Vec::new();
+            let mut all = false;
+            for a in rest {
+                if a == "--all" { all = true } else { pos.push(a.clone()) }
+            }
+            let [orig, mdir] = &pos[..] else { return Err("phyre masters <original root> <masters dir> [--all]".into()) };
+            let (mut made, mut kept, mut skipped) = (0, 0, 0);
+            for (f, _) in expand(std::slice::from_ref(orig), ".dds.phyre")? {
+                let name = f.file_name().unwrap().to_string_lossy().into_owned();
+                let base = name.trim_end_matches(".dds.phyre");
+                let (cbase, out) = if let Some(b) = base.strip_suffix("_n") { (b, "legacy_normal.png") }
+                    else if let Some(b) = base.strip_suffix("_spec") { (b, "legacy_spec.png") }
+                    else if base.ends_with("_diffusecorrection") { skipped += 1; continue }
+                    else { (base, "legacy_color.png") };
+                if out != "legacy_color.png" && !all { skipped += 1; continue }
+                let norm = f.to_string_lossy().replace('\\', "/");
+                let Some(chr) = norm.split('/').rev().nth(2) else { continue };
+                if !(chr.len() == 5 && chr.starts_with('c')) { skipped += 1; continue }
+                let target = Path::new(mdir).join(chr).join(cbase).join(out);
+                if target.exists() { kept += 1; continue }
+                let d = std::fs::read(&f).map_err(|e| e.to_string())?;
+                let m = parse(&d).map_err(|e| format!("{}: {e}", f.display()))?;
+                let rgba = decode0(&m, &d).map_err(|e| format!("{}: {e}", f.display()))?;
+                write_png(&target, m.w, m.h, &rgba, m.fmt == "ARGB8")?;
+                made += 1;
+            }
+            Ok(format!("{made} legacy PNGs written, {kept} already present (never overwritten), {skipped} skipped\n"))
         }
         "pack" => {
             let [png_p, tpl, outp] = rest else { return Err("phyre pack <png> <template> <out>".into()) };

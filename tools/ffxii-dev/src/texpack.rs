@@ -18,7 +18,7 @@ pub const HELP: &str = "texpack <master.png> <original.dds.phyre> --mod <mod dir
 texpack --masters <dir> --orig <original root> --mod <mod dir> [--srgb] [--bc7-normal]
   Whole-folder mode: <masters>/<cNNNN>/<base>/legacy_color.png (and normal.png, spec.png) are packed for
   <orig>/**/<cNNNN>/tex/<base>.dds.phyre (and <base>_n / <base>_spec). Existing outputs newer than their
-  PNG are skipped.
+  PNG are skipped, as are color masters identical to the original.
 Options: --init-mod <id> writes <mod>/mod.ini (id, name, version, priority 10, enabled 1) if missing.
 FFXII_TEXCONV overrides the texconv.exe path.";
 
@@ -113,7 +113,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
     }
     if let Some(m) = masters {
         let orig = PathBuf::from(orig.ok_or("texpack: --orig <original root> is required with --masters")?);
-        let (mut done, mut skipped, mut missing) = (0, 0, Vec::new());
+        let (mut done, mut skipped, mut unchanged, mut missing) = (0, 0, 0, Vec::new());
         let mut chars: Vec<_> = std::fs::read_dir(&m).map_err(|e| format!("{m}: {e}"))?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
         chars.sort();
         for cdir in chars {
@@ -142,12 +142,21 @@ pub fn run(args: &[String]) -> Result<String, String> {
                         skipped += 1;
                         continue;
                     }
+                    if k == "color" {
+                        let t = std::fs::read(&ph).map_err(|e| e.to_string())?;
+                        if let Ok((w, h, px)) = crate::phyre::read_png(&src) {
+                            if let Ok((_, true)) = crate::phyre::pack_bytes(&t, w, h, &px) {
+                                unchanged += 1;
+                                continue;
+                            }
+                        }
+                    }
                     pack_one(&src, &ph, &modroot, Some(k), &o)?;
                     done += 1;
                 }
             }
         }
-        out.push_str(&format!("{done} textures packed, {skipped} up to date, {} without an original\n", missing.len()));
+        out.push_str(&format!("{done} textures packed, {skipped} up to date, {unchanged} unchanged from the original (not packed), {} without an original\n", missing.len()));
         for m in missing.iter().take(8) {
             out.push_str(&format!("  no original for {m}\n"));
         }
