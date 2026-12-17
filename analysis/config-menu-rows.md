@@ -176,3 +176,21 @@ better than the sharp ones, so Soft + Ultra is the suggested high-end setting. S
 `menu_command.bin` and `help_menu.bin` are loaded at boot by the request runner 0x1A0CF0 into a buffer whose size (request +0x110) is preset to the original file size rounded up (0x16C0 for the English menu_command, 5,800 bytes). The mods Read hook clamps to that length, so a rebuilt file that is longer loses its tail, and strings past the buffer read the next heap block ("Graphical Qua" plus garbage). `St2Build` now falls back to a compact layout (shared tails and duplicates) when the normal layout is too long, and `fps_menu.cpp` `RebuildFitting` drops replacements from a fixed order until the file fits, logging each one it leaves as in the game. English menu_command now rebuilds to 5,788 bytes; help_menu cannot fit any of the six added help lines, so those stay as in the game. A cleaner fix would find the requester that presets +0x110 and enlarge it.
 
 Heap-served text (2026-12-16): `RebuildFitting` no longer loses the strings it drops. Each dropped key goes to `config_rows::ServeText(table, key, text)`, which encodes the text, allocates it on the guest process heap and records it. `PatchResidentText()` then rewrites that string's u32 offset slot (relative to the base at 0x1F83530; table header 0x2F973C0 + 8t, presence 0x2EC3D80 + 8t) so it points at the heap copy. It runs at BuildPage, at the GetWrap hook and every frame from the FOV frame hook, because the tables can reload. The base u64 reads 0 in the recomp, so the offsets are plain guest addresses and a served string must sit below 4 GB (it logs "out of the text base's reach" otherwise); an early check that skipped a zero base left the labels blank in run pcf1. In the desert runs pb0-pb20 the English menu_command served `s 243` and `s 239` from the heap, and help_menu served all eight added help lines, which were missing before. Run pcf2 shows the Black Bars and Character Shading labels and the Character Shading help line.
+
+## Minimum and Maximum at the ends of quality ladders (2026-12-17)
+Owner rule: every quality ladder tops out at the same word, so the highest step of a word ladder
+reads "Maximum" and its lowest step "Minimum". An "Off" choice stays "Off"; then the lowest real
+level is the one named Minimum. Number choices (16x, 200%, 240 FPS, MSAA 8x) keep their numbers.
+- Graphical Quality (row 1): Minimum, Medium, Maximum (game values Low, Medium, High).
+- Water Shader (row 0xD): Minimum, Maximum (Low, High).
+- Shadows (row 0xF): Minimum (256 x 256), Low, Medium, High, Maximum (4096 x 4096); was Lowest/Ultra.
+- Character Shading (main page): Off, On, Maximum; label `s 230` (empty in retail
+  `menu_command.bin`, checked by reading the US file's string table: `s 225`-`s 242` are empty),
+  served like the other added strings. The retail "High" (`s 291`) is left alone, since the
+  Shadows row still uses it for a middle step.
+- Done in the value-text hook 0x23B530 (`TierWord` in `src/config_rows.cpp`), so the game,
+  ini and CLI values are unchanged. Words follow `FFXII_LANGUAGE` (Minimale/Maximale,
+  Minimal/Maximal, Mínima/Máxima, Minima/Massima). The launcher's shadow names and top preset
+  read Minimum/Maximum too.
+Verified (hidden, muted, runs mx1/mx2): Graphical Quality Minimum and Maximum, Water Shader
+Maximum, Shadows Maximum (4096 x 4096), Character Shading Maximum; no FATAL.

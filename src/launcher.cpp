@@ -179,7 +179,7 @@ constexpr const char* kVsyncKeys[] = {"Off", "On", "Adaptive"};
 constexpr const char* kAnisoKeys[] = {"1", "2", "4", "8", "16"};
 constexpr const char* kAnisoNames[] = {"Off", "2x", "4x", "8x", "16x"};
 constexpr const char* kDofNames[] = {"Off", "Scenes", "Subtle", "On"};
-constexpr const char* kShadowNames[] = {"Lowest", "Low", "Medium", "High", "Ultra"};
+constexpr const char* kShadowNames[] = {"Minimum", "Low", "Medium", "High", "Maximum"};
 // ShadowSharpness values 0-3 in menu order Soft, Original, Sharp, Hard.
 constexpr int kSharpOrder[] = {3, 0, 1, 2};
 constexpr const char* kSharpNames[] = {"Soft", "Original", "Sharp", "Hard"};
@@ -1223,7 +1223,7 @@ constexpr Preset kPresets[] = {
     {"Performance", "Older PCs and laptops", 1, 0, 0, 0, 2, false, false, false},
     {"Balanced", "Most PCs", 2, 1, 1, 1, 3, true, true, true},
     {"High", "Fast graphics cards", 3, 2, 1, 1, 4, true, true, true},
-    {"Ultra", "Twice the shadow detail", 4, 3, 1, 2, 4, true, true, true},
+    {"Maximum", "Twice the shadow detail", 4, 3, 1, 2, 4, true, true, true},
 };
 
 bool IsPreset(const Options& o, const Preset& p) {

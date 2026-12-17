@@ -256,13 +256,13 @@ int Overlay() {
 // Value labels the recomp writes itself, in the game's text language. The language comes
 // from Steam's language string, which SwARc steam.cpp takes from FFXII_LANGUAGE (english
 // when unset), so the same switch picks these.
-struct ValueWords { const char *lang, *on, *off, *sharpen, *lowest, *ultra, *story, *subtle; };
+struct ValueWords { const char *lang, *on, *off, *sharpen, *minimum, *maximum, *story, *subtle; };
 const ValueWords& Words() {
-  static const ValueWords kW[] = {{"english", "On", "Off", "Sharpen", "Lowest", "Ultra", "Story Scenes", "Subtle"},
-                                  {"french", "Oui", "Non", "Netteté", "Minimale", "Ultra", "Scènes", "Léger"},
-                                  {"german", "an", "aus", "Schärfe", "Minimal", "Ultra", "Szenen", "Leicht"},
-                                  {"spanish", "Sí", "No", "Nitidez", "Mínima", "Ultra", "Escenas", "Suave"},
-                                  {"italian", "On", "Off", "Nitidezza", "Minima", "Ultra", "Scene", "Leggero"}};
+  static const ValueWords kW[] = {{"english", "On", "Off", "Sharpen", "Minimum", "Maximum", "Story Scenes", "Subtle"},
+                                  {"french", "Oui", "Non", "Netteté", "Minimale", "Maximale", "Scènes", "Léger"},
+                                  {"german", "an", "aus", "Schärfe", "Minimal", "Maximal", "Szenen", "Leicht"},
+                                  {"spanish", "Sí", "No", "Nitidez", "Mínima", "Máxima", "Escenas", "Suave"},
+                                  {"italian", "On", "Off", "Nitidezza", "Minima", "Massima", "Scene", "Leggero"}};
   static const ValueWords* w = [] {
     const char* l = std::getenv("FFXII_LANGUAGE");
     for (const ValueWords& x : kW)
@@ -438,7 +438,7 @@ void BuildPage(Ctx& c) {
   // The page greys the widget in slot 4 (the old Display Adapter row) by sending the event at
   // 0x914CB0 when there is one adapter; make that event the enable event (0x914CC0).
   std::memcpy(recomp::g_guest_base + 0x914CB0, recomp::g_guest_base + 0x914CC0, 16);
-  // Shadows row: Lowest and Ultra around the retail Low/Medium/High (see ShadowDisplay).
+  // Shadows row: Minimum and Maximum around the retail Low/Medium/High (see ShadowDisplay).
   *Guest32(kChoiceTable + 36ull * kShadowRow) = 5;
   // Post-Process AA row: the retail FXAA/SMAA 1x, then each with sharpening.
   *Guest32(kChoiceTable + 36ull * kAaRow) = 4;
@@ -558,6 +558,18 @@ void Set(Ctx& c) {
   c.rsp += 8;
 }
 
+// Retail quality rows whose ends are renamed: Graphical Quality (Low, Medium, High) and
+// Water Shader (Low, High). Off-style choices are never renamed; only word ladders are.
+constexpr uint32_t kQualityRow = 0x1, kWaterRow = 0xD;
+const char* TierWord(uint32_t row, int v) {
+  const int n = int(*Guest32(kChoiceTable + 36ull * row));
+  if (n < 2) return nullptr;
+  const int top = row == kQualityRow ? 2 : n - 1;  // Graphical Quality may end in Custom
+  if (v == 0) return Words().minimum;
+  if (v == top) return Words().maximum;
+  return nullptr;
+}
+
 void Text(Ctx& c) {
   const Row* r = Find(uint32_t(c.ecx));
   std::string label;
@@ -568,7 +580,10 @@ void Text(Ctx& c) {
       c.rdx = uint32_t(d - 1);
       return g_text(c);
     }
-    label = std::string(d == 0 ? Words().lowest : Words().ultra) + (d == 0 ? " (256 x 256)" : " (4096 x 4096)");
+    label = std::string(d == 0 ? Words().minimum : Words().maximum) + (d == 0 ? " (256 x 256)" : " (4096 x 4096)");
+  } else if ((uint32_t(c.ecx) == kQualityRow || uint32_t(c.ecx) == kWaterRow) && TierWord(uint32_t(c.ecx), int(c.edx))) {
+    // The lowest and highest steps of a quality ladder read Minimum and Maximum on every row.
+    label = TierWord(uint32_t(c.ecx), int(c.edx));
   } else if (uint32_t(c.ecx) == kDofRow) {
     const int d = int(c.edx);
     if (d == 0 || d == 3) {
@@ -1259,7 +1274,7 @@ bool PatchMainRecords() {
   PutEntry(Guest(bars2 + 4), 0x3F, 1057, kBarsHelp);   // On
   PutEntry(Guest(bars2 + 10), 0x3F, 1058, kBarsHelp);  // Off
   std::memcpy(Guest(kMainTable + 8ull * kBarsRow), &bars2, 8);
-  // Character Shading: Off (the original shaders), On, High (retail "High", s 291).
+  // Character Shading: Off (the original shaders), On, Maximum (s 230, empty in retail).
   const uint64_t pbr2 = recomp::HeapAllocProcess(4 + 6 * 3, true);
   if (!pbr2) return false;
   std::memcpy(Guest(pbr2), Guest(pbr), 2);
@@ -1269,7 +1284,7 @@ bool PatchMainRecords() {
   std::memcpy(Guest(pbr2 + 2), &np, 2);
   PutEntry(Guest(pbr2 + 4), 0x3F, 1058, kPbrHelp);   // Off
   PutEntry(Guest(pbr2 + 10), 0x3F, 1057, kPbrHelp);  // On
-  PutEntry(Guest(pbr2 + 16), 0x3F, 1291, kPbrHelp);  // High
+  PutEntry(Guest(pbr2 + 16), 0x3F, 1230, kPbrHelp);  // Maximum
   std::memcpy(Guest(kMainTable + 8ull * kPbrRow), &pbr2, 8);
   for (int i = 0; i < 3; i++) {
     const uint64_t r = dst[i];
@@ -1341,7 +1356,7 @@ text::Replacements MenuStrings(const std::string& lang) {
                           {"s 235", "100%"}, {"s 236", "115%"}, {"s 237", "130%"}, {"s 238", "150%"},
                           {"s 242", "Shadow Sharpness"}, {"s 231", "Soft"}, {"s 232", "Original"}, {"s 233", "Sharp"},
                           {"s 234", "Hard"}, {"s 243", "Cinematic Black Bars"},
-                          {"s 239", "Character Shading"}};
+                          {"s 239", "Character Shading"}, {"s 230", "Maximum"}};
   // Row labels stay within about 21 characters, the width of "Speed Mode Multiplier".
   // Only accented letters the game's font is known to have (analysis/formats/text.md).
   struct L {
@@ -1372,6 +1387,9 @@ text::Replacements MenuStrings(const std::string& lang) {
       r["s 243"] = l.bars;
       r["s 239"] = l.pbr;
     }
+  static const std::pair<const char*, const char*> kMax[] = {{"fr", "Maximum"}, {"de", "Maximal"}, {"es", "Máximo"}, {"it", "Massimo"}};
+  for (const auto& m : kMax)
+    if (lang == m.first) r["s 230"] = m.second;
   return r;
 }
 
