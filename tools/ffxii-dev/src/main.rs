@@ -13,6 +13,7 @@ mod texcheck;
 mod classic;
 mod datadiff;
 mod nexus;
+mod hookpoints;
 mod textfmt;
 mod vbf;
 mod pbrmaps;
@@ -65,6 +66,8 @@ Frame capture (offline, no game needed):
   pbrmaps <original root> --mod DIR [--masters DIR] [--only cNNNN]  generate <HASH>_orm.dds and <HASH>_h.dds companion maps for the character PBR shader
   datadiff <orig> <mod> [-o patch.txt] [--verify] | --dir <orig root|vbf> <mod root> -o OUT  turn whole-file data mods into patch lines
   classic build <Past .zip or folder> <mods dir> [--vbf P] [--force]  build the Classic rules mod from the player's own copy of The Insurgent's Past
+  hookpoints build                                       write analysis/maps/hookpoints.tsv (every hookable point)
+  hooks search <text> | info <VA> | list --kind K | add <VA> <name> [--why T] [--dry-run] [--relift]  find hook points; add a probe to lifter.manifest
   nexus import <mod .zip or folder> <mods dir> [--vbf P] [--all] [--force]  turn a downloaded External File Loader mod into mod folders (Lua kept under legacy-lua/, not run)
   texdiff <name> --mods DIR [scenario flags]  run a scenario without and with a mods folder, diff the shots
   texpack <png> <orig.dds.phyre> --mod DIR | --masters DIR --orig DIR --mod DIR  pack a texture mod (texpack --help)
@@ -686,6 +689,8 @@ fn main() {
         "datadiff" => datadiff::run(&args),
         "classic" => classic::run(&args),
         "nexus" => nexus::run(&args),
+        "hookpoints" if args.first().map(|s| s.as_str()) == Some("build") => hookpoints::run_build(&args[1..]),
+        "hooks" => hookpoints::run_hooks(&args),
         "bench" => bench::run(port, &args),
         "vbf-extract" if args.len() >= 2 => {
             let v = args.get(2).map(|s| s.as_str()).unwrap_or(datadiff::DEFAULT_VBF);
