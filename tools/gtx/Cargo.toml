@@ -21,6 +21,7 @@ gtx-oracle-fuzz = { path = "crates/oracle-fuzz" }
 gtx-symbols = { path = "crates/symbols" }
 gtx-importwatch = { path = "crates/importwatch" }
 gtx-framegraph = { path = "crates/framegraph" }
+gtx-assetlab = { path = "crates/assetlab" }
 
 [profile.release]
 opt-level = 3

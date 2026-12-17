@@ -1,0 +1,11 @@
+{
+  "name": "spira",
+  "_note": "Example only: put Spira's own converter commands here. Each converter is two argv lists; {in}, {out} and {template} (the original file) are replaced. A converter passes when 'to' then 'from' returns the original bytes.",
+  "assetlab": {
+    "converters": [
+      {"ext": ".png", "name": "png-to-ktx2 and back (example)",
+       "to": ["A:/dev/spira/studio/tools/game/png2ktx2", "{in}", "{out}"], "to_ext": ".ktx2",
+       "from": ["A:/dev/spira/studio/tools/game/ktx22png", "{in}", "{out}", "--template", "{template}"]}
+    ]
+  }
+}
