@@ -22,23 +22,11 @@ gtx-symbols = { path = "crates/symbols" }
 gtx-importwatch = { path = "crates/importwatch" }
 gtx-recompkit = { path = "crates/recompkit" }
 gtx-framegraph = { path = "crates/framegraph" }
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
 gtx-farm = { path = "crates/farm" }
-=======
 gtx-inspector = { path = "crates/inspector" }
->>>>>>> refs/heads/claude/gtx-inspector-6a4992
-=======
 gtx-assetlab = { path = "crates/assetlab" }
->>>>>>> refs/heads/claude/gtx-assetlab-f9ca4c
-=======
 gtx-perflab = { path = "crates/perflab" }
->>>>>>> refs/heads/claude/gtx-perflab-7b6827
-=======
 gtx-evscript = { path = "crates/evscript" }
->>>>>>> refs/heads/claude/gtx-evscript-b23b61
 
 [profile.release]
 opt-level = 3

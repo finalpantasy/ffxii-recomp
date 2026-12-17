@@ -94,11 +94,8 @@ version = "0.1.0"
 dependencies = [
  "gtx-assetlab",
  "gtx-core",
-<<<<<<< HEAD
- "gtx-farm",
-=======
  "gtx-evscript",
->>>>>>> refs/heads/claude/gtx-evscript-b23b61
+ "gtx-farm",
  "gtx-framegraph",
  "gtx-hooks-audit",
  "gtx-importwatch",
@@ -107,11 +104,8 @@ dependencies = [
  "gtx-modlint",
  "gtx-oracle-fuzz",
  "gtx-perfdiff",
-<<<<<<< HEAD
  "gtx-perflab",
-=======
  "gtx-recompkit",
->>>>>>> refs/heads/claude/gtx-recompkit-332224
  "gtx-savediff",
  "gtx-scenario",
  "gtx-symbols",
@@ -135,18 +129,19 @@ dependencies = [
 ]
 
 [[package]]
-<<<<<<< HEAD
+name = "gtx-evscript"
+version = "0.1.0"
+dependencies = [
+ "gtx-core",
+ "serde_json",
+]
+
+[[package]]
 name = "gtx-farm"
 version = "0.1.0"
 dependencies = [
  "gtx-core",
  "gtx-perfdiff",
-=======
-name = "gtx-evscript"
-version = "0.1.0"
-dependencies = [
- "gtx-core",
->>>>>>> refs/heads/claude/gtx-evscript-b23b61
  "serde_json",
 ]
 
@@ -216,19 +211,20 @@ dependencies = [
 ]
 
 [[package]]
-<<<<<<< HEAD
 name = "gtx-perflab"
 version = "0.1.0"
 dependencies = [
  "gtx-core",
-=======
+ "serde_json",
+]
+
+[[package]]
 name = "gtx-recompkit"
 version = "0.1.0"
 dependencies = [
  "gtx-core",
  "gtx-importwatch",
  "memchr",
->>>>>>> refs/heads/claude/gtx-recompkit-332224
  "serde_json",
 ]
 

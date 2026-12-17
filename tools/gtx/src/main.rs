@@ -13,39 +13,14 @@ fn main() {
         Some("symbols") => gtx_symbols::run(rest),
         Some("importwatch") => gtx_importwatch::run(rest),
         Some("framegraph") => gtx_framegraph::run(rest),
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
         Some("farm") => gtx_farm::run(rest),
-        _ => {
-            eprintln!("usage: gtx <hooks-audit|perfdiff|savediff|modlint|scenario|lifter-diff|oracle-fuzz|symbols|importwatch|framegraph|farm> [args]\nevery tool prints JSON on stdout; exit 0 pass, 1 findings, 2 bad usage; --game FILE.json picks the game adapter");
-=======
         Some("inspector") => gtx_inspector::run(rest),
-        _ => {
-            eprintln!("usage: gtx <hooks-audit|perfdiff|savediff|modlint|scenario|lifter-diff|oracle-fuzz|symbols|importwatch|framegraph|inspector> [args]\nevery tool prints JSON on stdout; exit 0 pass, 1 findings, 2 bad usage; --game FILE.json picks the game adapter");
->>>>>>> refs/heads/claude/gtx-inspector-6a4992
-=======
         Some("assetlab") => gtx_assetlab::run(rest),
-        _ => {
-            eprintln!("usage: gtx <hooks-audit|perfdiff|savediff|modlint|scenario|lifter-diff|oracle-fuzz|symbols|importwatch|framegraph|assetlab> [args]\nevery tool prints JSON on stdout; exit 0 pass, 1 findings, 2 bad usage; --game FILE.json picks the game adapter");
->>>>>>> refs/heads/claude/gtx-assetlab-f9ca4c
-=======
         Some("perflab") => gtx_perflab::run(rest),
-        _ => {
-            eprintln!("usage: gtx <hooks-audit|perfdiff|savediff|modlint|scenario|lifter-diff|oracle-fuzz|symbols|importwatch|framegraph|perflab> [args]\nevery tool prints JSON on stdout; exit 0 pass, 1 findings, 2 bad usage; --game FILE.json picks the game adapter");
->>>>>>> refs/heads/claude/gtx-perflab-7b6827
-=======
         Some("evscript") => gtx_evscript::run(rest),
-        _ => {
-            eprintln!("usage: gtx <hooks-audit|perfdiff|savediff|modlint|scenario|lifter-diff|oracle-fuzz|symbols|importwatch|framegraph|evscript> [args]\nevery tool prints JSON on stdout; exit 0 pass, 1 findings, 2 bad usage; --game FILE.json picks the game adapter");
->>>>>>> refs/heads/claude/gtx-evscript-b23b61
-=======
         Some("new-recomp") => gtx_recompkit::run(rest),
         _ => {
-            eprintln!("usage: gtx <hooks-audit|perfdiff|savediff|modlint|scenario|lifter-diff|oracle-fuzz|symbols|importwatch|framegraph|new-recomp> [args]\nevery tool prints JSON on stdout; exit 0 pass, 1 findings, 2 bad usage; --game FILE.json picks the game adapter");
->>>>>>> refs/heads/claude/gtx-recompkit-332224
+            eprintln!("usage: gtx <hooks-audit|perfdiff|savediff|modlint|scenario|lifter-diff|oracle-fuzz|symbols|importwatch|framegraph|farm|inspector|assetlab|perflab|evscript|new-recomp> [args]\nevery tool prints JSON on stdout; exit 0 pass, 1 findings, 2 bad usage; --game FILE.json picks the game adapter");
             gtx_core::USAGE
         }
     };
