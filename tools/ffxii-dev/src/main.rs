@@ -14,6 +14,7 @@ mod classic;
 mod datadiff;
 mod textfmt;
 mod vbf;
+mod pbrmaps;
 mod texpack;
 mod recap;
 mod scenario;
@@ -59,6 +60,7 @@ Frame capture (offline, no game needed):
   texmap <root> [--dump DIR] [--out texmap.tsv]  engine texture hash of every .dds.phyre (texmap --help)
   texmap coverage <root> --base DATA --dump DIR [--runs MAP@STORY,..]  scenario runs with a texture dump, coverage per character
   texcheck <mod dir> --map texmap.tsv [--log game.log]  validate a mod's textures (hash, format, mips, applied in a run)
+  pbrmaps <original root> --mod DIR [--masters DIR] [--only cNNNN]  generate <HASH>_orm.dds and <HASH>_h.dds companion maps for the character PBR shader
   datadiff <orig> <mod> [-o patch.txt] [--verify] | --dir <orig root|vbf> <mod root> -o OUT  turn whole-file data mods into patch lines
   classic build <Past .zip or folder> <mods dir> [--vbf P] [--force]  build the Classic rules mod from the player's own copy of The Insurgent's Past
   texdiff <name> --mods DIR [scenario flags]  run a scenario without and with a mods folder, diff the shots
@@ -675,10 +677,17 @@ fn main() {
     let result: Result<String, String> = match cmd.as_str() {
         "bars" => analysis::bars(&args),
         "texpack" => texpack::run(&args),
+        "pbrmaps" => pbrmaps::run(&args),
         "texmap" => texmap::run_p(port, &args),
         "texcheck" => texcheck::run(&args),
         "datadiff" => datadiff::run(&args),
         "classic" => classic::run(&args),
+        "vbf-extract" if args.len() >= 2 => {
+            let v = args.get(2).map(|s| s.as_str()).unwrap_or(datadiff::DEFAULT_VBF);
+            let r = vbf::Vbf::open(v).and_then(|mut x| x.read(&args[0])).and_then(|b| std::fs::write(&args[1], b).map_err(|e| e.to_string()));
+            match r { Ok(()) => println!("wrote {}", args[1]), Err(e) => { eprintln!("{e}"); std::process::exit(1) } }
+            Ok(String::new())
+        }
         "texdiff" => texcheck::texdiff(port, &args),
         "phyre" => phyre::run(&args),
         "timeline" => logtl::run(&args),

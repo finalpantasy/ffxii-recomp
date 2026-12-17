@@ -124,13 +124,15 @@ pub fn run(args: &[String]) -> Result<String, String> {
         let name = f.file_name().unwrap().to_string_lossy().into_owned();
         let stem = name.trim_end_matches(".dds").trim_end_matches(".DDS");
         let hash: String = stem.chars().take(16).collect::<String>().to_uppercase();
+        let comp: Option<&str> = if stem.len() > 16 && (stem[16..].eq_ignore_ascii_case("_orm") || stem[16..].eq_ignore_ascii_case("_h")) { Some(if stem[16..].eq_ignore_ascii_case("_h") { "h" } else { "orm" }) } else { None };
+        let seen_key = match comp { Some(c) => format!("{hash}_{c}"), None => hash.clone() };
         let mut problems: Vec<(bool, String)> = Vec::new(); // (is_fail, text)
         if hash.len() != 16 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
             problems.push((true, "name does not start with a 16 digit hash".into()));
         } else if stem.len() > 16 && !stem[16..].starts_with('_') {
             problems.push((true, "name must be <hash>.dds or <hash>_<anything>.dds".into()));
         }
-        if let Some(prev) = seen.insert(hash.clone(), f.clone()) {
+        if let Some(prev) = seen.insert(seen_key.clone(), f.clone()) {
             let pn = prev.file_name().unwrap().to_string_lossy().into_owned();
             if std::fs::read(&prev).ok() == std::fs::read(f).ok() {
                 problems.push((false, format!("same hash as {pn} with identical contents (originals share pixels; harmless)")));
@@ -138,7 +140,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
                 problems.push((true, format!("second file for hash {hash} with different contents (also {pn}); only one is used")));
             }
         }
-        mine.insert(hash.clone());
+        if comp.is_none() { mine.insert(hash.clone()); }
         let mut desc = String::new();
         match std::fs::read(f).map_err(|e| e.to_string()).and_then(|d| parse_dds(&d)) {
             Err(e) => problems.push((true, e)),
@@ -165,7 +167,16 @@ pub fn run(args: &[String]) -> Result<String, String> {
                 }
             }
         }
-        if let Some(a) = &applied {
+        if let (Some(c), Ok(d)) = (comp, std::fs::read(f).map_err(|e| e.to_string()).and_then(|d| parse_dds(&d))) {
+            let n = dxgi_name(d.dxgi);
+            if c == "h" && !matches!(n, "BC4" | "RGBA8" | "BGRA8") {
+                problems.push((false, format!("height map is {n}, expected BC4")));
+            }
+            if c == "orm" && !matches!(n, "BC7" | "BC1" | "BC3" | "RGBA8" | "BGRA8") {
+                problems.push((false, format!("ORM map is {n}, expected BC7")));
+            }
+        }
+        if let (Some(a), None) = (&applied, comp) {
             if !a.contains(&hash) {
                 problems.push((false, "the game never applied it in that log".into()));
             }

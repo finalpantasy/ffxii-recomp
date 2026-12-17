@@ -100,7 +100,7 @@ fn bc4_encode(v: &[u8; 16]) -> [u8; 8] {
 }
 
 /// Decodes mip 0 to RGBA8. BC5 gives X, Y and a reconstructed Z in blue, alpha 255.
-fn decode0(m: &Meta, d: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn decode0(m: &Meta, d: &[u8]) -> Result<Vec<u8>, String> {
     let (w, h) = (m.w, m.h);
     let n = level_bytes(&m.fmt, w, h).ok_or(format!("unsupported format {}", m.fmt))?;
     let px = d.get(m.off..m.off + n).ok_or("file shorter than mip 0")?;

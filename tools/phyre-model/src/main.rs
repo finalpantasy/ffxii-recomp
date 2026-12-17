@@ -625,11 +625,18 @@ fn export(m: &Model, out: &str, base: &str) -> Result<(), String> {
 fn main() {
     let a: Vec<String> = env::args().collect();
     let usage = || -> ! {
-        eprintln!("usage: phyre-model info <file.dae.phyre>\n       phyre-model export <file.dae.phyre> <out.glb>");
+        eprintln!("usage: phyre-model info <file.dae.phyre>\n       phyre-model export <file.dae.phyre> <out.glb>\n       phyre-model import <orig.dae.phyre> <edited.glb> <out.dae.phyre>");
         process::exit(2)
     };
     if a.len() < 3 {
         usage();
+    }
+    if a[1] == "mutate" && a.len() >= 5 {
+        if let Err(e) = mutate(&a[2], &a[3], &a[4]) {
+            eprintln!("{e}");
+            process::exit(1);
+        }
+        return;
     }
     let d = fs::read(&a[2]).unwrap_or_else(|e| {
         eprintln!("read {}: {e}", a[2]);
@@ -656,8 +663,484 @@ fn main() {
             }
             println!("wrote {}", a[3]);
         }
+        "import" if a.len() >= 5 => {
+            let glb = fs::read(&a[3]).unwrap_or_else(|e| {
+                eprintln!("read {}: {e}", a[3]);
+                process::exit(1)
+            });
+            match import(&m, &glb) {
+                Ok((out, r)) => {
+                    fs::write(&a[4], &out).unwrap_or_else(|e| {
+                        eprintln!("write {}: {e}", a[4]);
+                        process::exit(1)
+                    });
+                    println!("wrote {} ({} bytes; {} vertices kept as in the original, {} changed, {} segments resized)", a[4], out.len(), r.kept_verts, r.changed_verts, r.segs_resized);
+                }
+                Err(e) => {
+                    eprintln!("import error: {e}");
+                    process::exit(1);
+                }
+            }
+        }
         _ => usage(),
     }
+}
+
+// ---------- import (write an edited glb back into the original cluster) ----------
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Role {
+    Pos,
+    Nrm,
+    Uv,
+    Tan,
+    Bin,
+    Col,
+    Wgt,
+    Jnt,
+    Other,
+}
+
+fn roles(s: &Seg) -> Vec<Role> {
+    let (mut f12, mut f16) = (0, 0);
+    s.blocks
+        .iter()
+        .map(|b| match b.stride {
+            12 => {
+                f12 += 1;
+                [Role::Pos, Role::Nrm, Role::Tan, Role::Bin].get(f12 - 1).copied().unwrap_or(Role::Other)
+            }
+            8 => Role::Uv,
+            16 => {
+                f16 += 1;
+                [Role::Col, Role::Wgt].get(f16 - 1).copied().unwrap_or(Role::Other)
+            }
+            4 => Role::Jnt,
+            _ => Role::Other,
+        })
+        .collect()
+}
+
+struct Glb {
+    json: serde_json::Value,
+    bin: Vec<u8>,
+}
+
+fn read_glb(d: &[u8]) -> Result<Glb, String> {
+    if d.len() < 20 || &d[0..4] != b"glTF" {
+        return Err("not a .glb file".into());
+    }
+    let mut p = 12;
+    let (mut json, mut bin) = (None, vec![]);
+    while p + 8 <= d.len() {
+        let len = u32at(d, p) as usize;
+        let ty = &d[p + 4..p + 8];
+        let body = d.get(p + 8..p + 8 + len).ok_or("truncated glb chunk")?;
+        if ty == b"JSON" {
+            json = Some(serde_json::from_slice(body).map_err(|e| format!("glb json: {e}"))?);
+        } else if ty == b"BIN\0" {
+            bin = body.to_vec();
+        }
+        p += 8 + ((len + 3) & !3);
+    }
+    Ok(Glb { json: json.ok_or("glb has no JSON chunk")?, bin })
+}
+
+impl Glb {
+    /// Accessor data as f32 components (n x comps), applying normalization for integer types.
+    fn acc_f32(&self, idx: usize) -> Result<(Vec<f32>, usize, usize), String> {
+        let a = &self.json["accessors"][idx];
+        let n = a["count"].as_u64().ok_or("accessor count")? as usize;
+        let comps = match a["type"].as_str().unwrap_or("") {
+            "SCALAR" => 1,
+            "VEC2" => 2,
+            "VEC3" => 3,
+            "VEC4" => 4,
+            t => return Err(format!("accessor type {t}")),
+        };
+        let ct = a["componentType"].as_u64().ok_or("componentType")?;
+        let norm = a["normalized"].as_bool().unwrap_or(false);
+        let csize = match ct {
+            5120 | 5121 => 1,
+            5122 | 5123 => 2,
+            5125 | 5126 => 4,
+            _ => return Err(format!("componentType {ct}")),
+        };
+        let bv = &self.json["bufferViews"][a["bufferView"].as_u64().ok_or("accessor without bufferView")? as usize];
+        let off = bv["byteOffset"].as_u64().unwrap_or(0) as usize + a["byteOffset"].as_u64().unwrap_or(0) as usize;
+        let stride = bv["byteStride"].as_u64().map(|s| s as usize).unwrap_or(csize * comps);
+        let mut out = Vec::with_capacity(n * comps);
+        for i in 0..n {
+            for c in 0..comps {
+                let o = off + i * stride + c * csize;
+                let b = self.bin.get(o..o + csize).ok_or("accessor beyond buffer")?;
+                let v = match ct {
+                    5126 => f32::from_le_bytes(b.try_into().unwrap()),
+                    5121 => {
+                        if norm { b[0] as f32 / 255.0 } else { b[0] as f32 }
+                    }
+                    5123 => {
+                        let x = u16::from_le_bytes(b.try_into().unwrap());
+                        if norm { x as f32 / 65535.0 } else { x as f32 }
+                    }
+                    5125 => u32::from_le_bytes(b.try_into().unwrap()) as f32,
+                    5120 => b[0] as i8 as f32,
+                    _ => i16::from_le_bytes(b.try_into().unwrap()) as f32,
+                };
+                out.push(v);
+            }
+        }
+        Ok((out, n, comps))
+    }
+    fn indices(&self, idx: usize) -> Result<Vec<u32>, String> {
+        let (v, _, _) = self.acc_f32(idx)?;
+        Ok(v.into_iter().map(|x| x as u32).collect())
+    }
+}
+
+/// The glb primitive for each segment: by `..._segN_` material name, else by order.
+fn prim_for_segments(g: &Glb, nseg: usize) -> Result<Vec<serde_json::Value>, String> {
+    let meshes = g.json["meshes"].as_array().ok_or("glb has no meshes")?;
+    let mut prims: Vec<serde_json::Value> = vec![];
+    for m in meshes {
+        for p in m["primitives"].as_array().ok_or("mesh without primitives")? {
+            prims.push(p.clone());
+        }
+    }
+    let mut out: Vec<Option<serde_json::Value>> = vec![None; nseg];
+    let mut rest = vec![];
+    for p in &prims {
+        let name = p["material"].as_u64().and_then(|i| g.json["materials"][i as usize]["name"].as_str()).unwrap_or("");
+        let seg = name.find("_seg").and_then(|i| name[i + 4..].split('_').next()).and_then(|s| s.parse::<usize>().ok());
+        match seg {
+            Some(s) if s < nseg && out[s].is_none() => out[s] = Some(p.clone()),
+            _ => rest.push(p.clone()),
+        }
+    }
+    let mut it = rest.into_iter();
+    let mut res = vec![];
+    for (i, o) in out.into_iter().enumerate() {
+        res.push(o.or_else(|| it.next()).ok_or(format!("glb has no primitive for segment {i}"))?);
+    }
+    Ok(res)
+}
+
+fn put_f32s(out: &mut Vec<u8>, v: &[f32]) {
+    for f in v {
+        out.extend_from_slice(&f.to_le_bytes());
+    }
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+fn norm3(a: [f32; 3]) -> [f32; 3] {
+    let l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+    if l > 1e-12 { [a[0] / l, a[1] / l, a[2] / l] } else { a }
+}
+
+/// What the exporter writes for the weights and joints of vertex k (used to detect untouched vertices).
+fn export_wj(s: &Seg, v: &Verts, k: usize) -> ([u16; 4], [f32; 4]) {
+    let mut w = v.wgt[k];
+    let mut j = [0u16; 4];
+    for c in 0..4 {
+        j[c] = s.remap.get(v.jnt[k][c] as usize).map(|r| r.1).unwrap_or(0);
+        if w[c] <= 0.0 {
+            j[c] = 0;
+            w[c] = 0.0;
+        }
+    }
+    let sum: f32 = w.iter().sum();
+    if sum > 0.0 {
+        for x in w.iter_mut() {
+            *x /= sum;
+        }
+    } else {
+        w[0] = 1.0;
+    }
+    (j, w)
+}
+
+struct ImportReport {
+    changed_verts: usize,
+    kept_verts: usize,
+    segs_resized: usize,
+}
+
+fn put_u32(d: &mut [u8], o: usize, v: u32) {
+    d[o..o + 4].copy_from_slice(&v.to_le_bytes());
+}
+
+struct Item {
+    orig_off: usize,
+    orig_size: usize,
+    bytes: Vec<u8>,
+    off_at: usize,
+    size_at: usize,
+}
+
+/// Lays out a buffer: keeps the original gaps between consecutive items, moves items to their new offsets
+/// and patches the descriptor fields.
+fn layout(items: &mut Vec<Item>, orig: &[u8], d: &mut Vec<u8>) -> Vec<u8> {
+    items.sort_by_key(|i| i.orig_off);
+    let mut out: Vec<u8> = Vec::new();
+    let mut cursor = 0usize;
+    for it in items.iter() {
+        if it.orig_off > cursor {
+            out.extend_from_slice(&orig[cursor..it.orig_off]);
+        }
+        put_u32(d, it.off_at, out.len() as u32);
+        put_u32(d, it.size_at, it.bytes.len() as u32);
+        out.extend_from_slice(&it.bytes);
+        cursor = it.orig_off + it.orig_size;
+    }
+    if cursor < orig.len() {
+        out.extend_from_slice(&orig[cursor..]);
+    }
+    out
+}
+
+/// Rebuilds the cluster: the front part is the original with descriptor fields patched; IB and VB are rebuilt.
+fn import(m: &Model, glb: &[u8]) -> Result<(Vec<u8>, ImportReport), String> {
+    let g = read_glb(glb)?;
+    let prims = prim_for_segments(&g, m.segs.len())?;
+    let seg_l = m.list("PMeshSegment").ok_or("no PMeshSegment")?;
+    let (so, ss) = (seg_l.off, seg_l.obj_size);
+    let db = m.list("PDataBlock").ok_or("no PDataBlock")?;
+    let (dbo, dbs) = (db.off, db.obj_size);
+    let mut d = m.d[..m.ib_start].to_vec();
+    let (mut vb_items, mut ib_items): (Vec<Item>, Vec<Item>) = (vec![], vec![]);
+    let mut rep = ImportReport { changed_verts: 0, kept_verts: 0, segs_resized: 0 };
+    let mut bi = 0usize;
+    for (si, s) in m.segs.iter().enumerate() {
+        let prim = &prims[si];
+        let at = &prim["attributes"];
+        let get = |name: &str| -> Result<Option<(Vec<f32>, usize, usize)>, String> {
+            at[name].as_u64().map(|a| g.acc_f32(a as usize)).transpose()
+        };
+        let ov = decode(m, s)?;
+        let on = ov.pos.len();
+        let (pos, n, _) = get("POSITION")?.ok_or(format!("segment {si}: glb primitive has no POSITION"))?;
+        if n > 65535 {
+            return Err(format!("segment {si}: {n} vertices, the index buffer holds 16 bit indices"));
+        }
+        let nrm = get("NORMAL")?;
+        let uv = get("TEXCOORD_0")?;
+        let tan = get("TANGENT")?;
+        let col = get("COLOR_0")?;
+        let jnt = get("JOINTS_0")?;
+        let wgt = get("WEIGHTS_0")?;
+        for (nm, a) in [("NORMAL", &nrm), ("TEXCOORD_0", &uv), ("TANGENT", &tan), ("COLOR_0", &col), ("JOINTS_0", &jnt), ("WEIGHTS_0", &wgt)] {
+            if let Some((_, c, _)) = a {
+                if *c != n {
+                    return Err(format!("segment {si}: {nm} has {c} entries for {n} vertices"));
+                }
+            }
+        }
+        let idx = g.indices(prim["indices"].as_u64().ok_or(format!("segment {si}: primitive without indices"))? as usize)?;
+        if prim["mode"].as_u64().unwrap_or(4) != 4 {
+            return Err(format!("segment {si}: only triangle lists are supported"));
+        }
+        if idx.iter().any(|&x| x as usize >= n) {
+            return Err(format!("segment {si}: index beyond the vertex count"));
+        }
+        // Handedness of the original binormal: sign of dot(cross(n, t), b).
+        let rl = roles(s);
+        let mut hand = 0.0f32;
+        if on > 0 && ov.nrm.len() == on && ov.tan.len() == on {
+            if let Some(bb) = rl.iter().position(|r| *r == Role::Bin) {
+                let b = &s.blocks[bb];
+                for k in 0..on.min(2000) {
+                    let o = m.vb_start + b.off + k * 12;
+                    let bv: [f32; 3] = core::array::from_fn(|c| f32at(&m.d, o + 4 * c));
+                    let c = cross(ov.nrm[k], ov.tan[k]);
+                    hand += c[0] * bv[0] + c[1] * bv[1] + c[2] * bv[2];
+                }
+            }
+        }
+        let hand = if hand < 0.0 { -1.0f32 } else { 1.0 };
+        // Vertices equal to the original keep every original byte.
+        let same_geom: Vec<bool> = (0..n)
+            .map(|k| {
+                k < on
+                    && (0..3).all(|c| pos[k * 3 + c] == ov.pos[k][c])
+                    && nrm.as_ref().map_or(true, |(v, _, _)| (0..3).all(|c| v[k * 3 + c] == ov.nrm[k][c]))
+                    && uv.as_ref().map_or(true, |(v, _, _)| (0..2).all(|c| v[k * 2 + c] == ov.uv[k][c]))
+                    && tan.as_ref().map_or(true, |(v, _, _)| (0..3).all(|c| v[k * 4 + c] == ov.tan[k][c]))
+            })
+            .collect();
+        if n == on {
+            rep.kept_verts += same_geom.iter().filter(|&&x| x).count();
+            rep.changed_verts += same_geom.iter().filter(|&&x| !x).count();
+        } else {
+            rep.segs_resized += 1;
+            rep.changed_verts += n;
+        }
+        let rawf = |blk: &Block, k: usize, w: usize| -> Option<Vec<u8>> {
+            (k < on).then(|| m.d[m.vb_start + blk.off + k * w..m.vb_start + blk.off + (k + 1) * w].to_vec())
+        };
+        for (bk, blk) in s.blocks.iter().enumerate() {
+            let w = blk.stride;
+            let mut bytes: Vec<u8> = Vec::with_capacity(n * w);
+            for k in 0..n {
+                let raw = rawf(blk, k, w);
+                match rl[bk] {
+                    Role::Pos => {
+                        if same_geom[k] { bytes.extend(raw.unwrap()) } else { put_f32s(&mut bytes, &pos[k * 3..k * 3 + 3]) }
+                    }
+                    Role::Nrm => match (&nrm, same_geom[k]) {
+                        (_, true) => bytes.extend(raw.unwrap()),
+                        (Some((v, _, _)), _) => put_f32s(&mut bytes, &v[k * 3..k * 3 + 3]),
+                        (None, _) => bytes.extend(raw.ok_or(format!("segment {si}: new vertices need NORMAL"))?),
+                    },
+                    Role::Uv => match (&uv, same_geom[k]) {
+                        (_, true) => bytes.extend(raw.unwrap()),
+                        (Some((v, _, _)), _) => put_f32s(&mut bytes, &v[k * 2..k * 2 + 2]),
+                        (None, _) => bytes.extend(raw.ok_or(format!("segment {si}: new vertices need TEXCOORD_0"))?),
+                    },
+                    Role::Tan => match (&tan, same_geom[k]) {
+                        (_, true) => bytes.extend(raw.unwrap()),
+                        (Some((v, _, _)), _) => put_f32s(&mut bytes, &v[k * 4..k * 4 + 3]),
+                        (None, _) => bytes.extend(raw.ok_or(format!("segment {si}: new vertices need TANGENT"))?),
+                    },
+                    Role::Bin => {
+                        if same_geom[k] {
+                            bytes.extend(raw.unwrap())
+                        } else {
+                            let nv: [f32; 3] = nrm
+                                .as_ref()
+                                .map(|(v, _, _)| core::array::from_fn(|c| v[k * 3 + c]))
+                                .unwrap_or_else(|| ov.nrm.get(k).copied().unwrap_or([0.0, 0.0, 1.0]));
+                            let tv: [f32; 3] = tan
+                                .as_ref()
+                                .map(|(v, _, _)| core::array::from_fn(|c| v[k * 4 + c]))
+                                .unwrap_or_else(|| ov.tan.get(k).copied().unwrap_or([1.0, 0.0, 0.0]));
+                            let b = cross(nv, tv);
+                            let b = norm3([b[0] * hand, b[1] * hand, b[2] * hand]);
+                            put_f32s(&mut bytes, &b);
+                        }
+                    }
+                    Role::Col => {
+                        let keep = k < on
+                            && col.as_ref().map_or(true, |(v, cc, _)| {
+                                let _ = cc;
+                                (0..4).all(|c| (v[k * 4 + c] * 255.0).round() as u8 == ov.col[k][c])
+                            });
+                        if keep {
+                            bytes.extend(raw.unwrap())
+                        } else if let Some((v, _, cc)) = &col {
+                            let a = if *cc >= 4 { v[k * cc + 3] } else { 1.0 };
+                            put_f32s(&mut bytes, &[v[k * cc], v[k * cc + 1], v[k * cc + 2], a]);
+                        } else {
+                            put_f32s(&mut bytes, &[1.0, 1.0, 1.0, 1.0]);
+                        }
+                    }
+                    Role::Wgt | Role::Jnt => {
+                        let want = if let (Some((jv, _, _)), Some((wv, _, _))) = (&jnt, &wgt) {
+                            Some((
+                                core::array::from_fn::<u16, 4, _>(|c| jv[k * 4 + c] as u16),
+                                core::array::from_fn::<f32, 4, _>(|c| wv[k * 4 + c]),
+                            ))
+                        } else {
+                            None
+                        };
+                        let keep = k < on
+                            && want.map_or(true, |(wj, ww)| {
+                                let (ej, ew) = export_wj(s, &ov, k);
+                                ej == wj && ew.iter().zip(&ww).all(|(a, b)| (a - b).abs() <= 1e-6)
+                            });
+                        if keep {
+                            bytes.extend(raw.unwrap());
+                        } else {
+                            let (wj, ww) = want.ok_or(format!("segment {si}: new or changed vertices need JOINTS_0 and WEIGHTS_0"))?;
+                            let sum: f32 = ww.iter().sum();
+                            let ww: [f32; 4] = if sum > 0.0 { core::array::from_fn(|c| ww[c] / sum) } else { [1.0, 0.0, 0.0, 0.0] };
+                            if rl[bk] == Role::Wgt {
+                                put_f32s(&mut bytes, &ww);
+                            } else {
+                                for c in 0..4 {
+                                    if ww[c] <= 0.0 {
+                                        bytes.push(0);
+                                        continue;
+                                    }
+                                    let r = s.remap.iter().position(|r| r.1 == wj[c]).ok_or(format!(
+                                        "segment {si}: joint {} is not in this segment's skin remap (a segment can only use its own bones)",
+                                        wj[c]
+                                    ))?;
+                                    bytes.push(r as u8);
+                                }
+                            }
+                        }
+                    }
+                    Role::Other => bytes.extend(raw.ok_or(format!("segment {si}: unknown vertex block of stride {w}"))?),
+                }
+            }
+            let b = dbo + (bi + bk) * dbs;
+            put_u32(&mut d, b + 4, n as u32);
+            vb_items.push(Item { orig_off: blk.off, orig_size: blk.size, bytes, off_at: b + 19, size_at: b + 23 });
+        }
+        bi += s.blocks.len();
+        let o = so + si * ss;
+        let ix = o + 34;
+        let mut ib = Vec::with_capacity(idx.len() * 2);
+        for &x in &idx {
+            ib.extend_from_slice(&(x as u16).to_le_bytes());
+        }
+        put_u32(&mut d, ix, idx.iter().copied().min().unwrap_or(0));
+        put_u32(&mut d, ix + 4, idx.iter().copied().max().unwrap_or(0));
+        put_u32(&mut d, ix + 8, idx.len() as u32);
+        ib_items.push(Item { orig_off: s.ib_off, orig_size: s.ib_size, bytes: ib, off_at: ix + 19, size_at: ix + 23 });
+    }
+    let ib_new = layout(&mut ib_items, &m.d[m.ib_start..m.vb_start], &mut d);
+    let vb_new = layout(&mut vb_items, &m.d[m.vb_start..], &mut d);
+    put_u32(&mut d, 0x48, ib_new.len() as u32);
+    put_u32(&mut d, 0x4c, vb_new.len() as u32);
+    d.extend_from_slice(&ib_new);
+    d.extend_from_slice(&vb_new);
+    Ok((d, rep))
+}
+
+/// Test helper: `mutate <in.glb> <out.glb> scale|trim|grow` edits a glb to exercise import.
+fn mutate(inp: &str, out: &str, how: &str) -> Result<(), String> {
+    let mut g = read_glb(&fs::read(inp).map_err(|e| e.to_string())?)?;
+    let prim = g.json["meshes"][0]["primitives"][0].clone();
+    let pa = prim["attributes"]["POSITION"].as_u64().unwrap() as usize;
+    let ia = prim["indices"].as_u64().unwrap() as usize;
+    let bv = |g: &Glb, a: usize| {
+        let acc = &g.json["accessors"][a];
+        let v = &g.json["bufferViews"][acc["bufferView"].as_u64().unwrap() as usize];
+        (v["byteOffset"].as_u64().unwrap_or(0) as usize + acc["byteOffset"].as_u64().unwrap_or(0) as usize, acc["count"].as_u64().unwrap() as usize)
+    };
+    match how {
+        "scale" => {
+            let (o, n) = bv(&g, pa);
+            for i in 0..n {
+                let x = f32::from_le_bytes(g.bin[o + i * 12..o + i * 12 + 4].try_into().unwrap()) * 1.1;
+                g.bin[o + i * 12..o + i * 12 + 4].copy_from_slice(&x.to_le_bytes());
+            }
+        }
+        "trim" => {
+            let c = g.json["accessors"][ia]["count"].as_u64().unwrap();
+            g.json["accessors"][ia]["count"] = serde_json::json!(c - 30);
+        }
+        _ => return Err("scale|trim".into()),
+    }
+    let mut js = serde_json::to_vec(&g.json).map_err(|e| e.to_string())?;
+    while js.len() % 4 != 0 { js.push(b' '); }
+    let mut bin = g.bin.clone();
+    while bin.len() % 4 != 0 { bin.push(0); }
+    let mut o = Vec::new();
+    o.extend_from_slice(b"glTF");
+    o.extend_from_slice(&2u32.to_le_bytes());
+    o.extend_from_slice(&((12 + 8 + js.len() + 8 + bin.len()) as u32).to_le_bytes());
+    o.extend_from_slice(&(js.len() as u32).to_le_bytes());
+    o.extend_from_slice(b"JSON");
+    o.extend_from_slice(&js);
+    o.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    o.extend_from_slice(b"BIN\0");
+    o.extend_from_slice(&bin);
+    fs::write(out, o).map_err(|e| e.to_string())
 }
 #[allow(dead_code)]
 fn dump_jb(m: &Model) {
