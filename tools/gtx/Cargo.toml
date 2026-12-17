@@ -22,10 +22,14 @@ gtx-symbols = { path = "crates/symbols" }
 gtx-importwatch = { path = "crates/importwatch" }
 gtx-framegraph = { path = "crates/framegraph" }
 <<<<<<< HEAD
+<<<<<<< HEAD
 gtx-farm = { path = "crates/farm" }
 =======
 gtx-inspector = { path = "crates/inspector" }
 >>>>>>> refs/heads/claude/gtx-inspector-6a4992
+=======
+gtx-assetlab = { path = "crates/assetlab" }
+>>>>>>> refs/heads/claude/gtx-assetlab-f9ca4c
 
 [profile.release]
 opt-level = 3
