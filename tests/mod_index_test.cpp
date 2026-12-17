@@ -379,5 +379,42 @@ int main() {
 
   fs::remove_all(root);
   std::printf("%s\n", g_fail ? "FAILED" : "ok");
+  {  // play profiles and mod kinds
+    const fs::path pr = fs::temp_directory_path() / "ffxii_mod_profile_test";
+    fs::remove_all(pr);
+    Put(pr / "skin/mod.ini", "id = skin\n");
+    Put(pr / "skin/textures/0123456789ABCDEF.dds", "x");
+    Put(pr / "rules/mod.ini", "id = rules\nscripts = a.luau\n");
+    Put(pr / "rules/a.luau", "");
+    Put(pr / "ui/mod.ini", "id = ui\nkind = cosmetic\n");
+    Put(pr / "ui/files/gamedata/ui.bin", "u");
+    Put(pr / "ps2/mod.ini", "id = ps2\nkind = content\nprofiles = Classic\n");
+    Put(pr / "bad/mod.ini", "id = bad\nkind = huge\n");
+    auto on = [](const Index& ix, const char* id) {
+      for (const auto& m : ix.mods) if (m.id == id) return m.enabled;
+      return false;
+    };
+    auto kind = [](const Index& ix, const char* id) {
+      for (const auto& m : ix.mods) if (m.id == id) return m.kind;
+      return std::string();
+    };
+    SetProfile("modded");
+    Index ix = Build(pr.string());
+    CHECK(ix.profile == "modded");
+    CHECK(kind(ix, "skin") == "cosmetic" && kind(ix, "rules") == "gameplay" && kind(ix, "ui") == "cosmetic");
+    CHECK(on(ix, "skin") && on(ix, "rules") && on(ix, "ui") && !on(ix, "ps2"));
+    CHECK(!ix.errors.empty());  // bad kind
+    SetProfile("Vanilla");
+    ix = Build(pr.string());
+    CHECK(on(ix, "skin") && !on(ix, "rules") && on(ix, "ui") && !on(ix, "ps2"));
+    SetProfile("classic");
+    ix = Build(pr.string());
+    CHECK(on(ix, "skin") && !on(ix, "rules") && on(ix, "ps2"));
+    CHECK(ix.Report().find("profile: classic") != std::string::npos);
+    CHECK(DisabledKey("modded") == "ModsDisabled" && DisabledKey("classic") == "ModsDisabled.classic");
+    SetProfile("");
+    fs::remove_all(pr);
+  }
+
   return g_fail ? 1 : 0;
 }

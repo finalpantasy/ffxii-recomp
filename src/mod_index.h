@@ -79,6 +79,8 @@ struct ModInfo {
   std::vector<ModSetting> settings;      // mod.ini "setting =" lines, in file order
   std::uint32_t save_version = 0;   // save-state schema version used for migration
   bool save_required = false;       // saves using this mod require it to be active
+  std::string kind;                 // mod.ini kind: cosmetic, qol, gameplay or content (Build fills the default)
+  std::vector<std::string> profiles; // mod.ini profiles: only on in these play profiles (empty: any)
   std::string root;     // host folder of the mod (holds mod.ini)
   std::string dir;      // host folder holding the files
   std::string text_dir; // host folder holding patches (empty for "loose")
@@ -100,6 +102,7 @@ struct Entry {
 
 struct Index {
   std::vector<ModInfo> mods;
+  std::string profile;  // play profile Build applied (Profile())
   std::unordered_map<std::string, Entry> files;  // normalized path -> winner
   // Paths whose text may need merging (text_merge.h), every provider ranked
   // best first: all whole copies of a path held by more than one mod, and
@@ -143,6 +146,16 @@ int CompareVersions(const std::string& a, const std::string& b);
 
 // Scans `root`. Mods whose id is in `disabled` are listed but not indexed.
 Index Build(const std::string& root, const std::unordered_set<std::string>& disabled = {});
+
+// Play profiles. "vanilla" allows only cosmetic mods, "classic" cosmetic mods
+// plus mods that list classic in profiles; any other name (default "modded")
+// allows every mod whose profiles list is empty or names it. SetProfile wins
+// over $FFXII_PROFILE; Build turns excluded mods off with a reason.
+void SetProfile(const std::string& name);
+std::string Profile();
+bool InProfile(const ModInfo& m, const std::string& profile);
+// ffxii_recomp.ini key holding the profile's list of mods turned off.
+std::string DisabledKey(const std::string& profile);
 
 // The ranking used everywhere: true if a beats b. Valid for mods of one Index
 // returned by Build (ModInfo::rank).

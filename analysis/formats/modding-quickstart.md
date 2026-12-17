@@ -113,6 +113,10 @@ The report labels each overlap:
 
 The report (`mods-report.txt`, `--mods-list`) has a `merge <path>` block for each merged file. A line naming a record that does not exist or a field past the record's end is skipped and reported. `--mods-list` exits 1 on a patch line it could not apply.
 
+## Play profiles and mod kinds
+
+mod.ini `kind = cosmetic | qol | gameplay | content` labels a mod. Unlabeled mods with scripts, native or WASM modules, `patch/` or `files/` count as gameplay; mods with only `textures/` count as cosmetic. `profiles = classic, ...` limits a mod to those play profiles. The profile comes from the Mods menu (first row), `--profile NAME` or `Profile` in `ffxii_recomp.ini`: `vanilla` runs cosmetic mods only, `classic` runs cosmetic mods plus mods that list `classic`, and `modded` (default) or a custom name runs every mod whose `profiles` is empty or names it. Each profile keeps its own list of mods turned off (`ModsDisabled` for modded, `ModsDisabled.<profile>` otherwise). `--mods-list` prints the profile and each mod's kind; excluded mods show "not in the <profile> profile".
+
 ## Textures
 
 A mod can replace any texture the game uploads, without touching the archive. Put DDS files in `<mod>/textures/`, named `<hash>.dds` or `<hash>_<any name>.dds`. A replacement may be any size (higher resolution is the point), BC1-BC7 or uncompressed RGBA, with its own mips. The hash is XXH64 of the texture's first mip and its format and size; run the game once with `FFXII_TEX_DUMP=<dir>` to write every texture it uploads as `<hash>.dds` plus an `index.tsv`, then edit the ones you want. Enabled mods' `textures/` folders are searched highest rank first, and toggling a mod in the Mods menu updates the set. `FFXII_TEX_LOG=1` logs each replacement. Character textures map to their archive files (`artdata/chr/.../tex/*.dds.phyre`) because the archive's mip-0 pixels are the hashed bytes.

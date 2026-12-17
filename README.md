@@ -136,6 +136,7 @@ Format notes: [VBF archive](analysis/formats/vbf.md), [game text](analysis/forma
 - Graphics options in the game's menu: render scale, field of view, shadow levels and softness, sharpening, interpolation, renderer choice.
 - Story scenes without the black cinematic bars (Config > Cinematic Black Bars, on by default as in the original).
 - Character Shading (Config, `--char-pbr`): sharper, physically based highlights on the cast, from the existing maps, at no measurable cost
+- Play profiles: Vanilla (cosmetic mods only), Modded, Classic, or your own, from the Mods menu or `--profile`
 
 **In progress**
 - Performance: register promotion in the lifter and more hand-tuned overrides, so low-end PCs hold 60 fps and high-end ones hold 240.

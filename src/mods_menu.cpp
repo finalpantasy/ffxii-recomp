@@ -168,10 +168,36 @@ View g_view;
 
 void Refresh() {
   g_view.ix = mods::LiveIndex(&g_view.root);
-  g_view.off = config_rows::IniValue("ModsDisabled");
+  g_view.off = config_rows::IniValue(mods::DisabledKey(mods::Profile()));
   std::sort(g_view.ix.mods.begin(), g_view.ix.mods.end(),
             [](const mods::ModInfo& a, const mods::ModInfo& b) { return a.rank < b.rank; });
   LoadMods();
+}
+
+// Play profiles shown in the menu; a custom one from --profile or the ini
+// joins the cycle while it is the current profile.
+const char* const kProfiles[] = {"vanilla", "modded", "classic"};
+
+std::string ProfileLabel(const std::string& p) {
+  if (p == "vanilla") return "Vanilla";
+  if (p == "modded") return "Modded";
+  if (p == "classic") return "Classic (PS2 rules)";
+  return p;
+}
+
+void SwitchProfile(int step) {
+  std::vector<std::string> all(std::begin(kProfiles), std::end(kProfiles));
+  const std::string cur = mods::Profile();
+  if (std::find(all.begin(), all.end(), cur) == all.end()) all.push_back(cur);
+  const int n = int(all.size());
+  const int at = int(std::find(all.begin(), all.end(), cur) - all.begin());
+  const std::string next = all[size_t(((at + step) % n + n) % n)];
+  mods::SetProfile(next);
+  config_rows::SetIniValue("Profile", next);
+  mods::SetDisabled(config_rows::IniValue(mods::DisabledKey(next)));
+  Refresh();
+  g_view.note = "Profile: " + ProfileLabel(next);
+  g_view.restart = true;
 }
 
 bool IsOff(const std::string& id) {
@@ -188,7 +214,7 @@ void SetOff(const mods::ModInfo& m, bool off) {
   std::sort(sorted.begin(), sorted.end());
   std::string list;
   for (const auto& s : sorted) list += (list.empty() ? "" : ",") + s;
-  config_rows::SetIniValue("ModsDisabled", list);
+  config_rows::SetIniValue(mods::DisabledKey(mods::Profile()), list);
   mods::SetDisabled(list);
   if (!m.scripts.empty() || !m.wasm.empty() || !m.native.empty()) g_view.restart = true;
   g_view.note = m.name + (off ? " turned off" : " turned on");
@@ -412,6 +438,20 @@ void Panel(UINT w, UINT h) {
   ImGui::BeginChild("##list", ImVec2(0, -foot), ImGuiChildFlags_NavFlattened);
   ImGui::GetStateStorage()->SetVoidPtr(ImGui::GetID("help"), nullptr);
   const mods::ModInfo* focused = nullptr;
+  {
+    static const std::string kHelp =
+        "Vanilla: the game as shipped, cosmetic mods only. Modded: every mod you turn on. "
+                      "Classic: the PS2 rules pack plus cosmetic mods.";
+    const int r = Row("##profile", "Play profile", ProfileLabel(mods::Profile()), GoldLight(), kHelp, 0);
+    if (r) {
+      SwitchProfile(r < 0 ? -1 : 1);
+      ImGui::EndChild();
+      ImGui::End();
+      ImGui::PopStyleVar();
+      return;
+    }
+    ImGui::Dummy(ImVec2(0, 6));
+  }
   for (size_t i = 0; i < g_view.ix.mods.size(); ++i) {
     const mods::ModInfo& m = g_view.ix.mods[i];
     if (m.id == "loose") continue;

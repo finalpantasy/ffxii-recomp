@@ -1461,8 +1461,14 @@ void ApplyIni() {
     if (!k.empty() && k != "1") put("FFXII_D3D_SHADOW_SCALE", k);
   }
   // Launcher choices: mods turned off and skipping the intro.
+  if (!Env("FFXII_PROFILE")) {
+    const std::string p = IniGet("Profile");
+    if (!p.empty()) put("FFXII_PROFILE", p);
+  }
   if (!Env("FFXII_MODS_DISABLE")) {
-    const std::string off = IniGet("ModsDisabled");
+    const char* prof = Env("FFXII_PROFILE");
+    const std::string p = prof ? prof : "";
+    const std::string off = IniGet(p.empty() || p == "modded" ? "ModsDisabled" : "ModsDisabled." + p);
     if (!off.empty()) put("FFXII_MODS_DISABLE", off);
   }
   if (!Env("FFXII_QUICK") && IniGet("QuickStart") == "1") put("FFXII_QUICK", "1");

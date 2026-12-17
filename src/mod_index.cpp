@@ -462,6 +462,15 @@ bool ParseModIni(const std::string& text, ModInfo& out, std::vector<std::string>
       } else {
         out.settings.push_back(std::move(s));
       }
+    } else if (key == "kind") {
+      const std::string v = Lower(val);
+      if (v == "cosmetic" || v == "qol" || v == "gameplay" || v == "content") out.kind = v;
+      else {
+        errors.push_back("line " + std::to_string(n) + ": kind must be cosmetic, qol, gameplay or content");
+        ok = false;
+      }
+    } else if (key == "profiles") {
+      for (const auto& item : SplitList(val)) out.profiles.push_back(Lower(item));
     } else if (key == "conflicts") {
       for (const auto& item : SplitList(val)) out.conflicts.push_back(item);
     } else if (key == "load_after") {
@@ -495,8 +504,37 @@ const Entry* Index::Find(const std::string& archive_path) const {
   return it == files.end() ? nullptr : &it->second;
 }
 
+namespace {
+std::string g_profile;
+bool g_profile_set = false;
+}  // namespace
+
+void SetProfile(const std::string& name) {
+  g_profile = Lower(name);
+  g_profile_set = true;
+}
+
+std::string Profile() {
+  if (g_profile_set && !g_profile.empty()) return g_profile;
+  const char* e = std::getenv("FFXII_PROFILE");
+  return e && *e ? Lower(e) : "modded";
+}
+
+bool InProfile(const ModInfo& m, const std::string& profile) {
+  const bool listed = std::find(m.profiles.begin(), m.profiles.end(), profile) != m.profiles.end();
+  if (profile == "vanilla") return m.kind == "cosmetic" && (m.profiles.empty() || listed);
+  if (profile == "classic") return listed || (m.kind == "cosmetic" && m.profiles.empty());
+  return m.profiles.empty() || listed;
+}
+
+std::string DisabledKey(const std::string& profile) {
+  return profile.empty() || profile == "modded" ? "ModsDisabled" : "ModsDisabled." + profile;
+}
+
 Index Build(const std::string& root_s, const std::unordered_set<std::string>& disabled) {
   Index ix;
+  const std::string profile = Profile();
+  ix.profile = profile;
   std::error_code ec;
   const fs::path root = fs::u8path(root_s);
   if (!fs::is_directory(root, ec)) return ix;
@@ -535,6 +573,16 @@ Index Build(const std::string& root_s, const std::unordered_set<std::string>& di
     for (const auto& n : m.wasm)
       if (!fs::is_regular_file(d / fs::u8path(n), ec))
         ix.errors.push_back(folder + ": wasm module '" + n + "' not found");
+    // Unlabeled: code, patches or replaced game files may change the rules;
+    // a mod with only textures (or nothing) is cosmetic.
+    if (m.kind.empty())
+      m.kind = (!m.native.empty() || !m.scripts.empty() || !m.wasm.empty() ||
+                fs::is_directory(d / "patch", ec) || fs::is_directory(d / "files", ec))
+                   ? "gameplay" : "cosmetic";
+    if (m.enabled && !InProfile(m, profile)) {
+      m.enabled = false;
+      m.off_reason = "not in the " + profile + " profile";
+    }
     ix.mods.push_back(m);
   }
   ResolveRelations(ix.mods, ix.errors);
@@ -611,6 +659,7 @@ Index Build(const std::string& root_s, const std::unordered_set<std::string>& di
 
 std::string Index::Report() const {
   std::ostringstream o;
+  if (!profile.empty()) o << "profile: " << profile << "\n";
   o << "mods: " << mods.size() << ", files served: " << files.size()
     << ", conflicts: " << conflicts.size() << "\n";
   std::vector<size_t> order(mods.size());
@@ -621,6 +670,7 @@ std::string Index::Report() const {
     o << (m.enabled ? "  [on]  " : "  [off] ") << m.id;
     if (m.name != m.id) o << " (" << m.name << ")";
     if (!m.version.empty()) o << " " << m.version;
+    if (!m.kind.empty()) o << "  [" << m.kind << "]";
     o << "  priority " << m.priority << ", " << m.won << " of " << m.files << " files";
     if (m.patches) o << ", " << m.patches << " patches";
     if (!m.off_reason.empty()) o << "  (" << m.off_reason << ")";

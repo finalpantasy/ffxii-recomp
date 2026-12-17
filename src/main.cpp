@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
@@ -27,9 +29,10 @@ namespace {
 void Usage() {
   std::cerr << "       ffxii_recomp --help\n"
                "usage: ffxii_recomp --game-dir PATH [--exe PATH] [--exact-sse-flags]\n"
-               "         [--mods-dir PATH] [--mods-disable ID,ID] [--mods-log] [--mods-watch] [--stable-ids]\n"
+               "         [--mods-dir PATH] [--mods-disable ID,ID] [--profile NAME] [--mods-log] [--mods-watch] [--stable-ids]\n"
                "         [--mods-list] [--no-native-mods]\n"
                "  --mods-watch      reload the mods folder when its files change\n"
+               "  --profile NAME    play profile: vanilla (cosmetic mods only), modded (default), classic (PS2 rules pack) or a custom name\n"
                "  --mods-list       print the mods that would load and exit (1 on errors)\n"
                "  --no-native-mods  load no mod DLLs (mod.ini native = ...); scripts still load\n"
                "         [--luau-interp]\n"
@@ -147,6 +150,14 @@ int main(int argc, char** argv) {
       SetSwitch("FFXII_MODS_DIR", argv[++i]);
     } else if (arg == "--mods-disable" && i + 1 < argc) {
       SetSwitch("FFXII_MODS_DISABLE", argv[++i]);
+    } else if (arg == "--profile" && i + 1 < argc) {
+      const std::string p = argv[++i];
+      if (p.empty() || p.size() > 32 ||
+          !std::all_of(p.begin(), p.end(), [](unsigned char c) { return std::isalnum(c) || c == '-' || c == '_'; })) {
+        std::cerr << "--profile: use vanilla, modded, classic or a name of letters, digits, - and _\n";
+        return 2;
+      }
+      SetSwitch("FFXII_PROFILE", p.c_str());
     } else if (arg == "--mods-log") {
       SetSwitch("FFXII_MODS_LOG", "1");
     } else if (arg == "--mods-list") {

@@ -224,7 +224,7 @@ void LoadMods(Options& o, bool rescan = true) {
   const char* dir = std::getenv("FFXII_MODS_DIR");
   o.mods_root = mods::ResolveRoot(dir ? dir : "", recomp::platform::ExeDir(), o.game_dir);
   (void)rescan;
-  if (!o.mods_off_read) o.mods_off = mods::ParseIdList(config_rows::IniValue("ModsDisabled")), o.mods_off_read = true;
+  if (!o.mods_off_read) o.mods_off = mods::ParseIdList(config_rows::IniValue(mods::DisabledKey(mods::Profile()))), o.mods_off_read = true;
   const mods::Index index = mods::Build(o.mods_root, o.mods_off);
   o.mod_list = index.mods;
   o.conflicts = index.conflicts;
@@ -341,7 +341,7 @@ void Save(Options& o) {
   if (IsGameDir(o.game_dir)) SetIniValue("GameDir", o.game_dir);
   std::string off;
   for (const std::string& id : o.mods_off) off += (off.empty() ? "" : ",") + id;
-  SetIniValue("ModsDisabled", off);
+  SetIniValue(mods::DisabledKey(mods::Profile()), off);
   if (o.keys >= 0) config_rows::SetKeyLayout(DataDir(), o.keys == 1);
 }
 
