@@ -23,6 +23,7 @@ mod scenario;
 mod bench;
 mod sheet;
 mod walk;
+mod viewer;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -67,6 +68,7 @@ Frame capture (offline, no game needed):
   datadiff <orig> <mod> [-o patch.txt] [--verify] | --dir <orig root|vbf> <mod root> -o OUT  turn whole-file data mods into patch lines
   classic build <Past .zip or folder> <mods dir> [--vbf P] [--force]  build the Classic rules mod from the player's own copy of The Insurgent's Past
   hookpoints build                                       write analysis/maps/hookpoints.tsv (every hookable point)
+  view open|on|off|set|target|hud|shot|turntable ...  in-engine model viewer (orbit camera, HUD hidden; `view help`)
   hooks search <text> | info <VA> | list --kind K | add <VA> <name> [--why T] [--dry-run] [--relift|--relift-dry]  find hook points; add a probe to lifter.manifest
   nexus import <mod .zip or folder> <mods dir> [--vbf P] [--all] [--force]  turn a downloaded External File Loader mod into mod folders (Lua kept under legacy-lua/, not run)
   texdiff <name> --mods DIR [scenario flags]  run a scenario without and with a mods folder, diff the shots
@@ -691,6 +693,7 @@ fn main() {
         "nexus" => nexus::run(&args),
         "hookpoints" if args.first().map(|s| s.as_str()) == Some("build") => hookpoints::run_build(&args[1..]),
         "hooks" => hookpoints::run_hooks(port, &args),
+        "view" => viewer::run(port, &args),
         "bench" => bench::run(port, &args),
         "vbf-extract" if args.len() >= 3 && args[0] == "--glob" => {
             // vbf-extract --glob PATTERN OUTDIR [vbf]: every matching archive file, under OUTDIR with its archive path.

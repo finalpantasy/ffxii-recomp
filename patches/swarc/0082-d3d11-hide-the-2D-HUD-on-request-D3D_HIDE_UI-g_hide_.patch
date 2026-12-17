@@ -1,0 +1,74 @@
+From bf2e0c92ec9cb4bdbca2c0b0e6e82473ba714d13 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 08:25:51 -0500
+Subject: [PATCH] d3d11: hide the 2D HUD on request (D3D_HIDE_UI, g_hide_ui)
+ for the model viewer
+
+---
+ platforms/win32/src/win32/d3d11.cpp | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/platforms/win32/src/win32/d3d11.cpp b/platforms/win32/src/win32/d3d11.cpp
+index 1661ac2..9ae6f49 100644
+--- a/platforms/win32/src/win32/d3d11.cpp
++++ b/platforms/win32/src/win32/d3d11.cpp
+@@ -929,6 +929,9 @@ void Dump() {
+ // shader also draws the zero-width side strips, which stay.
+ }  // namespace
+ int g_no_letterbox = -1;  // -1: the environment decides
++// <ID>_D3D_HIDE_UI=1, or recomp::hle::g_hide_ui (the model viewer): skip the 2D HUD drawn over the
++// finished frame (draws with the 2D vertex shader FC8DBDDC3FA2F656, except its two scene-pass uses).
++int g_hide_ui = -1;  // -1: the environment decides
+ namespace {
+ namespace letterbox {
+ constexpr uint64_t kBarPs = 0xA247C1A2C9A7EB55ull;  // scene-pass strips under the bars
+@@ -950,6 +953,17 @@ std::unordered_set<const void*> g_skip_shaders;
+ // track that shader, the bound vertex buffer and the persistent guest copies of buffer data.
+ constexpr uint64_t kUiPs = 0xA8E24818145574A7ull;
+ std::unordered_set<const void*> g_ui_shaders;
++constexpr uint64_t kUi2dVs = 0xFC8DBDDC3FA2F656ull;
++std::unordered_set<const void*> g_ui_vs, g_scene_2d_ps;
++const void* g_vs = nullptr;
++bool HideUi() {
++  static const bool env = [] {
++    const char* e = Env("D3D_HIDE_UI");
++    return e && *e && *e != '0';
++  }();
++  const int live = recomp::hle::g_hide_ui;
++  return live >= 0 ? live != 0 : env;
++}
+ const void* g_vb = nullptr;
+ uint32_t g_vb_stride = 0, g_vb_off = 0, g_start = 0;
+ std::unordered_map<const void*, std::pair<const uint8_t*, size_t>> g_vb_data;
+@@ -973,12 +987,17 @@ void OnShader(const void* host, const void* code, size_t size) {
+     std::lock_guard<std::mutex> lock(g_mu);
+     g_ui_shaders.insert(host);
+   }
++  if (h == kUi2dVs || h == 0x28B080D010CF20D2ull || h == 0xC21CA75265670369ull) {
++    std::lock_guard<std::mutex> lock(g_mu);
++    (h == kUi2dVs ? g_ui_vs : g_scene_2d_ps).insert(host);
++  }
+   if (h != kBarPs) return;
+   std::lock_guard<std::mutex> lock(g_mu);
+   g_bar_shaders.insert(host);
+ }
+ void OnSetShader(char stage, const void* host) {
+   if (stage == 'P') g_ps = host;
++  if (stage == 'V') g_vs = host;
+ }
+ void OnTargets(ID3D11RenderTargetView* view) {
+   if (!On()) return;
+@@ -1024,6 +1043,10 @@ bool UiBar() {
+   return true;
+ }
+ bool Skip() {
++  if (g_vs && HideUi()) {
++    std::lock_guard<std::mutex> lock(g_mu);
++    if (g_ui_vs.count(g_vs) && !g_scene_2d_ps.count(g_ps)) return true;
++  }
+   if (On() && g_ps && UiBar()) return true;
+   if (SkipHash() && g_ps) {
+     std::lock_guard<std::mutex> lock(g_mu);
+-- 
+2.51.0.windows.1
+

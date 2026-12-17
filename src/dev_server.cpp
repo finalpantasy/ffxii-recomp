@@ -15,6 +15,7 @@
 //   read <va> <len>           guest bytes as hex (va hex, len decimal)
 //   write <va> <hex>          writes guest bytes (game thread)
 //   hooks [va]                installed hooks: VA, install order, via, owner, how
+//   view <cmd>                model viewer: on|off, set yaw= pitch= dist= height=, target, hud on|off
 //   pad <buttons> <lx> <ly> <rx> <ry> <lt> <rt>
 //                             virtual pad state (buttons hex, XINPUT bits;
 //                             sticks -32768..32767; triggers 0..255)
@@ -71,6 +72,7 @@ using Sock = int;
 #include "ffxii_mod.h"
 #include "entry_trace.h"
 #include "luau_mods.h"
+#include "viewer.h"
 #include "runtime/env.h"
 #include "runtime/log.h"
 
@@ -373,6 +375,14 @@ bool Handle(Reader& r, const std::string& line) {
     });
     if (!ran) return Reply(s, false, "game thread reached no frame in 15 s\n");
     return Reply(s, true, out.empty() ? "no hits\n" : out);
+  }
+  if (c == "view") {
+    // view ...: the model viewer (viewer.h), run on the game thread.
+    std::string out;
+    bool ok = false;
+    const std::string a = args;
+    const bool ran = OnGame([&] { out = ::ffxii::viewer::Command(a, ok); });
+    return Reply(s, ran && ok, ran ? out : "game thread reached no frame in 15 s\n");
   }
   if (c == "hooks") {
     // hooks [va hex]: installed hooks, one per line: VA order via owner how.

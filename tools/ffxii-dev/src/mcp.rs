@@ -44,6 +44,8 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "required": ["op", "args"], "properties": {"op": {"enum": ["bars", "texmap", "texcheck", "datadiff", "classic", "nexus", "bench", "texpack", "pbrmaps", "phyre", "timeline", "barscan", "diff", "regress", "strip", "sheet", "passes", "dxbc", "shaders", "recap"]}, "args": {"type": "array", "items": {"type": "string"}}}}},
         {"name": "hook_points", "description": "The hook point catalog (analysis/maps/hookpoints.tsv): every lifted function entry, probe, replace, crt line, dispatch target, task handler, named global and known label. op live: hooks installed in the running game (needs the dev port; va optional; catalog=true adds catalog names): VA, order, via engine/native/luau/wasm, owner, how entry/direct/dispatch. op search: text in names, notes or addresses (query). info: one address (va): its row, containing function, other points in it, nearby probes. list: all rows of one kind (kind: entry, probe, replace, crt, dispatch, task, global, known). add: append `hook <va> <name>` to analysis/maps/lifter.manifest (va, name, optional why); it must be an instruction start inside a lifted function with no probe yet. add changes a file and needs confirm=true; dry_run=true shows the line without writing; after add run `bash tools/relift.sh`.",
          "inputSchema": {"type": "object", "required": ["op"], "properties": {"op": {"enum": ["search", "info", "list", "add", "live"]}, "catalog": {"type": "boolean"}, "query": {"type": "string"}, "va": {"type": "string"}, "kind": {"type": "string"}, "name": {"type": "string"}, "why": {"type": "string"}, "limit": {"type": "integer"}, "dry_run": {"type": "boolean"}, "confirm": {"type": "boolean"}}}},
+        {"name": "game_view", "description": "In-engine model viewer: an orbit camera around a character with the HUD hidden, for reviewing models and textures. op open: start the game in the viewer scene (Dalmasca Westersand by day), args [--data, DIR, --res, 2560x1440, --map, 0EC:0]. on|off|state. set: args [yaw=180, pitch=8, dist=3, height=1] (degrees, metres; yaw 180 faces the default party). target: args [player | actor hex from game_nav npcs | x,y,z]. hud: args [on|off]. shot: one clean image (args [path, --scale, 1]). turntable: a labeled sheet of n views around the target, returned as an image (args [--n, 8, --pitch, 8, --dist, 3, --height, 1, --scale, 2]).",
+         "inputSchema": {"type": "object", "required": ["op"], "properties": {"op": {"enum": ["open", "on", "off", "state", "set", "target", "hud", "shot", "turntable"]}, "args": {"type": "array", "items": {"type": "string"}}}}},
         {"name": "game_scenario", "description": "Run a whole scenario: copy a base data folder, start the hidden muted game with quick start, optionally write a story value and warp to a map, take a shot series, stop the game, build strip.png. Blocks for minutes. args is the CLI list: [name, --base, dir, --map, 1BF:2, --story, N, --shots, 12, --gap, 3, ...]; [name, --help] lists options. Needs FFXII_DEV_EXE and FFXII_GAME_DIR.",
          "inputSchema": {"type": "object", "required": ["args"], "properties": {"args": {"type": "array", "items": {"type": "string"}}, "port": port}}}
     ])
@@ -103,6 +105,31 @@ fn call(name: &str, a: &Value, default_port: u16) -> Result<Value, String> {
                 "recap" => crate::recap::run(&v),
                 o => Err(format!("unknown op {o}")),
             }.map(text);
+        }
+        "game_view" => {
+            let op = a["op"].as_str().ok_or("op is required")?;
+            let mut v: Vec<String> = vec![op.to_string()];
+            if let Some(xs) = a["args"].as_array() {
+                v.extend(xs.iter().filter_map(|x| x.as_str().map(String::from)));
+            }
+            let out = match op {
+                "turntable" if !v.iter().any(|x| x == "--out") => {
+                    let p = std::env::temp_dir().join(format!("ffxii-view-{port}.png"));
+                    v.extend(["--out".into(), p.display().to_string()]);
+                    Some(p)
+                }
+                "turntable" => v.iter().position(|x| x == "--out").and_then(|i| v.get(i + 1)).map(std::path::PathBuf::from),
+                "shot" => {
+                    if v.len() < 2 { v.push(std::env::temp_dir().join(format!("ffxii-view-shot-{port}.png")).display().to_string()); }
+                    Some(std::path::PathBuf::from(&v[1]))
+                }
+                _ => None,
+            };
+            let r = crate::viewer::run(port, &v)?;
+            return match out.and_then(|p| std::fs::read(&p).ok()) {
+                Some(png) => Ok(json!([{"type": "image", "data": b64(&png), "mimeType": "image/png"}, {"type": "text", "text": r}])),
+                None => Ok(text(r)),
+            };
         }
         "hook_points" => {
             let lim = a["limit"].as_u64().unwrap_or(60) as usize;
