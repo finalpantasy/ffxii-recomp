@@ -333,7 +333,7 @@ static void KeyedLists() {
     CHECK(p.adds.size() == 2 && p.removes.size() == 2 && p.ops.size() == 1);
     CHECK(p.adds.size() == 2 && p.adds[0].key == "p 1 r my.sword" && p.adds[0].from == "p 1 r 2" &&
           p.adds[1].bytes.size() == 8);
-    CHECK(errs.size() == 5 && p.string_removes == std::vector<std::string>{"s 1"});
+    CHECK(errs.size() == 4 && p.string_removes == std::vector<std::string>{"s 1"} && p.strings.count("a 0"));
   }
   std::vector<Bytes> five;
   for (int i = 0; i < 5; ++i) five.push_back(Rec(i));
@@ -724,7 +724,56 @@ static void SectionsAndRemovals() {
     CHECK(EbpSection(r.out, 4, s4) && s4[1] == 7 && s4[0] == 0x44);
     // Not an EBP2 file.
     CHECK(Merge(MakeSt2({Z("A")}), {PatchSource("a", "e 3 0 = 01\n")}, r, err));
-    CHECK(HasNote(r, "a: 'e' lines apply only to EBP2 scripts; skipped"));
+    CHECK(HasNote(r, "a: 'e' lines apply only to EBP2 scripts and pack containers; skipped"));
+  }
+}
+
+// Added strings ("add s <j> = text"): the new string takes final index j.
+static void AddedStrings() {
+  std::string err;
+  MergeResult r;
+  RawUnits u;
+  auto U = [&](const Bytes& d) { u.clear(); return Units(d, u, err); };
+  const Bytes ebp = MakeEbp({"Hi", "Yo", "Ok"});
+  Bytes out;
+  CHECK(Rebuild(ebp, {{"a 1", "New"}}, out, err));
+  CHECK(U(out) && u.size() == 4 && u["s 0"] == Enc("Hi") && u["s 2"] == Enc("Yo") && u["s 3"] == Enc("Ok"));
+  CHECK(u["s 1"] == Enc("New"));
+  CHECK(Rebuild(ebp, {{"a 4", "End"}, {"a 0", "Top"}}, out, err));
+  CHECK(U(out) && u.size() == 5);
+  CHECK(u["s 0"] == Enc("Top") && u["s 1"] == Enc("Hi") && u["s 4"] == Enc("End"));
+  CHECK(!Rebuild(ebp, {{"a 4", "Far"}}, out, err));  // past the end
+  CHECK(!Rebuild(MakeSt2({Z("A")}), {{"a 0", "X"}}, out, err));
+  // Patch lines; removal and addition together (removals first).
+  CHECK(Merge(ebp, {PatchSource("a", "remove s 0\nadd s 1 = Mid\n")}, r, err) && U(r.out));
+  CHECK(u.size() == 3 && u["s 0"] == Enc("Yo") && u["s 1"] == Enc("Mid") && u["s 2"] == Enc("Ok"));
+  // Two mods adding at the same index: the better-ranked one wins.
+  CHECK(Merge(ebp, {PatchSource("a", "add s 3 = One\n"), PatchSource("b", "add s 3 = Two\n")}, r, err) && U(r.out));
+  CHECK(u.size() == 4 && u["s 3"] == Enc("One"));
+  CHECK(HasNote(r, "a 3: added string of a over b (needs-patch)"));
+  CHECK(Merge(ebp, {PatchSource("a", "add s 3 = One\n"), PatchSource("b", "add s 3 = One\n")}, r, err));
+  CHECK(HasNote(r, "a 3: a, b (identical)"));
+  std::vector<std::string> errs;
+  ParsePatch("add s x = No\nadd s 1 2 = No\n", errs);
+  CHECK(errs.size() == 2);
+  // Sections of a pack container: bytes edited, or the whole section replaced (longer, binary).
+  {
+    const Bytes pack = MakePack(MakeTable({Rec(0), Rec(1)}));
+    CHECK(IsPack(pack) && !IsPack(ebp));
+    Bytes sec1;
+    CHECK(PackSection(pack, 1, sec1));
+    CHECK(Merge(pack, {PatchSource("a", "e 1 0x20 = ee\n")}, r, err));
+    Bytes now;
+    CHECK(PackSection(r.out, 1, now) && now.size() == sec1.size() && now[0x20] == 0xEE && sec1[0x20] != 0xEE);
+    Source s = PatchSource("b", "e 1 file big.bin\n");
+    s.patch.section_files[0].loaded = true;
+    s.patch.section_files[0].bytes = Bytes(50, 0x5A);
+    CHECK(Merge(pack, {s}, r, err));
+    CHECK(PackSection(r.out, 1, now) && now.size() == 50 && now[0] == 0x5A);
+    Bytes sec0, sec0n;
+    CHECK(PackSection(pack, 0, sec0) && PackSection(r.out, 0, sec0n) && sec0 == sec0n);
+    CHECK(Merge(pack, {PatchSource("c", "e 9 file x.bin\n")}, r, err));
+    CHECK(r.out == pack);
   }
 }
 
@@ -756,6 +805,7 @@ int main(int argc, char** argv) {
   KeyedLists();
   ResourceIds();
   SectionsAndRemovals();
+  AddedStrings();
   int files = 0, texts = 0, units = 0, records = 0, tables = 0;
   for (int i = 1; i < argc; ++i) {
     Bytes d;

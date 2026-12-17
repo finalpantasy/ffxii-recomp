@@ -66,6 +66,12 @@ bool EbpSection(const Bytes& d, int k, Bytes& out);
 // keeps its alignment (up to 0x40); later section offsets move with it.
 bool EbpReplaceSection(const Bytes& d, int k, const Bytes& sec, Bytes& out, std::string& err);
 
+// Pack containers (such as battle_pack.bin: a count, section offsets, sections
+// aligned to 8): the same by section number, for any kind of section.
+bool IsPack(const Bytes& d);
+bool PackSection(const Bytes& d, int k, Bytes& out);
+bool PackReplaceSection(const Bytes& d, int k, const Bytes& sec, Bytes& out, std::string& err);
+
 // The record list of an st2e data table (no strings), whose records can be
 // added and removed. Keyed by prefix: "" for a file that is one table,
 // "p <k> " for pack section k. Their units are "<prefix>r <i>".

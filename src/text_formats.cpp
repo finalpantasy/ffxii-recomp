@@ -230,8 +230,8 @@ void EbpSplice(const Bytes& d, uint32_t t, Bytes sec, bool keep_size, size_t ali
   }
 }
 
-bool EbpBuild(const Bytes& d, const std::map<size_t, Bytes>& rep, const std::set<size_t>& rm, Bytes& out,
-              std::string& err) {
+bool EbpBuild(const Bytes& d, const std::map<size_t, Bytes>& rep, const std::set<size_t>& rm,
+              const std::map<size_t, Bytes>& adds, Bytes& out, std::string& err) {
   uint32_t t = 0;
   std::vector<Unit> old;
   std::vector<uint16_t> attrs;
@@ -247,6 +247,18 @@ bool EbpBuild(const Bytes& d, const std::map<size_t, Bytes>& rep, const std::set
     old.erase(old.begin() + std::ptrdiff_t(*it));
     now.erase(now.begin() + std::ptrdiff_t(*it));
     attrs.erase(attrs.begin() + std::ptrdiff_t(*it));
+  }
+  // New strings take their final index (after the removals), lowest first;
+  // each shares the attribute of the string before it.
+  for (const auto& [j, b] : adds) {
+    if (j > now.size()) return err = "added string " + std::to_string(j) + " is past the end", false;
+    Unit u;
+    u.offset = j ? old[j - 1].offset : 0;  // laid out beside its neighbor; the first entry must stay first
+    u.raw = b;
+    const uint16_t attr = j ? attrs[j - 1] : (attrs.empty() ? 0 : attrs[0]);
+    old.insert(old.begin() + std::ptrdiff_t(j), u);
+    now.insert(now.begin() + std::ptrdiff_t(j), b);
+    attrs.insert(attrs.begin() + std::ptrdiff_t(j), attr);
   }
   Bytes body;
   std::vector<uint32_t> offs;
@@ -619,9 +631,16 @@ bool RebuildStrings(Kind kind, const Bytes& d0, const RawUnits& rep0, const KeyS
       return err = "bad string key '" + key + "'", false;
     return true;
   };
-  std::map<size_t, Bytes> idx;
+  std::map<size_t, Bytes> idx, adds;
   for (const auto& [key, raw] : rep) {
     size_t i;
+    if (key.rfind("a ", 0) == 0) {
+      std::vector<std::string> p;
+      if (kind != Kind::kEbp) return err = "added strings apply to EBP2 scripts", false;
+      if (!ParseKey(key, p) || p.size() != 2 || !ToIndex(p[1], i)) return err = "bad add key '" + key + "'", false;
+      adds[i] = raw;
+      continue;
+    }
     if (!index(key, i)) return false;
     idx[i] = raw;
   }
@@ -631,7 +650,7 @@ bool RebuildStrings(Kind kind, const Bytes& d0, const RawUnits& rep0, const KeyS
     if (!index(key, i)) return false;
     drop.insert(i);
   }
-  return kind == Kind::kEbp ? EbpBuild(d, idx, drop, out, err) : St2Build(d, idx, drop, out, err);
+  return kind == Kind::kEbp ? EbpBuild(d, idx, drop, adds, out, err) : St2Build(d, idx, drop, out, err);
 }
 
 bool RebuildPack(const Bytes& d, const RawUnits& rep, const KeySet& rm, Bytes& out, std::string& err) {
@@ -891,6 +910,27 @@ bool EbpReplaceSection(const Bytes& d, int k, const Bytes& sec, Bytes& out, std:
   return true;
 }
 
+bool IsPack(const Bytes& d) {
+  std::vector<Bytes> secs;
+  return PackSections(d, secs);
+}
+
+bool PackSection(const Bytes& d, int k, Bytes& out) {
+  std::vector<Bytes> secs;
+  if (k < 0 || !PackSections(d, secs) || size_t(k) >= secs.size()) return false;
+  out = std::move(secs[size_t(k)]);
+  return true;
+}
+
+bool PackReplaceSection(const Bytes& d, int k, const Bytes& sec, Bytes& out, std::string& err) {
+  std::vector<Bytes> secs;
+  if (k < 0 || !PackSections(d, secs) || size_t(k) >= secs.size())
+    return err = "no pack section " + std::to_string(k), false;
+  secs[size_t(k)] = sec;
+  out = PackBuild(secs);
+  return true;
+}
+
 bool EncodeUnits(const Bytes& d, const Replacements& rep, RawUnits& out, std::string& err) {
   const Kind k = Detect(d);
   RawUnits units;
@@ -898,6 +938,15 @@ bool EncodeUnits(const Bytes& d, const Replacements& rep, RawUnits& out, std::st
   for (const auto& [key, text] : rep) {
     std::vector<std::string> p;
     ParseKey(key, p);
+    size_t add_at;
+    if (p.size() == 2 && p[0] == "a" && ToIndex(p[1], add_at)) {
+      // A new string: "a <j>" takes index j once removals are done. EBP2 only.
+      Bytes nb;
+      if (k != Kind::kEbp) return err = "added strings apply to EBP2 scripts", false;
+      if (!EncodeUnit(Kind::kEbp, text, Bytes{}, nb, err)) return err = "a " + p[1] + ": " + err, false;
+      out["a " + p[1]] = std::move(nb);
+      continue;
+    }
     std::string norm;
     for (const auto& x : p) norm += (norm.empty() ? "" : " ") + x;
     if (IsRecordKey(p[0] == "p" && p.size() > 2 ? norm.substr(norm.find(' ', 2) + 1) : norm))
