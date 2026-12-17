@@ -186,3 +186,5 @@ Adding a probe: `ffxii-dev hooks add <VA> <name> [--why text] [--dry-run] [--rel
 - Dev port: `hooks [va]` prints `VA order via owner how` lines.
 
 Verified in run hreg (Golmore with `examples/luau-gambits-plus`): 27 hooks listed from Luau through the dev port, engine ones from save_runtime, overrides, vp8_host, quickstart, render_scale, config_rows and frame_rate, plus `305CC0 luau gambitsplus entry` and `248030 luau gambitsplus direct`; `covers_direct(0x22A770)` true; no FATAL. Native DLL hooks go through the same function but were not run.
+
+`ffxii-dev hooks live [VA] [--catalog]` asks the running game (dev port, `hooks` request) for its installed hooks: `VA order via owner how` (via engine/native/luau/wasm, how entry/direct/dispatch); `--catalog` adds the catalog name. `hooks info <VA>` appends the live installs when a port answers; the MCP tool `hook_points` has op `live`.

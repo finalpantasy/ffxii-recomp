@@ -211,7 +211,7 @@ pub fn build(root: &Path) -> Result<(String, Vec<Row>), String> {
     for f in &funcs {
         let r = row(&mut rows, f.entry);
         r.sources.insert("functions".into());
-        if f.name != format!("FUN_{:08X}", f.entry) {
+        if !f.name.eq_ignore_ascii_case(&format!("FUN_{:08X}", f.entry)) {
             add_name(r, &f.name);
         }
     }
@@ -609,20 +609,63 @@ pub fn add_args(va: &str, name: &str, why: Option<&str>, dry: bool) -> Result<St
     add(&root, va, name, why, dry, false).map(|r| r.text)
 }
 
-pub fn run_hooks(args: &[String]) -> Result<String, String> {
+/// Installed hooks from a running game: lines `VA order via owner how`. With `catalog`, each row gets
+/// the name the catalog has for its address.
+pub fn live(port: u16, va: Option<&str>, catalog: bool) -> Result<String, String> {
+    let mut c = crate::Client::connect(port)?;
+    let reply = c.req(&match va { Some(v) => format!("hooks {}", v.trim_start_matches("0x")), None => "hooks".to_string() }, None)?;
+    if reply.trim() == "no hooks" {
+        return Ok(reply);
+    }
+    let names: BTreeMap<u32, String> = if catalog {
+        let root = find_root()?;
+        load(&root)?.into_iter().map(|r| (r.va, r.names.first().cloned().unwrap_or_default())).collect()
+    } else {
+        BTreeMap::new()
+    };
+    let mut out = String::from("VA        order  via     owner            how");
+    out.push_str(if catalog { "       name\n" } else { "\n" });
+    let mut n = 0;
+    for l in reply.lines() {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        if w.len() < 5 {
+            continue;
+        }
+        n += 1;
+        out.push_str(&format!("{:<9} {:<6} {:<7} {:<16} {:<9}", w[0], w[1], w[2], w[3], w[4]));
+        if catalog {
+            out.push_str(&format!(" {}", parse_va(w[0]).and_then(|v| names.get(&v)).cloned().unwrap_or_default()));
+        }
+        out.push('\n');
+    }
+    out.push_str(&format!("{n} installed hooks\n"));
+    Ok(out)
+}
+
+pub fn info_live(port: u16, va_text: &str) -> Result<String, String> {
+    let mut s = info(va_text)?;
+    if let Ok(l) = live(port, Some(va_text), false) {
+        s.push_str("live installs:\n");
+        s.push_str(&l);
+    }
+    Ok(s)
+}
+
+pub fn run_hooks(port: u16, args: &[String]) -> Result<String, String> {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("");
     let rest = if args.is_empty() { &args[..] } else { &args[1..] };
     let pos = positional(rest);
     let lim: usize = opt(rest, "--limit").and_then(|x| x.parse().ok()).unwrap_or(60);
     match sub {
         "search" if !pos.is_empty() => search(&pos.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" "), lim),
-        "info" if !pos.is_empty() => info(pos[0]),
+        "info" if !pos.is_empty() => info_live(port, pos[0]),
+        "live" => live(port, pos.first().map(|s| s.as_str()), flag(rest, "--catalog")),
         "list" => list(&opt(rest, "--kind").unwrap_or_default(), lim),
         "add" if pos.len() >= 2 => {
             let root = find_root()?;
             let va = parse_va(pos[0]).ok_or("bad address")?;
             add(&root, va, pos[1], opt(rest, "--why").as_deref(), flag(rest, "--dry-run"), flag(rest, "--relift")).map(|r| r.text)
         }
-        _ => Err("usage: hooks search <text> | info <VA> | list --kind K | add <VA> <name> [--why text] [--dry-run] [--relift]".into()),
+        _ => Err("usage: hooks search <text> | info <VA> | list --kind K | live [VA] [--catalog] | add <VA> <name> [--why text] [--dry-run] [--relift]".into()),
     }
 }

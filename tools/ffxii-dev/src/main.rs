@@ -690,7 +690,7 @@ fn main() {
         "classic" => classic::run(&args),
         "nexus" => nexus::run(&args),
         "hookpoints" if args.first().map(|s| s.as_str()) == Some("build") => hookpoints::run_build(&args[1..]),
-        "hooks" => hookpoints::run_hooks(&args),
+        "hooks" => hookpoints::run_hooks(port, &args),
         "bench" => bench::run(port, &args),
         "vbf-extract" if args.len() >= 3 && args[0] == "--glob" => {
             // vbf-extract --glob PATTERN OUTDIR [vbf]: every matching archive file, under OUTDIR with its archive path.
