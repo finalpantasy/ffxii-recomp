@@ -1,0 +1,943 @@
+{
+  "findings": [
+    {
+      "detail": {
+        "a": "0x3df1361",
+        "b": "0x6e867b8f",
+        "delta": 1789356078,
+        "field": "crc",
+        "offset": "0x0",
+        "type": "u32"
+      },
+      "kind": "changed",
+      "message": "crc: 0x3df1361 -> 0x6e867b8f"
+    },
+    {
+      "detail": {
+        "a": 8793,
+        "b": 10543,
+        "delta": 1750,
+        "field": "counter_08",
+        "offset": "0x8",
+        "type": "u32"
+      },
+      "kind": "changed",
+      "message": "counter_08: 8793 -> 10543"
+    },
+    {
+      "detail": {
+        "a": 30238,
+        "b": 34199,
+        "delta": 3961,
+        "field": "counter_0c",
+        "offset": "0xc",
+        "type": "u32"
+      },
+      "kind": "changed",
+      "message": "counter_0c: 30238 -> 34199"
+    },
+    {
+      "detail": {
+        "a": 1643381,
+        "b": 1744863,
+        "delta": 101482,
+        "field": "playtime_frames",
+        "offset": "0x10",
+        "type": "u32"
+      },
+      "kind": "changed",
+      "message": "playtime_frames: 1643381 -> 1744863"
+    },
+    {
+      "detail": {
+        "a": "0x42",
+        "b": "0x46",
+        "delta": 4,
+        "field": "list_map",
+        "offset": "0x4c",
+        "type": "u32"
+      },
+      "kind": "changed",
+      "message": "list_map: 0x42 -> 0x46"
+    },
+    {
+      "detail": {
+        "a": 1,
+        "b": 2,
+        "delta": 1,
+        "field": "slot",
+        "offset": "0x54",
+        "type": "u32"
+      },
+      "kind": "changed",
+      "message": "slot: 1 -> 2"
+    },
+    {
+      "detail": {
+        "a": "0x42",
+        "b": "0x46",
+        "delta": 4,
+        "field": "map",
+        "offset": "0x1244",
+        "type": "u32"
+      },
+      "kind": "changed",
+      "message": "map: 0x42 -> 0x46"
+    },
+    {
+      "detail": {
+        "a": "0x38",
+        "b": "0x3e",
+        "delta": 6,
+        "field": "prev_map",
+        "offset": "0x124c",
+        "type": "u32"
+      },
+      "kind": "changed",
+      "message": "prev_map: 0x38 -> 0x3e"
+    },
+    {
+      "detail": {
+        "a": "0x42",
+        "b": "0x46",
+        "delta": 4,
+        "field": "save_point_map",
+        "offset": "0x125c",
+        "type": "u32"
+      },
+      "kind": "changed",
+      "message": "save_point_map: 0x42 -> 0x46"
+    },
+    {
+      "detail": {
+        "a": "0x3df1361",
+        "b": "0x6e867b8f",
+        "delta": 1789356078,
+        "field": "crc_mirror",
+        "offset": "0xe200",
+        "type": "u32"
+      },
+      "kind": "changed",
+      "message": "crc_mirror: 0x3df1361 -> 0x6e867b8f"
+    },
+    {
+      "detail": {
+        "a": 575,
+        "b": 606,
+        "delta": 31,
+        "field": "chars[0].max_hp",
+        "offset": "0x222c",
+        "type": "u32"
+      },
+      "kind": "changed",
+      "message": "chars[0].max_hp: 575 -> 606"
+    },
+    {
+      "detail": {
+        "a": 112,
+        "b": 118,
+        "delta": 6,
+        "field": "chars[0].max_mp",
+        "offset": "0x2230",
+        "type": "u16"
+      },
+      "kind": "changed",
+      "message": "chars[0].max_mp: 112 -> 118"
+    },
+    {
+      "detail": {
+        "a": 20,
+        "b": 18,
+        "delta": -2,
+        "field": "chars[0].attack",
+        "offset": "0x2236",
+        "type": "u8"
+      },
+      "kind": "changed",
+      "message": "chars[0].attack: 20 -> 18"
+    },
+    {
+      "detail": {
+        "a": 575,
+        "b": 606,
+        "delta": 31,
+        "field": "chars[0].hp",
+        "offset": "0x2250",
+        "type": "u32"
+      },
+      "kind": "changed",
+      "message": "chars[0].hp: 575 -> 606"
+    },
+    {
+      "detail": {
+        "a": 112,
+        "b": 118,
+        "delta": 6,
+        "field": "chars[0].mp",
+        "offset": "0x2254",
+        "type": "u16"
+      },
+      "kind": "changed",
+      "message": "chars[0].mp: 112 -> 118"
+    },
+    {
+      "detail": {
+        "a": "0x10a1",
+        "b": "0x106f",
+        "delta": -50,
+        "field": "chars[0].equip[weapon]",
+        "offset": "0x2258",
+        "type": "u16"
+      },
+      "kind": "changed",
+      "message": "chars[0].equip[weapon]: 0x10a1 -> 0x106f"
+    },
+    {
+      "detail": {
+        "a": 5517,
+        "b": 7324,
+        "delta": 1807,
+        "field": "chars[0].exp",
+        "offset": "0x2394",
+        "type": "u32"
+      },
+      "kind": "changed",
+      "message": "chars[0].exp: 5517 -> 7324"
+    },
+    {
+      "detail": {
+        "a": 2,
+        "b": 15,
+        "delta": 13,
+        "field": "chars[0].lp",
+        "offset": "0x2398",
+        "type": "u32"
+      },
+      "kind": "changed",
+      "message": "chars[0].lp: 2 -> 15"
+    },
+    {
+      "detail": {
+        "a": "00000080000000000000000c0000200000060000060000804000000040100000e014f00000000000000000000000",
+        "b": "00000080000000000000000c00006000000e0000060000804000000040100000e014f00000000000000000000000",
+        "field": "chars[0].licenses",
+        "offset": "0x239c",
+        "type": "bytes"
+      },
+      "kind": "changed",
+      "message": "chars[0].licenses: 00000080000000000000000c0000200000060000060000804000000040100000e014f00000000000000000000000 -> 00000080000000000000000c00006000000e0000060000804000000040100000e014f00000000000000000000000"
+    },
+    {
+      "detail": {
+        "a": 9,
+        "b": 10,
+        "delta": 1,
+        "field": "chars[0].level",
+        "offset": "0x23ca",
+        "type": "u8"
+      },
+      "kind": "changed",
+      "message": "chars[0].level: 9 -> 10"
+    },
+    {
+      "detail": {
+        "a": 412,
+        "b": 554,
+        "delta": 142,
+        "field": "chars[2].max_hp",
+        "offset": "0x25bc",
+        "type": "u32"
+      },
+      "kind": "changed",
+      "message": "chars[2].max_hp: 412 -> 554"
+    },
+    {
+      "detail": {
+        "a": 132,
+        "b": 143,
+        "delta": 11,
+        "field": "chars[2].max_mp",
+        "offset": "0x25c0",
+        "type": "u16"
+      },
+      "kind": "changed",
+      "message": "chars[2].max_mp: 132 -> 143"
+    },
+    {
+      "detail": {
+        "a": 0,
+        "b": 15,
+        "delta": 15,
+        "field": "chars[2].weapon_evade",
+        "offset": "0x25ca",
+        "type": "u8"
+      },
+      "kind": "changed",
+      "message": "chars[2].weapon_evade: 0 -> 15"
+    },
+    {
+      "detail": {
+        "a": 0,
+        "b": 15,
+        "delta": 15,
+        "field": "chars[2].evade",
+        "offset": "0x25cd",
+        "type": "u8"
+      },
+      "kind": "changed",
+      "message": "chars[2].evade: 0 -> 15"
+    },
+    {
+      "detail": {
+        "a": 412,
+        "b": 554,
+        "delta": 142,
+        "field": "chars[2].hp",
+        "offset": "0x25e0",
+        "type": "u32"
+      },
+      "kind": "changed",
+      "message": "chars[2].hp: 412 -> 554"
+    },
+    {
+      "detail": {
+        "a": 132,
+        "b": 143,
+        "delta": 11,
+        "field": "chars[2].mp",
+        "offset": "0x25e4",
+        "type": "u16"
+      },
+      "kind": "changed",
+      "message": "chars[2].mp: 132 -> 143"
+    },
+    {
+      "detail": {
+        "a": "0x1043",
+        "b": "0x1082",
+        "delta": 63,
+        "field": "chars[2].equip[weapon]",
+        "offset": "0x25e8",
+        "type": "u16"
+      },
+      "kind": "changed",
+      "message": "chars[2].equip[weapon]: 0x1043 -> 0x1082"
+    },
+    {
+      "detail": {
+        "a": "0x1184",
+        "b": "0xffff",
+        "delta": 61051,
+        "field": "chars[2].equip[offhand]",
+        "offset": "0x25ea",
+        "type": "u16"
+      },
+      "kind": "changed",
+      "message": "chars[2].equip[offhand]: 0x1184 -> 0xffff"
+    },
+    {
+      "detail": {
+        "a": 6022,
+        "b": 7829,
+        "delta": 1807,
+        "field": "chars[2].exp",
+        "offset": "0x2724",
+        "type": "u32"
+      },
+      "kind": "changed",
+      "message": "chars[2].exp: 6022 -> 7829"
+    },
+    {
+      "detail": {
+        "a": 16,
+        "b": 4,
+        "delta": -12,
+        "field": "chars[2].lp",
+        "offset": "0x2728",
+        "type": "u32"
+      },
+      "kind": "changed",
+      "message": "chars[2].lp: 16 -> 4"
+    },
+    {
+      "detail": {
+        "a": "00000080000000000c0000006000000000066000060040c00000000000000000622cb00000000000000000000000",
+        "b": "00000080000000000c0000006000000000066000060040c00100000000000000e22cb00000000000000000000000",
+        "field": "chars[2].licenses",
+        "offset": "0x272c",
+        "type": "bytes"
+      },
+      "kind": "changed",
+      "message": "chars[2].licenses: 00000080000000000c0000006000000000066000060040c00000000000000000622cb00000000000000000000000 -> 00000080000000000c0000006000000000066000060040c00100000000000000e22cb00000000000000000000000"
+    },
+    {
+      "detail": {
+        "a": 10,
+        "b": 11,
+        "delta": 1,
+        "field": "chars[2].level",
+        "offset": "0x275a",
+        "type": "u8"
+      },
+      "kind": "changed",
+      "message": "chars[2].level: 10 -> 11"
+    },
+    {
+      "detail": {
+        "a": 474,
+        "b": 518,
+        "delta": 44,
+        "field": "chars[3].max_hp",
+        "offset": "0x2784",
+        "type": "u32"
+      },
+      "kind": "changed",
+      "message": "chars[3].max_hp: 474 -> 518"
+    },
+    {
+      "detail": {
+        "a": 90,
+        "b": 99,
+        "delta": 9,
+        "field": "chars[3].max_mp",
+        "offset": "0x2788",
+        "type": "u16"
+      },
+      "kind": "changed",
+      "message": "chars[3].max_mp: 90 -> 99"
+    },
+    {
+      "detail": {
+        "a": 16,
+        "b": 20,
+        "delta": 4,
+        "field": "chars[3].attack",
+        "offset": "0x278e",
+        "type": "u8"
+      },
+      "kind": "changed",
+      "message": "chars[3].attack: 16 -> 20"
+    },
+    {
+      "detail": {
+        "a": 6,
+        "b": 8,
+        "delta": 2,
+        "field": "chars[3].defense",
+        "offset": "0x278f",
+        "type": "u8"
+      },
+      "kind": "changed",
+      "message": "chars[3].defense: 6 -> 8"
+    },
+    {
+      "detail": {
+        "a": 10,
+        "b": 5,
+        "delta": -5,
+        "field": "chars[3].weapon_evade",
+        "offset": "0x2792",
+        "type": "u8"
+      },
+      "kind": "changed",
+      "message": "chars[3].weapon_evade: 10 -> 5"
+    },
+    {
+      "detail": {
+        "a": 10,
+        "b": 5,
+        "delta": -5,
+        "field": "chars[3].evade",
+        "offset": "0x2795",
+        "type": "u8"
+      },
+      "kind": "changed",
+      "message": "chars[3].evade: 10 -> 5"
+    },
+    {
+      "detail": {
+        "a": 474,
+        "b": 518,
+        "delta": 44,
+        "field": "chars[3].hp",
+        "offset": "0x27a8",
+        "type": "u32"
+      },
+      "kind": "changed",
+      "message": "chars[3].hp: 474 -> 518"
+    },
+    {
+      "detail": {
+        "a": 90,
+        "b": 99,
+        "delta": 9,
+        "field": "chars[3].mp",
+        "offset": "0x27ac",
+        "type": "u16"
+      },
+      "kind": "changed",
+      "message": "chars[3].mp: 90 -> 99"
+    },
+    {
+      "detail": {
+        "a": "0x102a",
+        "b": "0x10a1",
+        "delta": 119,
+        "field": "chars[3].equip[weapon]",
+        "offset": "0x27b0",
+        "type": "u16"
+      },
+      "kind": "changed",
+      "message": "chars[3].equip[weapon]: 0x102a -> 0x10a1"
+    },
+    {
+      "detail": {
+        "a": "0x111a",
+        "b": "0x111b",
+        "delta": 1,
+        "field": "chars[3].equip[body]",
+        "offset": "0x27b6",
+        "type": "u16"
+      },
+      "kind": "changed",
+      "message": "chars[3].equip[body]: 0x111a -> 0x111b"
+    },
+    {
+      "detail": {
+        "a": 6022,
+        "b": 7829,
+        "delta": 1807,
+        "field": "chars[3].exp",
+        "offset": "0x28ec",
+        "type": "u32"
+      },
+      "kind": "changed",
+      "message": "chars[3].exp: 6022 -> 7829"
+    },
+    {
+      "detail": {
+        "a": 14,
+        "b": 12,
+        "delta": -2,
+        "field": "chars[3].lp",
+        "offset": "0x28f0",
+        "type": "u32"
+      },
+      "kind": "changed",
+      "message": "chars[3].lp: 14 -> 12"
+    },
+    {
+      "detail": {
+        "a": "00000080000020000060000000000000000600000e0000000020000000802400601cd00000000000000000000000",
+        "b": "00000080000020000060000000000000000e00002e0000000020000000802400601cd00000000000000000000000",
+        "field": "chars[3].licenses",
+        "offset": "0x28f4",
+        "type": "bytes"
+      },
+      "kind": "changed",
+      "message": "chars[3].licenses: 00000080000020000060000000000000000600000e0000000020000000802400601cd00000000000000000000000 -> 00000080000020000060000000000000000e00002e0000000020000000802400601cd00000000000000000000000"
+    },
+    {
+      "detail": {
+        "a": 10,
+        "b": 11,
+        "delta": 1,
+        "field": "chars[3].level",
+        "offset": "0x2922",
+        "type": "u8"
+      },
+      "kind": "changed",
+      "message": "chars[3].level: 10 -> 11"
+    },
+    {
+      "detail": {
+        "a": 87,
+        "b": 107,
+        "delta": 20,
+        "field": "chars[9].max_mp",
+        "offset": "0x3238",
+        "type": "u16"
+      },
+      "kind": "changed",
+      "message": "chars[9].max_mp: 87 -> 107"
+    },
+    {
+      "detail": {
+        "a": 7,
+        "b": 10,
+        "delta": 3,
+        "field": "chars[9].defense",
+        "offset": "0x323f",
+        "type": "u8"
+      },
+      "kind": "changed",
+      "message": "chars[9].defense: 7 -> 10"
+    },
+    {
+      "detail": {
+        "a": 0,
+        "b": 9,
+        "delta": 9,
+        "field": "chars[9].shield_evade",
+        "offset": "0x3243",
+        "type": "u8"
+      },
+      "kind": "changed",
+      "message": "chars[9].shield_evade: 0 -> 9"
+    },
+    {
+      "detail": {
+        "a": 5,
+        "b": 14,
+        "delta": 9,
+        "field": "chars[9].evade",
+        "offset": "0x3245",
+        "type": "u8"
+      },
+      "kind": "changed",
+      "message": "chars[9].evade: 5 -> 14"
+    },
+    {
+      "detail": {
+        "a": 87,
+        "b": 107,
+        "delta": 20,
+        "field": "chars[9].mp",
+        "offset": "0x325c",
+        "type": "u16"
+      },
+      "kind": "changed",
+      "message": "chars[9].mp: 87 -> 107"
+    },
+    {
+      "detail": {
+        "a": "0xffff",
+        "b": "0x10ca",
+        "delta": -61237,
+        "field": "chars[9].equip[offhand]",
+        "offset": "0x3262",
+        "type": "u16"
+      },
+      "kind": "changed",
+      "message": "chars[9].equip[offhand]: 0xffff -> 0x10ca"
+    },
+    {
+      "detail": {
+        "a": "0x1143",
+        "b": "0x1131",
+        "delta": -18,
+        "field": "chars[9].equip[body]",
+        "offset": "0x3266",
+        "type": "u16"
+      },
+      "kind": "changed",
+      "message": "chars[9].equip[body]: 0x1143 -> 0x1131"
+    },
+    {
+      "detail": {
+        "a": 10217,
+        "b": 12024,
+        "delta": 1807,
+        "field": "chars[9].exp",
+        "offset": "0x339c",
+        "type": "u32"
+      },
+      "kind": "changed",
+      "message": "chars[9].exp: 10217 -> 12024"
+    },
+    {
+      "detail": {
+        "a": 575,
+        "b": 606,
+        "delta": 31,
+        "field": "chars_copy[0].max_hp",
+        "offset": "0x4e6b8",
+        "type": "u32"
+      },
+      "kind": "changed",
+      "message": "chars_copy[0].max_hp: 575 -> 606"
+    },
+    {
+      "detail": {
+        "a": 112,
+        "b": 118,
+        "delta": 6,
+        "field": "chars_copy[0].max_mp",
+        "offset": "0x4e6bc",
+        "type": "u16"
+      },
+      "kind": "changed",
+      "message": "chars_copy[0].max_mp: 112 -> 118"
+    },
+    {
+      "detail": {
+        "a": 20,
+        "b": 18,
+        "delta": -2,
+        "field": "chars_copy[0].attack",
+        "offset": "0x4e6c2",
+        "type": "u8"
+      },
+      "kind": "changed",
+      "message": "chars_copy[0].attack: 20 -> 18"
+    },
+    {
+      "detail": {
+        "a": 575,
+        "b": 606,
+        "delta": 31,
+        "field": "chars_copy[0].hp",
+        "offset": "0x4e6dc",
+        "type": "u32"
+      },
+      "kind": "changed",
+      "message": "chars_copy[0].hp: 575 -> 606"
+    },
+    {
+      "detail": {
+        "a": 112,
+        "b": 118,
+        "delta": 6,
+        "field": "chars_copy[0].mp",
+        "offset": "0x4e6e0",
+        "type": "u16"
+      },
+      "kind": "changed",
+      "message": "chars_copy[0].mp: 112 -> 118"
+    },
+    {
+      "detail": {
+        "a": "0x10a1",
+        "b": "0x106f",
+        "delta": -50,
+        "field": "chars_copy[0].equip[weapon]",
+        "offset": "0x4e6e4",
+        "type": "u16"
+      },
+      "kind": "changed",
+      "message": "chars_copy[0].equip[weapon]: 0x10a1 -> 0x106f"
+    },
+    {
+      "detail": {
+        "bytes": 342,
+        "first_ranges": [
+          {
+            "len": 18,
+            "offset": "0x18"
+          },
+          {
+            "len": 2,
+            "offset": "0x40"
+          },
+          {
+            "len": 1,
+            "offset": "0x50"
+          },
+          {
+            "len": 1,
+            "offset": "0xbc2"
+          },
+          {
+            "len": 6,
+            "offset": "0xbcf"
+          },
+          {
+            "len": 1,
+            "offset": "0x1250"
+          },
+          {
+            "len": 25,
+            "offset": "0x220e"
+          },
+          {
+            "len": 1,
+            "offset": "0x2232"
+          },
+          {
+            "len": 8,
+            "offset": "0x2290"
+          },
+          {
+            "len": 1,
+            "offset": "0x22c0"
+          },
+          {
+            "len": 1,
+            "offset": "0x22e4"
+          },
+          {
+            "len": 25,
+            "offset": "0x259e"
+          },
+          {
+            "len": 1,
+            "offset": "0x25c3"
+          },
+          {
+            "len": 27,
+            "offset": "0x2619"
+          },
+          {
+            "len": 1,
+            "offset": "0x2650"
+          },
+          {
+            "len": 1,
+            "offset": "0x2674"
+          },
+          {
+            "len": 3,
+            "offset": "0x26cc"
+          },
+          {
+            "len": 25,
+            "offset": "0x2766"
+          },
+          {
+            "len": 2,
+            "offset": "0x278b"
+          },
+          {
+            "len": 1,
+            "offset": "0x27ec"
+          },
+          {
+            "len": 1,
+            "offset": "0x3216"
+          },
+          {
+            "len": 2,
+            "offset": "0x323a"
+          },
+          {
+            "len": 5,
+            "offset": "0x3298"
+          },
+          {
+            "len": 21,
+            "offset": "0x6948"
+          },
+          {
+            "len": 1,
+            "offset": "0x696c"
+          },
+          {
+            "len": 1,
+            "offset": "0x699e"
+          },
+          {
+            "len": 1,
+            "offset": "0x69c6"
+          },
+          {
+            "len": 1,
+            "offset": "0x6a1d"
+          },
+          {
+            "len": 1,
+            "offset": "0x6a4f"
+          },
+          {
+            "len": 1,
+            "offset": "0x6a78"
+          },
+          {
+            "len": 1,
+            "offset": "0x6aa7"
+          },
+          {
+            "len": 2,
+            "offset": "0x6acc"
+          },
+          {
+            "len": 1,
+            "offset": "0x6b5d"
+          },
+          {
+            "len": 3,
+            "offset": "0x6bfd"
+          },
+          {
+            "len": 1,
+            "offset": "0x6c2b"
+          },
+          {
+            "len": 1,
+            "offset": "0x6c4f"
+          },
+          {
+            "len": 1,
+            "offset": "0x6cd1"
+          },
+          {
+            "len": 1,
+            "offset": "0x6d50"
+          },
+          {
+            "len": 5,
+            "offset": "0x6d5a"
+          },
+          {
+            "len": 1,
+            "offset": "0x6df6"
+          },
+          {
+            "len": 1,
+            "offset": "0x6e10"
+          },
+          {
+            "len": 1,
+            "offset": "0x6e1e"
+          },
+          {
+            "len": 6,
+            "offset": "0x7cc8"
+          },
+          {
+            "len": 1,
+            "offset": "0x7d0c"
+          },
+          {
+            "len": 1,
+            "offset": "0x7d44"
+          },
+          {
+            "len": 1,
+            "offset": "0x7e88"
+          },
+          {
+            "len": 1,
+            "offset": "0x7ee0"
+          },
+          {
+            "len": 1,
+            "offset": "0x7f18"
+          },
+          {
+            "len": 9,
+            "offset": "0x7f48"
+          },
+          {
+            "len": 1,
+            "offset": "0x8294"
+          }
+        ],
+        "ranges": 114
+      },
+      "kind": "unmapped",
+      "message": "342 changed bytes outside every named field, in 114 ranges"
+    }
+  ],
+  "ok": false,
+  "summary": {
+    "a": "FFXII_001",
+    "b": "FFXII_002",
+    "block_len_a": 353936,
+    "block_len_b": 353936,
+    "fields_changed": 98,
+    "fields_defined": 1536,
+    "fields_out_of_range": 0,
+    "unmapped_changed_bytes": 342
+  },
+  "tool": "savediff"
+}
