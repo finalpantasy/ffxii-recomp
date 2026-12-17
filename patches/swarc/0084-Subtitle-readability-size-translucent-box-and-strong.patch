@@ -1,0 +1,304 @@
+From af61e338186abe952efb8102dbc13e9b120c8e73 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 12:49:47 -0500
+Subject: [PATCH] Subtitle readability: size, translucent box and strong
+ outline for story-scene subtitle lines
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ platforms/win32/src/win32/d3d11.cpp | 218 +++++++++++++++++++++++++++-
+ 1 file changed, 217 insertions(+), 1 deletion(-)
+
+diff --git a/platforms/win32/src/win32/d3d11.cpp b/platforms/win32/src/win32/d3d11.cpp
+index 9ae6f49..3c6a4ee 100644
+--- a/platforms/win32/src/win32/d3d11.cpp
++++ b/platforms/win32/src/win32/d3d11.cpp
+@@ -932,7 +932,12 @@ int g_no_letterbox = -1;  // -1: the environment decides
+ // <ID>_D3D_HIDE_UI=1, or recomp::hle::g_hide_ui (the model viewer): skip the 2D HUD drawn over the
+ // finished frame (draws with the 2D vertex shader FC8DBDDC3FA2F656, except its two scene-pass uses).
+ int g_hide_ui = -1;  // -1: the environment decides
++// Subtitle readability (story scenes): size 0-2, box and outline 0/1; -1: the environment decides.
++int g_subtitle_size = -1, g_subtitle_bg = -1, g_subtitle_outline = -1;
+ namespace {
++namespace subtitles {
++bool Any();
++}
+ namespace letterbox {
+ constexpr uint64_t kBarPs = 0xA247C1A2C9A7EB55ull;  // scene-pass strips under the bars
+ std::mutex g_mu;
+@@ -1007,7 +1012,7 @@ void OnTargets(ID3D11RenderTargetView* view) {
+   passlog::ViewSize(view, g_w, g_h, fmt);
+ }
+ void OnBufferData(const void* res, const uint8_t* data, size_t size) {
+-  if (!On()) return;
++  if (!On() && !subtitles::Any()) return;
+   std::lock_guard<std::mutex> lock(g_mu);
+   g_vb_data[res] = {data, size};
+ }
+@@ -1064,6 +1069,208 @@ bool Skip() {
+   return full_width && edge && v[3] > 0.0f && v[3] < float(g_h) * 0.5f;
+ }
+ }  // namespace letterbox
++// Subtitle readability (story scenes). Each subtitle line is drawn into a 1920x108 strip and
++// composited into the frame by one quad with pixel shader 4C43BCEB6B5D5EE2; that shader with a
++// strip-shaped texture (width >= 512, aspect > 8) in the lower part of the screen marks a
++// subtitle line. recomp::hle::g_subtitle_size (0 original, 1 x1.3, 2 x1.5) scales each line
++// about the bottom of the block through the viewport; g_subtitle_bg draws one translucent box
++// behind the block (the previous frame's line rectangles); g_subtitle_outline draws a dark ring
++// and drop shadow under each line. -1: <ID>_SUBTITLE_SIZE / _BG / _OUTLINE decide. All 0
++// leaves the draw untouched.
++namespace subtitles {
++constexpr uint64_t kLinePs = 0x4C43BCEB6B5D5EE2ull;
++struct Extra {
++  ID3D11PixelShader* outline = nullptr;
++  ID3D11PixelShader* box = nullptr;
++};
++std::mutex g_mu;
++std::unordered_map<const void*, Extra> g_line_ps;  // host 4C43 shader -> its helpers (same device)
++ID3D11ShaderResourceView* g_srv0 = nullptr;
++// Last scissor rects sent per context, so a scaled line can lift the clip and restore it.
++std::unordered_map<gaddr, std::vector<D3D11_RECT>> g_scissor;
++void OnScissor(gaddr ctx, const D3D11_RECT* p, uint32_t n) {
++  std::lock_guard<std::mutex> lock(g_mu);
++  g_scissor[ctx].assign(p, p + (p ? n : 0));
++}
++struct Frame {
++  bool any = false, box = false;
++  float bottom = 0, width = 0;          // lowest line bottom (clip y), widest line (clip)
++  float x0 = 0, y0 = 0, x1 = 0, y1 = 0;  // union of drawn line rectangles (pixels)
++};
++Frame g_cur, g_prev;
++int EnvInt(const char* key) {
++  const char* e = Env(key);
++  return e && *e ? std::atoi(e) : 0;
++}
++int Size() {
++  static const int env = EnvInt("SUBTITLE_SIZE");
++  const int live = recomp::hle::g_subtitle_size;
++  return std::clamp(live >= 0 ? live : env, 0, 2);
++}
++bool Box() {
++  static const int env = EnvInt("SUBTITLE_BG");
++  const int live = recomp::hle::g_subtitle_bg;
++  return (live >= 0 ? live : env) != 0;
++}
++bool Outline() {
++  static const int env = EnvInt("SUBTITLE_OUTLINE");
++  const int live = recomp::hle::g_subtitle_outline;
++  return (live >= 0 ? live : env) != 0;
++}
++bool Any() { return Size() || Box() || Outline(); }
++
++using PD3DCompile = HRESULT(WINAPI*)(const void*, SIZE_T, const char*, const void*, void*, const char*,
++                                     const char*, UINT, UINT, ID3DBlob**, ID3DBlob**);
++// Same input signature as 4C43 (color in TEXCOORD0, uv in TEXCOORD1) and both of its outputs.
++constexpr char kSrc[] = R"(
++Texture2D t0 : register(t0);
++SamplerState s0 : register(s0);
++struct In { float4 pos : SV_POSITION; float4 col : TEXCOORD0; float2 uv : TEXCOORD1; };
++struct Out { float4 o0 : SV_TARGET0; float4 o1 : SV_TARGET1; };
++Out outline(In i) {
++  float w, h;
++  t0.GetDimensions(w, h);
++  float2 t = float2(1.0 / w, 1.0 / h);
++  float a = 0;
++  [unroll] for (int k = 0; k < 16; k++) {
++    float r = (k & 1) ? 5.0 : 3.0, ang = k * 0.392699;
++    a = max(a, t0.SampleLevel(s0, i.uv + float2(cos(ang), sin(ang)) * r * t, 0).a);
++  }
++  a = max(a, t0.SampleLevel(s0, i.uv + float2(4.0, 5.0) * t, 0).a);
++  a = saturate(a * 1.25) * saturate(i.col.a);
++  Out o; o.o0 = float4(0, 0, 0, a); o.o1 = a.xxxx; return o;
++}
++Out box(In i) {
++  float a = 0.55 * saturate(i.col.a);
++  Out o; o.o0 = float4(0, 0, 0, a); o.o1 = a.xxxx; return o;
++}
++)";
++ID3DBlob* Compile(const char* entry) {
++  static HMODULE lib = LoadLibraryA("d3dcompiler_47.dll");
++  auto compile = lib ? reinterpret_cast<PD3DCompile>(GetProcAddress(lib, "D3DCompile")) : nullptr;
++  if (!compile) return nullptr;
++  ID3DBlob* code = nullptr;
++  ID3DBlob* msgs = nullptr;
++  HRESULT hr = compile(kSrc, sizeof kSrc - 1, "subtitles", nullptr, nullptr, entry, "ps_5_0", 1u << 15, 0, &code, &msgs);
++  if (FAILED(hr) || !code) {
++    WarnF("[subtitles] D3DCompile %s failed (0x%08lX): %s\n", entry, hr,
++          msgs ? static_cast<const char*>(msgs->GetBufferPointer()) : "");
++    if (code) code->Release();
++    code = nullptr;
++  }
++  if (msgs) msgs->Release();
++  return code;
++}
++void OnShader(ID3D11Device* device, const void* host, const void* code, size_t size) {
++  if (!host || size < 20) return;
++  uint64_t h;
++  std::memcpy(&h, static_cast<const uint8_t*>(code) + 4, 8);
++  if (h != kLinePs) return;
++  static ID3DBlob* outline = Compile("outline");
++  static ID3DBlob* box = Compile("box");
++  Extra e;
++  if (outline) device->CreatePixelShader(outline->GetBufferPointer(), outline->GetBufferSize(), nullptr, &e.outline);
++  if (box) device->CreatePixelShader(box->GetBufferPointer(), box->GetBufferSize(), nullptr, &e.box);
++  std::lock_guard<std::mutex> lock(g_mu);
++  g_line_ps[host] = e;
++}
++void OnPresent() {
++  g_prev = g_cur;
++  g_cur = Frame{};
++}
++// DrawIndexed with the line shader: draws the line itself (and its extras) and returns true,
++// or returns false to let the caller draw it unchanged.
++bool Draw(gaddr ctx, uint32_t count, uint32_t start, int32_t base) {
++  const int size = Size();
++  const bool box = Box(), outline = Outline();
++  if (!size && !box && !outline) return false;
++  Extra ex;
++  {
++    std::lock_guard<std::mutex> lock(g_mu);
++    auto it = g_line_ps.find(letterbox::g_ps);
++    if (it == g_line_ps.end()) return false;
++    ex = it->second;
++  }
++  if (!g_srv0 || count != 6) return false;
++  uint32_t tw = 0, th = 0, tf = 0;
++  passlog::ViewSize(g_srv0, tw, th, tf);
++  if (tw < 512 || tw < th * 8) return false;
++  std::pair<const uint8_t*, size_t> d{nullptr, 0};
++  {
++    std::lock_guard<std::mutex> lock(letterbox::g_mu);
++    auto it = letterbox::g_vb_data.find(letterbox::g_vb);
++    if (it == letterbox::g_vb_data.end()) return false;
++    d = it->second;
++  }
++  const uint32_t stride = letterbox::g_vb_stride;
++  if (stride < 8) return false;
++  float x0 = 1e9f, x1 = -1e9f, yb = 1e9f, yt = -1e9f;
++  const int64_t first = int64_t(base) + start / 6 * 4;
++  for (int64_t i = first; i < first + 4; i++) {
++    const size_t o = letterbox::g_vb_off + size_t(i) * stride;
++    if (i < 0 || o + 8 > d.second) return false;
++    float f[2];
++    std::memcpy(f, d.first + o, 8);
++    x0 = std::min(x0, f[0]), x1 = std::max(x1, f[0]), yb = std::min(yb, f[1]), yt = std::max(yt, f[1]);
++  }
++  if (!(x1 > x0 && yt > yb) || yt > -0.4f) return false;  // subtitles sit in the lower part of the frame
++  const D3D11_VIEWPORT vp0 = {passlog::g_vp[0], passlog::g_vp[1], passlog::g_vp[2], passlog::g_vp[3], 0.0f, 1.0f};
++  float s = size == 2 ? 1.5f : size == 1 ? 1.3f : 1.0f;
++  const float widest = std::max(x1 - x0, g_prev.width);
++  if (s * widest > 1.9f) s = std::max(1.0f, 1.9f / widest);
++  const float anchor_y = g_prev.any ? g_prev.bottom : yb;  // clip y every line scales about
++  const float ax = vp0.TopLeftX + ((x0 + x1) * 0.5f + 1.0f) * 0.5f * vp0.Width;
++  const float ay = vp0.TopLeftY + (1.0f - anchor_y) * 0.5f * vp0.Height;
++  D3D11_VIEWPORT vp = vp0;
++  vp.TopLeftX = ax + s * (vp0.TopLeftX - ax), vp.Width = s * vp0.Width;
++  vp.TopLeftY = ay + s * (vp0.TopLeftY - ay), vp.Height = s * vp0.Height;
++  // This line's rectangle in pixels, for the next frame's box.
++  const float px0 = vp.TopLeftX + (x0 + 1) * 0.5f * vp.Width, px1 = vp.TopLeftX + (x1 + 1) * 0.5f * vp.Width;
++  const float py0 = vp.TopLeftY + (1 - yt) * 0.5f * vp.Height, py1 = vp.TopLeftY + (1 - yb) * 0.5f * vp.Height;
++  Frame& f = g_cur;
++  if (!f.any) f.x0 = px0, f.x1 = px1, f.y0 = py0, f.y1 = py1, f.bottom = yb, f.width = x1 - x0;
++  f.x0 = std::min(f.x0, px0), f.x1 = std::max(f.x1, px1), f.y0 = std::min(f.y0, py0), f.y1 = std::max(f.y1, py1);
++  f.bottom = std::min(f.bottom, yb), f.width = std::max(f.width, x1 - x0);
++  f.any = true;
++  auto* ps = static_cast<ID3D11PixelShader*>(const_cast<void*>(letterbox::g_ps));
++  auto draw = [&] { Rec(ctx, &ID3D11DeviceContext::DrawIndexed, count, start, base); };
++  auto viewport = [&](const D3D11_VIEWPORT& v) { Rec(ctx, &ID3D11DeviceContext::RSSetViewports, 1u, Arr(&v, 1u)); };
++  std::vector<D3D11_RECT> sc;
++  {
++    std::lock_guard<std::mutex> lock(g_mu);
++    auto it = g_scissor.find(ctx);
++    if (it != g_scissor.end()) sc = it->second;
++  }
++  // The game clips each line to its original rectangle; open the clip while the scaled line draws.
++  const D3D11_RECT open = {-16384, -16384, 16384, 16384};
++  Rec(ctx, &ID3D11DeviceContext::RSSetScissorRects, 1u, Arr(&open, 1u));
++  if (box && ex.box && !f.box && g_prev.any) {
++    f.box = true;
++    // Map this quad onto the previous frame's block rectangle, padded.
++    const float line_h = (yt - yb) * 0.5f * vp.Height;
++    const float bx0 = g_prev.x0 - line_h * 0.35f, bx1 = g_prev.x1 + line_h * 0.35f;
++    const float by0 = g_prev.y0 + line_h * 0.12f, by1 = g_prev.y1 - line_h * 0.12f;
++    if (bx1 > bx0 && by1 > by0) {
++      D3D11_VIEWPORT b = vp0;
++      b.Width = (bx1 - bx0) / ((x1 - x0) * 0.5f), b.TopLeftX = bx0 - (x0 + 1) * 0.5f * b.Width;
++      b.Height = (by1 - by0) / ((yt - yb) * 0.5f), b.TopLeftY = by0 - (1 - yt) * 0.5f * b.Height;
++      viewport(b);
++      Rec(ctx, &ID3D11DeviceContext::PSSetShader, ex.box, nullptr, 0u);
++      draw();
++    }
++  }
++  viewport(vp);
++  if (outline && ex.outline) {
++    Rec(ctx, &ID3D11DeviceContext::PSSetShader, ex.outline, nullptr, 0u);
++    draw();
++  }
++  Rec(ctx, &ID3D11DeviceContext::PSSetShader, ps, nullptr, 0u);
++  draw();
++  viewport(vp0);
++  Rec(ctx, &ID3D11DeviceContext::RSSetScissorRects, uint32_t(sc.size()), Arr(sc.data(), uint32_t(sc.size())));
++  return true;
++}
++}  // namespace subtitles
+ 
+ // <ID>_D3D_SHADOW_SCALE=k (0.5-4): render the game's shadow atlas at k times
+ // its size. Matches 2D textures shaped like that atlas (width 3x height,
+@@ -1183,6 +1390,7 @@ void OnTargets(gaddr ctx, uint32_t n, ID3D11RenderTargetView* const* rtvs,
+   if (!vps.empty())
+     Rec(ctx, &ID3D11DeviceContext::RSSetViewports, uint32_t(vps.size()),
+         Arr(vps.data(), uint32_t(vps.size())));
++  if (!rects.empty() && subtitles::Any()) subtitles::OnScissor(ctx, rects.data(), uint32_t(rects.size()));
+   if (!rects.empty())
+     Rec(ctx, &ID3D11DeviceContext::RSSetScissorRects, uint32_t(rects.size()),
+         Arr(rects.data(), uint32_t(rects.size())));
+@@ -1338,6 +1546,7 @@ uint32_t CreateShader(Ctx& c, uint32_t stage) {
+   if (SUCCEEDED(hr)) passlog::OnShader(host, code, size);
+   if (SUCCEEDED(hr)) letterbox::OnShader(host, code, size);
+   if (SUCCEEDED(hr) && stage == 2) charpbr::OnShader(device, host, code, size);
++  if (SUCCEEDED(hr) && stage == 2) subtitles::OnShader(device, host, code, size);
+   // <ID>_D3D_DUMP_SHADERS=1: write each new shader blob to sh-<stage>-<hash>.dxbc.
+   static const bool dump = [] {
+     const char* e = Env("D3D_DUMP_SHADERS");
+@@ -2386,6 +2595,7 @@ D3D11_SET_BINDINGS(CSSetSamplers, D3dCsSetSampler, ID3D11SamplerState)
+ HLE_NAMED_X(kDll, "ID3D11DeviceContext::PSSetShaderResources", D3dPsSetSrv, kCdecl, true) {
+   const uint32_t start = uint32_t(Arg(c, 1)), count = uint32_t(Arg(c, 2));
+   auto values = GuestInterfaces<ID3D11ShaderResourceView>(Arg(c, 3), count);
++  if (start == 0 && count) subtitles::g_srv0 = values[0];
+   Rec(Arg(c, 0), &ID3D11DeviceContext::PSSetShaderResources, start, count, Arr(values.data(), count));
+   if (start == 0 && count && charpbr::Active() && TexOverrideEnabled()) {
+     ID3D11ShaderResourceView* pair[2] = {nullptr, nullptr};
+@@ -2444,6 +2654,9 @@ void CheckWorkSize(const char* method, const Ctx& c, int nargs, uint64_t limit)
+     passlog::OnDraw(#method[1] == 'i', uint32_t(Arg(c, 1))); \
+     letterbox::g_start = uint32_t(Arg(c, 2));                                          \
+     if (letterbox::Skip()) return 0;                                                   \
++    if (#method[4] == 'I' && !#method[11] &&                                          \
++        subtitles::Draw(Arg(c, 0), uint32_t(Arg(c, 1)), uint32_t(Arg(c, 2)), int32_t(Arg(c, 3)))) \
++      return 0;                                                                          \
+     RecCall(Arg(c, 0), &ID3D11DeviceContext::method) args;                                \
+     return 0;                                                                              \
+   }
+@@ -2506,10 +2719,12 @@ HLE_NAMED_X(kDll, "ID3D11DeviceContext::RSSetScissorRects", D3dRsSetScissors, kC
+       rects = shadowscale::Rects(s.rects, s.k);
+     }
+     if (on) {
++      if (subtitles::Any()) subtitles::OnScissor(Arg(c, 0), rects.data(), n);
+       Rec(Arg(c, 0), &ID3D11DeviceContext::RSSetScissorRects, n, Arr(rects.data(), rects.size()));
+       return 0;
+     }
+   }
++  if (subtitles::Any()) subtitles::OnScissor(Arg(c, 0), p, n);
+   Rec(Arg(c, 0), &ID3D11DeviceContext::RSSetScissorRects, n, Arr(p, n));
+   return 0;
+ }
+@@ -3137,6 +3352,7 @@ HLE_NAMED_X(kDll, "ID3D11DeviceContext::RSGetScissorRects", D3dRsGetScissors, kC
+ // Called by IDXGISwapChain::Present (dxgi.cpp) before it presents: ends a pass-log frame and
+ // starts the next one when its time has come.
+ void D3d11PassLogPresent() {
++  subtitles::OnPresent();
+   if (!passlog::Enabled()) return;
+   static const auto t0 = std::chrono::steady_clock::now();
+   static size_t next = 0;
+-- 
+2.51.0.windows.1
+

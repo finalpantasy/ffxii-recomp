@@ -72,6 +72,10 @@ void Usage() {
                "  --char-pbr off|on|high  character shading: the original shaders, GGX highlights, or GGX with parallax depth from mod height maps (overrides the Config choice)\n"
                "  --char-pbr-parallax K  parallax depth for High character shading, 0 to 4 (default 1)\n"
                "  --char-pbr-strength S  strength of the GGX highlights, 0 to 4 (0 matches the original look)\n"
+               "         [--subtitle-size 0|1|2] [--subtitle-bg 0|1] [--subtitle-outline 0|1]\n"
+               "  --subtitle-size N  story-scene subtitles at 100%, 130% or 150% (overrides the Config choice)\n"
+               "  --subtitle-bg N   1 draws a dark box behind story-scene subtitles\n"
+               "  --subtitle-outline N  1 gives story-scene subtitles a strong dark outline\n"
                "  --dof MODE        depth of field: off, story (story scenes only), subtle or on\n"
                "         [--sharpen S]\n"
                "  --sharpen S       sharpen the finished frame, S from 0 (off) to 1 (overrides the Config choice)\n"
@@ -189,6 +193,15 @@ int main(int argc, char** argv) {
         return 2;
       }
       SetSwitch("FFXII_D3D_SHADOW_SHARP", v);
+    } else if ((arg == "--subtitle-size" || arg == "--subtitle-bg" || arg == "--subtitle-outline") && i + 1 < argc) {
+      // config_rows.cpp / SwARc d3d11.cpp: story-scene subtitle readability (overrides the Config choice).
+      const std::string v = argv[++i];
+      const bool size = arg == "--subtitle-size";
+      if (v != "0" && v != "1" && !(size && v == "2")) {
+        std::cerr << arg << (size ? " takes 0, 1 or 2\n" : " takes 0 or 1\n");
+        return 2;
+      }
+      SetSwitch(size ? "FFXII_SUBTITLE_SIZE" : arg == "--subtitle-bg" ? "FFXII_SUBTITLE_BG" : "FFXII_SUBTITLE_OUTLINE", v);
     } else if (arg == "--char-pbr" && i + 1 < argc) {
       // config_rows.cpp / SwARc char_pbr.cpp: GGX character shading (overrides the Config choice).
       const std::string v = argv[++i];
