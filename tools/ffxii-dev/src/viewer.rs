@@ -13,7 +13,7 @@ use crate::{launch, shot, Client, LaunchOpts};
 
 pub const DEFAULT_MAP: &str = "0EC:0"; // Dalmasca Westersand, daytime
 
-pub const HELP: &str = "view open --data DIR [--map 0EC:0] [--res 2560x1440] [--secs 900] [--run-dir DIR]
+pub const HELP: &str = "view open --data DIR [--mods DIR] [--map 0EC:0] [--res 2560x1440] [--secs 900] [--run-dir DIR]
     start the game in the viewer scene (sunlit desert), orbit camera on, HUD hidden
 view on|off | state | hud on|off
 view set yaw=D pitch=D dist=M height=M      orbit around the target (degrees, metres; yaw 180 faces the default party)
@@ -21,6 +21,9 @@ view target player|<actor hex>|x,y,z        what the camera orbits (actor addres
 view turntable [--n 8] [--pitch 8] [--dist 3] [--height 1] [--scale 2] [--cols 4] [--keep-hud] [--out sheet.png]
     one shot per yaw step, labeled sheet for review
 view shot OUT.png [--scale 1]               one clean shot (HUD hidden for it)
+view solo [slot|name]                       only that character in the battle party (default: the leader); the story guest stays
+view party                                  put back the party view solo replaced
+view reload                                 reload the current map so changed mod models and textures are read again
 ";
 
 fn opt<'a>(args: &'a [String], key: &str) -> Option<&'a str> {
@@ -79,7 +82,13 @@ fn open(port: u16, args: &[String]) -> Result<String, String> {
         run_dir: opt(args, "--run-dir").map(String::from),
         secs: num(args, "--secs", 900.0)? as u64,
         keep_settings: true,
-        env: vec![("FFXII_QUICK".into(), "1".into()), ("FFXII_QUICK_MAP".into(), map.into())],
+        env: {
+            let mut e = vec![("FFXII_QUICK".into(), "1".into()), ("FFXII_QUICK_MAP".into(), map.into()), ("FFXII_MODS_WATCH".into(), "1".into())];
+            if let Some(m) = opt(args, "--mods") {
+                e.push(("FFXII_MODS_DIR".into(), m.into()));
+            }
+            e
+        },
         ..Default::default()
     };
     let mut out = launch(port, &o)?;
@@ -99,6 +108,54 @@ fn open(port: u16, args: &[String]) -> Result<String, String> {
     c.req("view on", None)?;
     out += &c.req("view hud off", None)?;
     Ok(out)
+}
+
+const SLOTS: [&str; 6] = ["Vaan", "Ashe", "Fran", "Balthier", "Basch", "Penelo"];
+
+/// Battle party slots from `lineup` output ("party Balthier Basch Ashe guest D | ...").
+fn lineup_slots(text: &str) -> Vec<usize> {
+    text.split('|')
+        .next()
+        .unwrap_or("")
+        .split_whitespace()
+        .skip(1)
+        .take_while(|w| *w != "guest")
+        .filter_map(|w| SLOTS.iter().position(|s| *s == w))
+        .collect()
+}
+
+fn solo(c: &mut Client, slot: Option<&str>) -> Result<String, String> {
+    let lineup = |c: &mut Client, s: &str| {
+        crate::cheat::run(c, "lineup", &[s.to_string()]).unwrap_or_else(|| Err("lineup unavailable".into()))
+    };
+    let now = crate::cheat::run(c, "lineup", &[]).unwrap_or_else(|| Err("lineup unavailable".into()))?;
+    let cur = lineup_slots(&now);
+    let want = match slot {
+        Some(s) => s
+            .parse::<usize>()
+            .ok()
+            .or_else(|| SLOTS.iter().position(|n| n.eq_ignore_ascii_case(s)))
+            .filter(|n| *n < 6)
+            .ok_or("view solo takes slot 0-5 or a name: Vaan Ashe Fran Balthier Basch Penelo")?,
+        None => *cur.first().ok_or("no battle party")?,
+    };
+    // Keep the first lineup seen, so `view party` restores the real party.
+    if cur.len() > 1 || slot.is_none() {
+        let list: Vec<String> = cur.iter().map(|n| n.to_string()).collect();
+        c.lua(&format!("if VIEW_PARTY == nil then VIEW_PARTY = '{}' end return 1", list.join(",")))?;
+    }
+    lineup(c, &want.to_string())
+}
+
+/// Reloads the current map at its entrance, so changed mod files (models,
+/// textures) are read again; the viewer camera and HUD setting stay.
+fn reload(c: &mut Client) -> Result<String, String> {
+    let s = c.lua("return string.format('%X %d', ffxii.read_u32(0x2164280 + 0x1244), ffxii.read_u32(0x2164280 + 0x1240))")?;
+    let mut it = s.split_whitespace();
+    let map = u32::from_str_radix(it.next().unwrap_or(""), 16).map_err(|e| e.to_string())?;
+    let ent: u32 = it.next().and_then(|e| e.parse().ok()).unwrap_or(0);
+    let r = crate::walk::warp_any(c, map, ent, false, false)?;
+    Ok(r + &c.req("view state", None)?)
 }
 
 fn grab(c: &mut Client, out: &Path, scale: u32) -> Result<(), String> {
@@ -160,6 +217,17 @@ pub fn run(port: u16, args: &[String]) -> Result<String, String> {
     match args.first().map(|s| s.as_str()) {
         None | Some("help" | "--help" | "-h") => Ok(HELP.into()),
         Some("open") => open(port, &args[1..]),
+        Some("solo") => solo(&mut Client::connect(port)?, args.get(1).map(|s| s.as_str())),
+        Some("party") => {
+            let mut c = Client::connect(port)?;
+            let saved = c.lua("return VIEW_PARTY or ''")?;
+            let saved = saved.trim();
+            if saved.is_empty() {
+                return Err("no lineup saved by view solo".into());
+            }
+            crate::cheat::run(&mut c, "lineup", &[saved.to_string()]).unwrap_or_else(|| Err("lineup unavailable".into()))
+        }
+        Some("reload") => reload(&mut Client::connect(port)?),
         Some("turntable") => turntable(&mut Client::connect(port)?, &args[1..]),
         Some("shot") => {
             let out = args.get(1).ok_or("view shot OUT.png")?;
