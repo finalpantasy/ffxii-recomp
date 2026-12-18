@@ -35,4 +35,8 @@ bool SetKeyLayout(const std::string& data_dir, bool recommended);
 std::string IniValue(const std::string& key);
 void SetIniValue(const std::string& key, const std::string& value);
 
+// Dev port: apply one option live by its ffxii_recomp.ini key (false if unknown).
+bool SetLive(const std::string& key, const std::string& value, std::string& msg);
+std::string LiveKeys();
+
 }  // namespace ffxii::config_rows

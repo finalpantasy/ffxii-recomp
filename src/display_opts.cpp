@@ -4,6 +4,7 @@
 #include "hook_registry.h"
 #include "settings.h"
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -75,7 +76,7 @@ bool OnCommandLine(const char* key) {
   return false;
 }
 
-float g_distance = 1.0f;
+std::atomic<float> g_distance{1.0f};
 recomp::GuestFn g_camera_original = nullptr;
 
 // 0x3820C0 copies the winning camera slot to 0x2AED560 (near) / 0x2AED564 (far).
@@ -87,14 +88,20 @@ void CameraHook(recomp::Ctx& c) {
   const float far_now = *far_plane;
   static const bool log = std::getenv("FFXII_DRAW_DISTANCE_LOG") != nullptr;
   static int logged = 0;
-  static float last = 0, written = 0;
+  static float last = 0, written = 0, base = 0;
   if (log && far_now != last && logged < 40) {
     ++logged;
     last = far_now;
     std::fprintf(stderr, "[distance] near %.3f far %.1f\n",
                  *reinterpret_cast<float*>(recomp::g_guest_base + 0x2AED560), far_now);
   }
-  if (far_now != written && far_now > 0 && far_now < 1e7f) *far_plane = written = far_now * g_distance;
+  // base is the game's own far plane; a value other than the one written here is a new
+  // base. Rescaling from base each call lets the multiplier change while playing.
+  if (far_now != written) base = far_now;
+  if (base > 0 && base < 1e7f) {
+    const float want = base * g_distance.load(std::memory_order_relaxed);
+    if (want != far_now) *far_plane = written = want;
+  }
 }
 
 bool BatterySaverActive() {
@@ -165,13 +172,24 @@ void InstallDrawDistance() {
   const std::string v = Choice("FFXII_DRAW_DISTANCE", "DrawDistance", "1");
   const float k = std::strtof(v.c_str(), nullptr);
   g_distance = k >= 1.0f && k <= 4.0f ? k : 1.0f;
-  if (g_distance == 1.0f && !std::getenv("FFXII_DRAW_DISTANCE_LOG")) return;
+  // Installed at x1 too, so SetDrawDistance can change it while playing.
   if (!hooks::InstallXmmSafe(0x3820C0, &CameraHook, &g_camera_original, "display_opts") ||
       !g_camera_original) {
     std::fprintf(stderr, "[distance] hook 3820C0 not installed\n");
     return;
   }
-  std::fprintf(stderr, "[distance] draw distance x%.2f\n", g_distance);
+  std::fprintf(stderr, "[distance] draw distance x%.2f\n", g_distance.load());
 }
+
+void SetDrawDistance(float k) {
+  if (!(k >= 1.0f && k <= 4.0f)) return;
+  g_distance = k;
+  char buf[16];
+  std::snprintf(buf, sizeof buf, "%g", k);
+  config_rows::SetIniValue("DrawDistance", buf);
+  std::fprintf(stderr, "[distance] draw distance x%.2f\n", k);
+}
+
+float DrawDistance() { return g_distance.load(); }
 
 }  // namespace ffxii::display_opts

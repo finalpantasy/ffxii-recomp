@@ -22,5 +22,7 @@ void GameFileClosed(const std::string& host_path, bool write_intent);
 // ffxii_recomp.ini; 1 (original) to 4. Hooks the camera slot copy 0x3820C0 and
 // multiplies the far plane, which the projection and the cull frustum read.
 void InstallDrawDistance();
+void SetDrawDistance(float k);  // 1 to 4, applies at once and saves
+float DrawDistance();
 
 }  // namespace ffxii::display_opts

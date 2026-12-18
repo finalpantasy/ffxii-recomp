@@ -800,7 +800,15 @@ fn main() {
                 "ping" | "pause" | "resume" | "pos" | "npcs" => c.req(&cmd, None),
                 "trace" => c.req(&format!("trace {}", need(0, "out.tsv")), None),
                 "find" => c.req(&format!("find {}", args.join(" ")), None),
-                "fx" => c.req(&format!("fx {}", args.join(" ")).trim_end().to_string(), None),
+                "fx" | "opt" => match c.req(&format!("opt {}", args.join(" ")).trim_end().to_string(), None) {
+                    // Not one of ours: try the game's own settings (GameSetting.ini names).
+                    Err(e) if e.starts_with("unknown option") && args.len() == 2 => {
+                        let v = &args[1];
+                        let lit = if v.parse::<i64>().is_ok() { v.clone() } else { format!("{v:?}") };
+                        c.lua(&format!("ffxii.settings.set({:?}, {lit}) return {:?} .. ' ' .. tostring(ffxii.settings.get({:?}))", args[0], args[0], args[0]))
+                    }
+                    r => r,
+                },
                 "tp" => (|| -> Result<String, String> {
                     let n =
                         |i: usize, w: &str| need(i, w).parse::<f64>().map_err(|e| e.to_string());

@@ -90,7 +90,7 @@ Safety rules `launch` enforces:
   the rewrite. 800x600 is the smallest size the runs have verified.
 - The process runs at BelowNormal priority. A detached watchdog kills it after
   `--secs`, capped at 600 in MCP mode.
-- `fx [Key value]` switches a live render effect (AmbientOcclusion 0-2, VolumetricFog, LightShafts, Reflections, Sky 0/1); with `pause`, two `shot`s around it give a same-frame before/after.
+- `opt [Key value]` (alias `fx`) switches an option live by its ini key: render effects (AmbientOcclusion 0-2, VolumetricFog, LightShafts, Reflections, Sky 0/1), DrawDistance 1-4, the Config rows (FpsOverlay, DepthOfField, Sharpen, FieldOfView, ShadowSharpness, CinemaBars, CharacterPBR, RetailFixes, ButtonIcons, Subtitle*), and any game setting (Shadow, MSAA, PostAA, Quality, ... through `ffxii.settings.set`). No args lists them. With `pause`, two `shot`s around it give a same-frame before/after.
 - `stop` and the watchdog kill only the recorded PID, never by image name.
 - `launch` refuses when something already answers on the port.
 

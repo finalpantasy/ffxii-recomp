@@ -75,6 +75,8 @@ using Sock = int;
 #include "entry_trace.h"
 #include "hook_registry.h"
 #include "luau_mods.h"
+#include "config_rows.h"
+#include "display_opts.h"
 #include "render_fx.h"
 #include "viewer.h"
 #include "runtime/env.h"
@@ -548,25 +550,34 @@ bool Handle(Reader& r, const std::string& line) {
     if (std::sscanf(args, "%63s %lf", name, &secs) < 1) return Reply(s, false, "usage: key <name> [secs]\n");
     return recomp::PushTestKey(name, secs) ? Reply(s, true, "") : Reply(s, false, "unknown key name\n");
   }
-  if (c == "fx") {
-    // Live render-effect switch for same-frame before/after shots:
-    // fx <Key> <value>, Key as in ffxii_recomp.ini (AmbientOcclusion, ...); no args lists them.
-    char key[64] = {};
-    int v = 0;
-    if (std::sscanf(args, "%63s %d", key, &v) < 2) {
+  if (c == "fx" || c == "opt") {
+    // Live option switch for same-frame before/after shots: opt <IniKey> <value>, the key as
+    // in ffxii_recomp.ini. Render effects, our Config rows and draw distance apply here;
+    // the game's own settings (Shadow, MSAA, ...) go through Luau ffxii.settings.set, which
+    // the ffxii-dev client tries when this answers "unknown option". No args lists them.
+    char key[64] = {}, val[64] = {};
+    if (std::sscanf(args, "%63s %63s", key, val) < 2) {
       std::string out;
       for (int i = 0; i < render_fx::kCount; i++)
         out += std::string(render_fx::At(i).key) + " " + std::to_string(render_fx::Value(i)) +
                (render_fx::At(i).live ? "\n" : " (next start)\n");
+      out += "DrawDistance " + std::to_string(display_opts::DrawDistance()) + "\n";
+      out += "also: " + config_rows::LiveKeys() + "\n";
       return Reply(s, true, out);
     }
     for (int i = 0; i < render_fx::kCount; i++) {
       if (std::string(render_fx::At(i).key) != key) continue;
       if (!render_fx::At(i).live) return Reply(s, false, "applies at the next start only\n");
-      render_fx::Set(i, v);
+      render_fx::Set(i, std::atoi(val));
       return Reply(s, true, std::string(key) + " " + std::to_string(render_fx::Value(i)) + "\n");
     }
-    return Reply(s, false, "unknown effect\n");
+    if (std::string(key) == "DrawDistance") {
+      display_opts::SetDrawDistance(std::strtof(val, nullptr));
+      return Reply(s, true, "DrawDistance " + std::to_string(display_opts::DrawDistance()) + "\n");
+    }
+    std::string msg;
+    if (config_rows::SetLive(key, val, msg)) return Reply(s, true, msg);
+    return Reply(s, false, "unknown option\n");
   }
   if (c == "shot") {
     if (!*args) return Reply(s, false, "usage: shot <path>\n");

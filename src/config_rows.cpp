@@ -1871,4 +1871,53 @@ bool SetKeyLayout(const std::string& data_dir, bool recommended) {
 std::string IniValue(const std::string& key) { return IniGet(key); }
 void SetIniValue(const std::string& key, const std::string& value) { IniSet(key, value); }
 
+// Live switch by ini key for the dev port (`opt`): the same setters the menu rows call,
+// so each change applies at once and is saved. False when the key is not one of these.
+bool SetLive(const std::string& key, const std::string& value, std::string& msg) {
+  const int i = std::atoi(value.c_str());
+  const float f = std::strtof(value.c_str(), nullptr);
+  if (key == "FpsOverlay") {
+    g_overlay = i ? 1 : 0;
+    ::recomp::hle::g_fps_overlay_live = g_overlay;
+    IniSet("FpsOverlay", g_overlay ? "1" : "0");
+  } else if (key == "RenderScale") {
+    render_scale::SetChoice(i);
+  } else if (key == "DepthOfField") {
+    SetDofMode(i);
+  } else if (key == "Sharpen") {
+    SetSharpen(f > 0);
+  } else if (key == "FieldOfView") {
+    FovStepTo(f);
+  } else if (key == "ShadowSharpness") {
+    SetShadowSharp(i);
+  } else if (key == "CinemaBars") {
+    SetBars(i);
+  } else if (key == "CharacterPBR") {
+    SetCharPbr(i);
+  } else if (key == "RetailFixes") {
+    SetFixes(i);
+  } else if (key == "ButtonIcons") {
+    SetIcons(i);
+  } else if (key == "SubtitleSize") {
+    SetSub(kSubSizeRow, i);
+  } else if (key == "SubtitleBackground") {
+    SetSub(kSubBgRow, i);
+  } else if (key == "SubtitleOutline") {
+    SetSub(kSubOutlineRow, i);
+  } else if (key == "ShadowScale") {
+    SetShadowScale(f);
+    msg = "ShadowScale saved; applies at the next start\n";
+    return true;
+  } else {
+    return false;
+  }
+  msg = key + " " + IniGet(key) + "\n";
+  return true;
+}
+
+std::string LiveKeys() {
+  return "FpsOverlay RenderScale(index) DepthOfField Sharpen FieldOfView(1.0-1.5) ShadowSharpness CinemaBars "
+         "CharacterPBR RetailFixes ButtonIcons SubtitleSize SubtitleBackground SubtitleOutline ShadowScale";
+}
+
 }  // namespace ffxii::config_rows
