@@ -1,0 +1,470 @@
+From 10df60345638e046be6a6c45af20efdddd5b2f34 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 16:36:19 -0500
+Subject: [PATCH] d3d11: replacement map water shader (water_fx)
+
+Map water: absorption, sun glints, shimmer, caustics, shore foam and swash,
+fading with distance. F6 toggles; the pass log lists the pixel shaders of
+each pass.
+---
+ platforms/win32/CMakeLists.txt         |   2 +-
+ platforms/win32/src/win32/d3d11.cpp    |   9 +
+ platforms/win32/src/win32/water_fx.cpp | 353 +++++++++++++++++++++++++
+ platforms/win32/src/win32/water_fx.h   |  31 +++
+ 4 files changed, 394 insertions(+), 1 deletion(-)
+ create mode 100644 platforms/win32/src/win32/water_fx.cpp
+ create mode 100644 platforms/win32/src/win32/water_fx.h
+
+diff --git a/platforms/win32/CMakeLists.txt b/platforms/win32/CMakeLists.txt
+index eb52e79..9b50e4b 100644
+--- a/platforms/win32/CMakeLists.txt
++++ b/platforms/win32/CMakeLists.txt
+@@ -211,7 +211,7 @@ add_test(NAME crypt_algos COMMAND crypt_algos_test)
+ add_library(recomp_dxgi SHARED src/win32/dxgi.cpp src/win32/hdr.cpp)
+ target_link_libraries(recomp_dxgi PUBLIC recomp_win32 recomp_d3d11)
+ add_library(recomp_d3d11 SHARED src/win32/d3d11.cpp src/win32/dxvk.cpp
+-            src/win32/texture_override.cpp src/win32/char_pbr.cpp
++            src/win32/texture_override.cpp src/win32/char_pbr.cpp src/win32/water_fx.cpp
+             src/win32/post_fx.cpp)
+ target_link_libraries(recomp_d3d11 PUBLIC recomp_win32)
+ if(FFXII_DXVK_NATIVE_DIR)
+diff --git a/platforms/win32/src/win32/d3d11.cpp b/platforms/win32/src/win32/d3d11.cpp
+index 04ea9e8..65192ca 100644
+--- a/platforms/win32/src/win32/d3d11.cpp
++++ b/platforms/win32/src/win32/d3d11.cpp
+@@ -25,6 +25,7 @@
+ 
+ #include "runtime/log.h"
+ #include "win32/char_pbr.h"
++#include "win32/water_fx.h"
+ #include "win32/post_fx.h"
+ #include "win32/d3d11.h"
+ #include "win32/dxvk.h"
+@@ -929,6 +930,12 @@ void Dump() {
+                  (unsigned long long)p.vs, (unsigned long long)p.ps, p.pss.size());
+     if (p.draws <= 8)
+       for (const std::string& d : p.detail) std::fprintf(stderr, "[passlog]     %s\n", d.c_str());
++    if (p.pss.size() > 1 && p.pss.size() <= 12) {
++      std::string l;
++      char b[24];
++      for (uint64_t h : p.pss) std::snprintf(b, sizeof b, " %016llX", (unsigned long long)h), l += b;
++      std::fprintf(stderr, "[passlog]     pss%s\n", l.c_str());
++    }
+   }
+   g_passes.clear();
+ }
+@@ -1814,6 +1821,7 @@ uint32_t CreateShader(Ctx& c, uint32_t stage) {
+   if (SUCCEEDED(hr)) passlog::OnShader(host, code, size);
+   if (SUCCEEDED(hr)) letterbox::OnShader(host, code, size);
+   if (SUCCEEDED(hr) && stage == 2) charpbr::OnShader(device, host, code, size);
++  if (SUCCEEDED(hr) && stage == 2) waterfx::OnShader(device, host, code, size);
+   if (SUCCEEDED(hr) && stage == 2) postfx::OnShader(device, host, code, size);
+   if (SUCCEEDED(hr) && stage == 2) subtitles::OnShader(device, host, code, size);
+   if (SUCCEEDED(hr) && stage == 2) hdtext::OnShader(device, host, code, size);
+@@ -3136,6 +3144,7 @@ HLE_NAMED_X(kDll, "ID3D11DeviceContext::PSSetShaderResources", D3dPsSetSrv, kCde
+     letterbox::OnSetShader(#method[0], DxvkHost<type>(Arg(c, 1)));                           \
+     type* bound = DxvkHost<type>(Arg(c, 1));                                               \
+     if (#method[0] == 'P') bound = static_cast<type*>(charpbr::OnSetShader(bound));        \
++    if (#method[0] == 'P') bound = static_cast<type*>(waterfx::OnSetShader(bound));         \
+     if (#method[0] == 'P') bound = static_cast<type*>(static_cast<void*>(postfx::OnSetShader(DxvkHost<type>(Arg(c, 1)), static_cast<ID3D11PixelShader*>(static_cast<void*>(bound))))); \
+     Rec(Arg(c, 0), &ID3D11DeviceContext::method, bound, nullptr, 0u);                       \
+     return 0;                                                                              \
+diff --git a/platforms/win32/src/win32/water_fx.cpp b/platforms/win32/src/win32/water_fx.cpp
+new file mode 100644
+index 0000000..5bf2366
+--- /dev/null
++++ b/platforms/win32/src/win32/water_fx.cpp
+@@ -0,0 +1,353 @@
++// Water shading replacement (see water_fx.h).
++#include "win32/water_fx.h"
++
++#include <atomic>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <mutex>
++#include <string>
++#include <string_view>
++#include <thread>
++#include <utility>
++#include <vector>
++
++#include <windows.h>
++#include <d3d11.h>
++#include "runtime/env.h"
++#include "runtime/log.h"
++#include "win32/char_pbr.h"
++#include "win32/input_state.h"
++
++namespace recomp::hle::waterfx {
++
++std::atomic<int> g_setting{-1};
++
++namespace {
++
++const char kBody[] = R"HLSL(
++cbuffer Globals : register(b0) {
++  float FarPlane : packoffset(c25.y);
++  float2 UvOffset : packoffset(c27);
++};
++cbuffer Scene : register(b1) {
++  float4x4 View : packoffset(c4);
++  float4x4 Projection : packoffset(c8);
++  float3 EyePosition : packoffset(c20);
++  float cameraNearTimesFar : packoffset(c20.w);
++  float cameraFarMinusNear : packoffset(c21.w);
++  float2 cameraNearFar : packoffset(c22);
++  float sceneTime : packoffset(c24.x);
++  float mapRefractionFactor : packoffset(c31.z);
++  float4 m_shadowLightDir : packoffset(c81);
++  float2 rtSize : packoffset(c88);
++};
++Texture2D WaterBgTex : register(t0);
++Texture2D NormalMap : register(t1);
++Texture2D DepthTexture : register(t2);
++SamplerState sBg : register(s0);
++SamplerState sNormal : register(s1);
++
++float linZ(float d) { return cameraNearTimesFar / (cameraNearFar.y - d * cameraFarMinusNear); }
++float packedDepth(float2 uv) {
++  const float3 k = float3(0.996094, 0.003891, 0.000015);
++  float4 r = DepthTexture.GatherRed(sBg, uv), g = DepthTexture.GatherGreen(sBg, uv),
++         b = DepthTexture.GatherBlue(sBg, uv);
++  float4 d = r * k.x + g * k.y + b * k.z;
++  return min(min(d.x, d.y), min(d.z, d.w));
++}
++float zSign() { return Projection._34 < 0 ? -1 : 1; }
++float2 focal() { return float2(abs(Projection._11), abs(Projection._22)); }
++float3 posAt(float2 uv, float z) {
++  float2 ndc = uv * float2(2, -2) + float2(-1, 1);
++  return float3(ndc / focal() * z, z);
++}
++float3 toView(float3 w) {
++  float3 v = mul(float4(w, 0), View).xyz;
++  return float3(v.xy, v.z * zSign());
++}
++float3 toWorld(float3 v) {
++  v.z *= zSign();
++  return mul((float3x3)View, v);
++}
++float3 sunWorld() {
++  float3 d = m_shadowLightDir.xyz;
++  if (dot(d, d) < 1e-4) return float3(0.3, -1, 0.2);
++  d = normalize(d);
++  return d.y > 0 ? -d : d;  // up is -y
++}
++float hash(float2 p) { return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }
++float noise(float2 p) {
++  float2 i = floor(p), f = frac(p);
++  f = f * f * (3 - 2 * f);
++  return lerp(lerp(hash(i), hash(i + float2(1, 0)), f.x), lerp(hash(i + float2(0, 1)), hash(i + float2(1, 1)), f.x), f.y);
++}
++float luma(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
++
++float4 main(I i) : SV_Target {
++  if (i.WATER_CLIP + FarPlane < 0) discard;
++  float2 uvT = i.WATER_UV;
++  // Original refraction offset, kept exactly.
++  float3 n1 = NormalMap.Sample(sNormal, uvT * 2 + UvOffset * 4).xyz;
++  float3 n2 = NormalMap.Sample(sNormal, uvT + UvOffset).xyz;
++  float3 nn = (n1 + n2) * 2 - 2;
++  float2 dist = normalize(nn).xy * mapRefractionFactor * 0.01;
++  float2 suv = i.pos.xy / rtSize;
++  float zs = linZ(i.pos.z);
++  float k = saturate((linZ(packedDepth(suv + dist)) - zs) * 3.333333 + 1.666667);
++  float2 ruv = suv + dist * k;
++  // Behind-water depth at the bent sample; a sample from in front of the water is dropped.
++  float zb = linZ(packedDepth(ruv));
++  if (zb < zs) { ruv = suv; zb = linZ(packedDepth(suv)); }
++  float3 bg = WaterBgTex.Sample(sBg, ruv).rgb;
++  float thick = max(zb - zs, 0);
++  float lum = luma(bg);
++  float3 P = posAt(suv, zs);
++  float3 V = normalize(P);
++  float3 up = toView(float3(0, -1, 0));
++  // Geometric normal from the surface's own depth: only level water changes.
++  float3 Ng = normalize(cross(ddy(P), ddx(P)));
++  if (dot(Ng, V) > 0) Ng = -Ng;
++  float flat_ = smoothstep(0.75, 0.92, dot(Ng, up));
++  float3 wp = toWorld(P) + EyePosition;
++  float t = sceneTime + (UvOffset.x + UvOffset.y) * 20;
++  float3 col = bg;
++
++  // Effects fade out with distance, so the near water meets the far sea (often a
++  // separate mesh drawn the original way) without a seam, and far glints do not alias.
++  float near_ = 1 - smoothstep(WATER_FADE * 0.4, WATER_FADE, zs);
++  [branch] if (flat_ > 0) {
++    // Absorption: deeper water turns teal and darker.
++    float3 deep = lum * float3(0.30, 0.72, 0.78) * 0.85 + float3(0.004, 0.018, 0.022);
++    float3 trans = exp(-thick * float3(0.55, 0.16, 0.12) * WATER_ABSORB);
++    float3 c = lerp(bg, lerp(deep, bg, trans), 0.65);
++    // Surface normal: the two original layers plus a finer one, around world up (-y).
++    float3 n3 = NormalMap.Sample(sNormal, uvT * 5.3 - UvOffset * 7).xyz * 2 - 1;
++    float2 slope = nn.xy * 0.5 + n3.xy * 0.35;
++    float3 N = normalize(up + toView(float3(slope.x, 0, slope.y)) * (0.15 + 0.3 * near_));
++    if (dot(N, V) > 0) N = up;
++    float cosi = saturate(dot(-V, N));
++    float F = 0.02 + 0.98 * pow(1 - cosi, 5);
++    // Sun glints, scaled by how lit the scene behind is (none in dark tunnels).
++    float3 L = toView(sunWorld());
++    float3 H = normalize(L - V);
++    float nh = saturate(dot(N, H));
++    float spec = (pow(nh, 500) * 3 * near_ + pow(nh, 90) * 0.18) * (0.25 + F) * saturate(dot(N, L) * 4);
++    c += float3(1.0, 0.95, 0.85) * spec * saturate(lum * 2.5 + 0.05) * WATER_GLINT;
++    // Shimmer: a rippled, Fresnel-weighted look at the scene above the water on screen.
++    float2 ruv2 = saturate(suv - float2(0, 0.06 + 0.25 * (1 - cosi)) + slope * 0.035);
++    float3 env = WaterBgTex.SampleLevel(sBg, ruv2, 0).rgb;
++    float ripple = saturate(0.5 + dot(slope, float2(0.7, 0.7)));
++    c += max(env - c, 0) * saturate(F * 1.6) * ripple * WATER_SHIMMER;
++    // Caustics on the bed seen through the water, fading with depth.
++    float3 bed = toWorld(posAt(ruv, zb)) + EyePosition;
++    float2 cp = bed.xz * 1.35;
++    float c1 = noise(cp + t * 0.6 + noise(cp * 0.7 - t * 0.4) * 1.5);
++    float c2 = noise(cp * 1.3 - t * 0.5 + 11.0);
++    float caust = pow(saturate(1 - abs(c1 + c2 - 1) * 3.2), 5);
++    c += bg * caust * smoothstep(0.03, 0.2, thick) * exp(-thick * 0.25) * 1.4 * WATER_CAUSTIC;
++    // Shore foam where the water is thin.
++    float f1 = noise(wp.xz * 3.1 + t * 0.8), f2 = noise(wp.xz * 7.7 - t * 1.1);
++    float shore = 1 - smoothstep(0.02, 0.45, thick);
++    float foam = saturate(shore * (f1 * 0.7 + f2 * 0.5) * 1.6 - 0.35) * WATER_FOAM;
++    // Swash: a foam line that runs up the shore and thins as it goes, phase varying along the beach.
++    float ph = frac(t * 0.11 + noise(wp.xz * 0.12) * 0.6);
++    float edge = ph * 0.6;
++    float swash = exp(-abs(thick - edge) * 22) * (1 - ph) * smoothstep(0.0, 0.15, ph);
++    foam = max(foam, saturate(swash * (0.6 + f2 * 0.8)) * WATER_FOAM);
++    c = lerp(c, float3(0.92, 0.96, 0.97) * max(lum * 1.3, 0.25), foam * 0.55);
++    col = lerp(bg, c, flat_ * lerp(0.35, 1.0, near_));
++  }
++#if WATER_SHOW
++  col = lerp(float3(0, 0, 1), float3(1, 0, 1), 1 - flat_);
++#endif
++  return float4(col, 1);
++}
++)HLSL";
++
++
++struct Sig {
++  std::string name;
++  uint32_t index, sv, reg;
++  uint8_t mask;
++};
++
++const uint8_t* Chunk(const uint8_t* b, size_t n, const char* cc, uint32_t* len) {
++  if (n < 32 || std::memcmp(b, "DXBC", 4)) return nullptr;
++  uint32_t count;
++  std::memcpy(&count, b + 28, 4);
++  for (uint32_t i = 0; i < count && 36 + 4 * i <= n; i++) {
++    uint32_t off;
++    std::memcpy(&off, b + 32 + 4 * i, 4);
++    if (off + 8 > n || std::memcmp(b + off, cc, 4)) continue;
++    std::memcpy(len, b + off + 4, 4);
++    return off + 8 + *len <= n ? b + off + 8 : nullptr;
++  }
++  return nullptr;
++}
++
++bool ReadSig(const uint8_t* b, size_t n, const char* cc, std::vector<Sig>* out) {
++  uint32_t len = 0;
++  const uint8_t* c = Chunk(b, n, cc, &len);
++  if (!c || len < 8) return false;
++  uint32_t count;
++  std::memcpy(&count, c, 4);
++  for (uint32_t i = 0; i < count; i++) {
++    if (8 + 24 * (i + 1) > len) return false;
++    uint32_t f[6];
++    std::memcpy(f, c + 8 + 24 * i, 24);
++    if (f[0] >= len) return false;
++    const char* s = reinterpret_cast<const char*>(c + f[0]);
++    out->push_back({std::string(s, strnlen(s, len - f[0])), f[1], f[2], f[4], uint8_t(f[5] & 0xFF)});
++  }
++  return true;
++}
++
++// The input struct with the original's semantics; WATER_UV and WATER_CLIP name
++// the members the body reads (TEXCOORD0.xy and TEXCOORD6.z in the shipped shader).
++std::string Source(const uint8_t* b, size_t n, const char* body) {
++  std::vector<Sig> in, out;
++  if (!ReadSig(b, n, "ISGN", &in) || !ReadSig(b, n, "OSGN", &out)) return {};
++  if (out.size() != 1 || out[0].name != "SV_TARGET" || out[0].mask != 0xF) return {};
++  std::string s = "struct I {\n";
++  bool pos = false, uv = false, clip = false;
++  for (const Sig& e : in) {
++    const int w = e.mask >= 8 ? 4 : e.mask >= 4 ? 3 : e.mask >= 2 ? 2 : 1;
++    if (e.sv == 1) {
++      s += "  float4 pos : SV_Position;\n";
++      pos = true;
++      continue;
++    }
++    if (e.sv) return {};
++    const std::string m = e.name + std::to_string(e.index);
++    s += "  float" + std::to_string(w) + " " + m + "_ : " + m + ";\n";
++    if (m == "TEXCOORD0" && w >= 2) uv = true;
++    if (m == "TEXCOORD6" && w >= 3) clip = true;
++  }
++  if (!pos || !uv || !clip) return {};
++  s += "};\n#define WATER_UV TEXCOORD0_.xy\n#define WATER_CLIP TEXCOORD6_.z\n";
++  return s + body;
++}
++
++using PD3DCompile = HRESULT(WINAPI*)(const void*, SIZE_T, const char*, const D3D_SHADER_MACRO*, void*, const char*,
++                                     const char*, UINT, UINT, ID3DBlob**, ID3DBlob**);
++
++std::mutex g_mu;
++std::vector<std::pair<void*, ID3D11PixelShader*>> g_map;
++std::atomic<bool> g_any{false};
++std::atomic<int> g_env{-2};
++bool g_f6_prev = false;
++int g_last_on = -2;
++
++int EnvSwitch() {
++  int v = g_env.load();
++  if (v == -2) {
++    const char* e = Env("WATERFX");
++    v = e && *e ? (std::atoi(e) ? 1 : 0) : -1;
++    g_env = v;
++  }
++  return v;
++}
++
++void Build(ID3D11Device* device, void* host, std::vector<uint8_t> blob) {
++  static std::mutex build_mu;
++  std::lock_guard<std::mutex> build_lock(build_mu);
++  const std::string src = Source(blob.data(), blob.size(), kBody);
++  if (src.empty()) {
++    WarnF("[waterfx] water shader with an unexpected signature; keeping the original\n");
++    device->Release();
++    return;
++  }
++  if (const char* e = Env("WATERFX_DUMP"); e && *e == '1')
++    if (FILE* f = std::fopen("waterfx.hlsl", "wb")) std::fwrite(src.data(), 1, src.size(), f), std::fclose(f);
++  static HMODULE lib = LoadLibraryA("d3dcompiler_47.dll");
++  auto compile = lib ? reinterpret_cast<PD3DCompile>(GetProcAddress(lib, "D3DCompile")) : nullptr;
++  if (!compile) {
++    WarnF("[waterfx] d3dcompiler_47.dll not available; keeping the original\n");
++    device->Release();
++    return;
++  }
++  // Tuning knobs (dev): WATERFX_ABSORB, _GLINT, _FOAM, _SHIMMER, _CAUSTIC, _SHOW, _FADE.
++  constexpr int kN = 7;
++  std::string val[kN];
++  const char* names[kN] = {"WATER_ABSORB", "WATER_GLINT", "WATER_FOAM", "WATER_SHIMMER", "WATER_CAUSTIC",
++                           "WATER_SHOW", "WATER_FADE"};
++  const char* defs[kN] = {"0.15", "1.0", "1.0", "0.5", "1.0", "0", "90"};
++  D3D_SHADER_MACRO macros[kN + 1] = {};
++  for (int k = 0; k < kN; k++) {
++    const char* e = Env((std::string("WATERFX_") + (names[k] + 6)).c_str());
++    val[k] = e && *e ? e : defs[k];
++    macros[k] = {names[k], val[k].c_str()};
++  }
++  ID3DBlob* code = nullptr;
++  ID3DBlob* msgs = nullptr;
++  HRESULT hr = compile(src.data(), src.size(), "waterfx", macros, nullptr, "main", "ps_5_0", 1u << 15, 0, &code, &msgs);
++  if (FAILED(hr) || !code) {
++    std::string m = msgs ? std::string(static_cast<const char*>(msgs->GetBufferPointer()), msgs->GetBufferSize()) : "";
++    if (m.size() > 800) m.resize(800);
++    WarnF("[waterfx] D3DCompile failed (0x%08lX): %s; keeping the original\n", hr, m.c_str());
++    if (msgs) msgs->Release();
++    if (code) code->Release();
++    device->Release();
++    return;
++  }
++  if (msgs) msgs->Release();
++  std::string why;
++  if (!charpbr::SameSignatures(blob.data(), blob.size(), static_cast<const uint8_t*>(code->GetBufferPointer()),
++                               code->GetBufferSize(), &why)) {
++    WarnF("[waterfx] signature mismatch (%s); keeping the original\n", why.c_str());
++    code->Release();
++    device->Release();
++    return;
++  }
++  ID3D11PixelShader* ps = nullptr;
++  hr = device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &ps);
++  code->Release();
++  device->Release();
++  if (FAILED(hr) || !ps) {
++    WarnF("[waterfx] CreatePixelShader failed (0x%08lX); keeping the original\n", hr);
++    return;
++  }
++  {
++    std::lock_guard<std::mutex> lock(g_mu);
++    g_map.push_back({host, ps});
++  }
++  g_any = true;
++  WarnF("[waterfx] water shader replacement built\n");
++}
++
++}  // namespace
++
++void OnShader(ID3D11Device* device, const void* host, const void* code, size_t size) {
++  if (!host || size < 64 || EnvSwitch() == 0) return;
++  const std::string_view blob(static_cast<const char*>(code), size);
++  if (blob.find("WaterBgTex") == std::string_view::npos || blob.find("NormalMap") == std::string_view::npos ||
++      blob.find("DepthTexture") == std::string_view::npos || blob.find("mapRefractionFactor") == std::string_view::npos)
++    return;
++  device->AddRef();
++  const uint8_t* b = static_cast<const uint8_t*>(code);
++  std::thread(Build, device, const_cast<void*>(host), std::vector<uint8_t>(b, b + size)).detach();
++}
++
++void* OnSetShader(void* host) {
++  if (!g_any.load(std::memory_order_relaxed) || !host) return host;
++  const bool f6 = recomp::g_key_down[0x75].load(std::memory_order_relaxed) != 0;
++  if (f6 && !g_f6_prev) {
++    g_setting = g_setting.load() == 0 ? 1 : 0;
++    WarnF("[waterfx] F6\n");
++  }
++  g_f6_prev = f6;
++  const int env = EnvSwitch();
++  const int on = env >= 0 && g_setting.load() < 0 ? env : g_setting.load() != 0;
++  if (on != g_last_on) {
++    g_last_on = on;
++    WarnF("[waterfx] water shading: %s\n", on ? "replacement" : "original");
++  }
++  if (!on) return host;
++  std::lock_guard<std::mutex> lock(g_mu);
++  for (auto& m : g_map)
++    if (m.first == host) return m.second;
++  return host;
++}
++
++}  // namespace recomp::hle::waterfx
+diff --git a/platforms/win32/src/win32/water_fx.h b/platforms/win32/src/win32/water_fx.h
+new file mode 100644
+index 0000000..e12bfec
+--- /dev/null
++++ b/platforms/win32/src/win32/water_fx.h
+@@ -0,0 +1,31 @@
++#pragma once
++// Water shading: the game's map water pixel shader (WaterBgTex + NormalMap +
++// DepthTexture: a scene copy bent by two scrolling normal maps, nothing else) is
++// replaced by a hand-written ps_5_0 shader with the same inputs and bindings. It
++// keeps the original refraction and adds depth colour (absorption with water
++// thickness), sun glints with Fresnel, finer ripples, shore foam, and drops
++// refraction samples that come from objects in front of the water. Effects fade
++// with distance so the near water meets a far sea drawn the original way.
++//
++// The game layer sets g_setting (live). Switches (environment, <ID>_ prefix):
++//   WATERFX=0|1   off entirely / on (overrides the setting).
++//   WATERFX_DUMP=1  write the generated HLSL to waterfx.hlsl.
++//   WATERFX_<KNOB>  tuning: ABSORB GLINT FOAM SHIMMER CAUSTIC SHOW FADE.
++// F6 toggles between the original and the replacement while running.
++#include <atomic>
++#include <cstddef>
++
++struct ID3D11Device;
++
++namespace recomp::hle::waterfx {
++
++// 1 draws the replacement, 0 the original, -1 not set (replacement).
++extern std::atomic<int> g_setting;
++
++// After a successful CreatePixelShader: builds the replacement when the blob is the map water shader.
++void OnShader(ID3D11Device* device, const void* host, const void* code, size_t size);
++
++// The pixel shader to bind for `host` (the replacement or `host` itself).
++void* OnSetShader(void* host);
++
++}  // namespace recomp::hle::waterfx
+-- 
+2.51.0.windows.1
+

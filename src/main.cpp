@@ -83,6 +83,7 @@ void Usage() {
                "         [--shadow-sharpness N]\n"
                "  --shadow-sharpness N  shadow edges: 0 the original, 1 sharp, 2 hard, 3 soft (overrides the Config choice)\n"
                "         [--char-pbr off|on|high] [--char-pbr-strength S] [--char-pbr-parallax K]\n"
+               "  --water-fx off|on      replacement water shading (Config > Water Shader: Maximum; default on)\n"
                "  --char-pbr off|on|high  character shading: the original shaders, GGX highlights, or GGX with parallax depth from mod height maps (overrides the Config choice)\n"
                "  --char-pbr-parallax K  parallax depth for High character shading, 0 to 4 (default 1)\n"
                "  --char-pbr-strength S  strength of the GGX highlights, 0 to 4 (0 matches the original look)\n"
@@ -250,6 +251,14 @@ int main(int argc, char** argv) {
         return 2;
       }
       SetSwitch(size ? "FFXII_SUBTITLE_SIZE" : arg == "--subtitle-bg" ? "FFXII_SUBTITLE_BG" : "FFXII_SUBTITLE_OUTLINE", v);
+    } else if (arg == "--water-fx" && i + 1 < argc) {
+      // config_rows.cpp / SwARc water_fx.cpp: replacement map water shader.
+      const std::string v = argv[++i];
+      if (v != "off" && v != "on") {
+        std::cerr << "--water-fx takes off or on\n";
+        return 2;
+      }
+      SetSwitch("FFXII_WATER_FX", v == "on" ? "1" : "0");
     } else if (arg == "--char-pbr" && i + 1 < argc) {
       // config_rows.cpp / SwARc char_pbr.cpp: GGX character shading (overrides the Config choice).
       const std::string v = argv[++i];

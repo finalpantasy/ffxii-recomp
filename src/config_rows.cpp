@@ -82,6 +82,12 @@ int CompanionMode();
 void SetCompanionMode(int m);
 }  // namespace recomp::hle::charpbr
 
+namespace recomp::hle::waterfx {
+// SwARc water_fx.cpp: 1 draws the replacement map water shader, 0 the original,
+// -1 (unset) the replacement unless FFXII_WATERFX says otherwise; F6 flips it.
+extern std::atomic<int> g_setting;
+}  // namespace recomp::hle::waterfx
+
 namespace recomp {
 // SwARc input_state.h: host key state by virtual key.
 extern std::atomic<uint8_t> g_key_down[256];
@@ -345,6 +351,29 @@ int ShadowDisplay(int game) {
 }
 int ShadowGame(int d) { return d <= 1 ? 0 : d >= 3 ? 2 : 1; }
 float ShadowScaleFor(int d) { return d == 0 ? 0.5f : d == 4 ? 2.0f : 1.0f; }
+
+// ---- Water Shader row (id 0xD): a third choice ----
+// The menu shows 0 Minimum (retail Low), 1 the retail High and 2 Maximum: High with SwARc
+// water_fx.cpp's replacement map water shader. The game setting stays Low/High;
+// the replacement is saved as EnhancedWater in ffxii_recomp.ini (--water-fx wins at start).
+constexpr uint32_t kWaterFxRow = 0xD;
+bool WaterFx() { return ::recomp::hle::waterfx::g_setting.load() != 0; }
+int WaterDisplay(int game) { return game == 0 ? 0 : WaterFx() ? 2 : 1; }
+int WaterGame(int d) { return d == 0 ? 0 : 1; }
+void SetWaterFx(bool on) {
+  if (::recomp::hle::waterfx::g_setting.load() == (on ? 1 : 0)) return;
+  ::recomp::hle::waterfx::g_setting.store(on ? 1 : 0);
+  IniSet("EnhancedWater", on ? "1" : "0");
+  std::fprintf(stderr, "[config_rows] enhanced water %s\n", on ? "on" : "off");
+}
+// --water-fx (FFXII_WATER_FX) over the ini; default on.
+void ApplyWaterFx() {
+  const char* e = Env("FFXII_WATER_FX");
+  const std::string v = e ? std::string(e) : IniGet("EnhancedWater");
+  const bool on = !(v == "0" || v == "off");
+  ::recomp::hle::waterfx::g_setting.store(on ? 1 : 0);
+  std::fprintf(stderr, "[config_rows] enhanced water %s\n", on ? "on" : "off");
+}
 // The shadow object (0x1F0850 makes it; global 0x1F82EA8) rebuilds its atlas on the
 // next shadow update 0x1F0AD0 when byte +0xAFE is set: it waits for the render thread,
 // resizes both cascade targets to 3 * [+0xB00] x [+0xB04] (new D3D11 textures, which
@@ -473,6 +502,8 @@ void BuildPage(Ctx& c) {
   std::memcpy(recomp::g_guest_base + 0x914CB0, recomp::g_guest_base + 0x914CC0, 16);
   // Shadows row: Minimum and Maximum around the retail Low/Medium/High (see ShadowDisplay).
   *Guest32(kChoiceTable + 36ull * kShadowRow) = 5;
+  // Water Shader row: Minimum, High, Maximum (High with the replacement shaders).
+  *Guest32(kChoiceTable + 36ull * kWaterFxRow) = 3;
   // Post-Process AA row: the retail FXAA/SMAA 1x, then each with sharpening.
   *Guest32(kChoiceTable + 36ull * kAaRow) = 4;
   // Depth of Field row: Off, Story Scenes, Subtle, On.
@@ -508,6 +539,20 @@ void Step(Ctx& c) {
     }
     c.rdx = uint32_t(d % 2);
     c.r8 = next % 2 < d % 2 ? 1 : 0;
+    g_step(c);
+    c.rax = uint32_t(next);
+    return;
+  }
+  if (uint32_t(c.ecx) == kWaterFxRow) {
+    const bool back = (c.r8 & 0xFFFFFFFF) != 0;
+    const int d = int(c.edx), next = back ? (d > 0 ? d - 1 : 0) : (d < 2 ? d + 1 : 2);
+    SetWaterFx(next == 2);
+    if (WaterGame(next) == WaterGame(d)) {
+      c.rax = uint32_t(next);
+      c.rsp += 8;
+      return;
+    }
+    c.rdx = uint32_t(WaterGame(d));
     g_step(c);
     c.rax = uint32_t(next);
     return;
@@ -553,6 +598,11 @@ void Get(Ctx& c) {
     c.rax = uint32_t(ShadowDisplay(int(uint32_t(c.rax))));
     return;
   }
+  if (uint32_t(c.ecx) == kWaterFxRow) {
+    g_get(c);
+    c.rax = uint32_t(WaterDisplay(int(uint32_t(c.rax))));
+    return;
+  }
   const Row* r = Find(uint32_t(c.ecx));
   if (!r) return g_get(c);
   c.rax = uint32_t(r->get());
@@ -581,6 +631,14 @@ void Set(Ctx& c) {
     if (d >= 0 && d <= 4) {
       SetShadowScale(ShadowScaleFor(d));
       c.rdx = uint32_t(ShadowGame(d));
+    }
+    return g_set(c);
+  }
+  if (uint32_t(c.ecx) == kWaterFxRow) {
+    const int d = int(c.edx);
+    if (d >= 0 && d <= 2) {
+      SetWaterFx(d == 2);
+      c.rdx = uint32_t(WaterGame(d));
     }
     return g_set(c);
   }
@@ -614,6 +672,10 @@ void Text(Ctx& c) {
       return g_text(c);
     }
     label = std::string(d == 0 ? Words().minimum : Words().maximum) + (d == 0 ? " (256 x 256)" : " (4096 x 4096)");
+  } else if (uint32_t(c.ecx) == kWaterFxRow) {
+    const int d = int(c.edx);
+    if (d == 1) return g_text(c);  // the retail High label
+    label = d == 0 ? Words().minimum : Words().maximum;
   } else if ((uint32_t(c.ecx) == kQualityRow || uint32_t(c.ecx) == kWaterRow) && TierWord(uint32_t(c.ecx), int(c.edx))) {
     // The lowest and highest steps of a quality ladder read Minimum and Maximum on every row.
     label = TierWord(uint32_t(c.ecx), int(c.edx));
@@ -1885,6 +1947,7 @@ void Install() {
   if (!Env("FFXII_D3D_PACE") && !(Env("FFXII_D3D_RECORD") && !Env("FFXII_D3D_INTERP")))
     ::recomp::hle::g_interp_live.store(Env("FFXII_D3D_INTERP") ? Interp() : InterpWanted());
   ApplyCharPbr();
+  ApplyWaterFx();
   ApplyFixes();
   ApplyIcons();
   SubSize(), SubBg(), SubOutline();
@@ -1940,6 +2003,8 @@ bool SetLive(const std::string& key, const std::string& value, std::string& msg)
     SetBars(i);
   } else if (key == "CharacterPBR") {
     SetCharPbr(i);
+  } else if (key == "EnhancedWater") {
+    SetWaterFx(i != 0);
   } else if (key == "RetailFixes") {
     SetFixes(i);
   } else if (key == "ButtonIcons") {
@@ -1966,7 +2031,7 @@ bool SetLive(const std::string& key, const std::string& value, std::string& msg)
 
 std::string LiveKeys() {
   return "FpsOverlay RenderScale(index) DepthOfField Sharpen FieldOfView(1.0-1.5) ShadowSharpness CinemaBars "
-         "CharacterPBR RetailFixes ButtonIcons SubtitleSize SubtitleBackground SubtitleOutline ShadowScale(0.5, 1, 2) Interpolation";
+         "CharacterPBR EnhancedWater RetailFixes ButtonIcons SubtitleSize SubtitleBackground SubtitleOutline ShadowScale(0.5, 1, 2) Interpolation";
 }
 
 }  // namespace ffxii::config_rows

@@ -16,12 +16,12 @@
       "kind": "git-fork",
       "upstream_url": "https://github.com/JTM-rootstorm/SwARc.git",
       "upstream_base": "9170ecc1ebea55ef48a0a7b9c10882711dd3c213",
-      "required_head": "ad05e89d726c2ed94630a4b3aefad6d265c3a9c7",
-      "commits_after_base": 99,
+      "required_head": "10df60345638e046be6a6c45af20efdddd5b2f34",
+      "commits_after_base": 100,
       "patch_directory": "patches/swarc",
-      "patch_count": 99,
-      "last_patch": "0163-post_fx-water-reflections-only-on-level-smooth-water.patch",
-      "patched_tree": "f1666d960dba6796de2b739610ed872aba0ac037",
+      "patch_count": 100,
+      "last_patch": "0164-d3d11-replacement-map-water-shader-water_fx.patch",
+      "patched_tree": "7dfe276d1bfff0941c6d662421fcf80d0c5f7dfb",
       "publication_required": false
     },
     "wasmtime": {

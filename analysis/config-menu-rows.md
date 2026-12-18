@@ -182,7 +182,8 @@ Owner rule: every quality ladder tops out at the same word, so the highest step 
 reads "Maximum" and its lowest step "Minimum". An "Off" choice stays "Off"; then the lowest real
 level is the one named Minimum. Number choices (16x, 200%, 240 FPS, MSAA 8x) keep their numbers.
 - Graphical Quality (row 1): Minimum, Medium, Maximum (game values Low, Medium, High).
-- Water Shader (row 0xD): Minimum, Maximum (Low, High).
+- Water Shader (row 0xD): Minimum, High, Maximum (Low, High, High with the replacement water
+  shader, `analysis/water-shaders.md`).
 - Shadows (row 0xF): Minimum (256 x 256), Low, Medium, High, Maximum (4096 x 4096); was Lowest/Ultra.
 - Character Shading (main page): Off, On, Maximum; label `s 230` (empty in retail
   `menu_command.bin`, checked by reading the US file's string table: `s 225`-`s 242` are empty),
