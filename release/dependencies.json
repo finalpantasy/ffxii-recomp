@@ -16,12 +16,12 @@
       "kind": "git-fork",
       "upstream_url": "https://github.com/JTM-rootstorm/SwARc.git",
       "upstream_base": "9170ecc1ebea55ef48a0a7b9c10882711dd3c213",
-      "required_head": "f1936fddbfdd65fe9da1e35fb45a4b55687945fa",
-      "commits_after_base": 95,
+      "required_head": "b58a6a3ee3f4cab39367861738c64a66d86bb6fb",
+      "commits_after_base": 97,
       "patch_directory": "patches/swarc",
-      "patch_count": 95,
-      "last_patch": "0130-d3d11-shader-create-stats-ID_D3D_SHADER_STATS-and-sh.patch",
-      "patched_tree": "ccf2fcac626b13eee6152f87e24c51ee3afdb5ee",
+      "patch_count": 97,
+      "last_patch": "0151-d3d11-dxgi-switch-interpolated-frames-on-and-off-at-.patch",
+      "patched_tree": "38b0cff1f4202d519a52abea5eb5229780ec2e26",
       "publication_required": false
     },
     "wasmtime": {

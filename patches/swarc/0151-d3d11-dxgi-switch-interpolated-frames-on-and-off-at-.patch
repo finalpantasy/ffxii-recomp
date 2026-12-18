@@ -1,0 +1,410 @@
+From b58a6a3ee3f4cab39367861738c64a66d86bb6fb Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 09:57:09 -0500
+Subject: [PATCH 151/151] d3d11/dxgi: switch interpolated frames on and off at
+ run time
+
+g_interp_live (1 or 0) switches at the end of a present, after the presenter
+lock is released. On: two deferred contexts get the immediate context's
+whole pipeline state, and dynamic buffers written before are seeded from
+their kept shadows. Off: the presenter runs every frame handed to it, the
+main list is executed and its state copied back to the immediate context.
+Pacing follows the live state. Devices drop SINGLETHREADED once live
+control is on. -1 keeps the environment's start-only setup.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ platforms/win32/src/win32/d3d11.cpp | 236 +++++++++++++++++++++++++++-
+ platforms/win32/src/win32/d3d11.h   |  11 ++
+ platforms/win32/src/win32/dxgi.cpp  |  32 +++-
+ platforms/win32/src/win32/dxvk.cpp  |   6 +
+ platforms/win32/src/win32/dxvk.h    |   4 +
+ 5 files changed, 285 insertions(+), 4 deletions(-)
+
+diff --git a/platforms/win32/src/win32/d3d11.cpp b/platforms/win32/src/win32/d3d11.cpp
+index 78d88b6..04ea9e8 100644
+--- a/platforms/win32/src/win32/d3d11.cpp
++++ b/platforms/win32/src/win32/d3d11.cpp
+@@ -41,6 +41,7 @@ std::atomic<float> g_shadow_scale_live{0.0f};
+ // Shadow edge sharpness set at run time (0 the game's filter, 1 half its
+ // radius, 2 also one filtered sample on the near cascade); -1 follows <ID>_D3D_SHADOW_SHARP.
+ std::atomic<int> g_shadow_sharp_live{-1};
++std::atomic<int> g_interp_live{-1};
+ BufferUploadHook g_buffer_upload_hook = nullptr;
+ namespace {
+ 
+@@ -54,7 +55,9 @@ uint32_t DebugFlag() {
+ }
+ uint32_t DeviceFlags(uint32_t guest) {
+   static const bool recording = Env("D3D_RECORD") != nullptr;
+-  if (recording) guest &= ~uint32_t(D3D11_CREATE_DEVICE_SINGLETHREADED);
++  // Recording may also start at run time (g_interp_live), from the presenter's thread too.
++  if (recording || g_interp_live.load(std::memory_order_relaxed) >= 0)
++    guest &= ~uint32_t(D3D11_CREATE_DEVICE_SINGLETHREADED);
+   return guest | DebugFlag();
+ }
+ 
+@@ -497,7 +500,15 @@ ID3D11DeviceContext* SyncContext(gaddr guest, int why) {
+   return host;
+ }
+ 
++// The newest device and its immediate context, for recording started at run time.
++ID3D11Device* g_live_device = nullptr;
++ID3D11DeviceContext* g_live_immediate = nullptr;
++
+ void StartRecording(ID3D11Device* device, ID3D11DeviceContext* immediate) {
++  if (device && immediate) {
++    g_live_device = device;
++    g_live_immediate = immediate;
++  }
+   if (!device || !immediate || !Env("D3D_RECORD")) return;
+   // Games may create a probe device first: recording follows the newest one.
+   if (g_rec.deferred) {
+@@ -2367,6 +2378,229 @@ void D3d11FlushRecorded() {
+   D3d11Execute(D3d11FinishMain());
+ }
+ 
++// ---- interpolation switched at run time (g_interp_live) --------------------
++namespace {
++template <class T>
++void Drop(T*& p) {
++  if (p) p->Release();
++  p = nullptr;
++}
++template <class T, size_t N>
++void DropAll(T* (&a)[N]) {
++  for (T*& p : a) Drop(p);
++}
++
++// Copies the whole pipeline state of context s to context d. A deferred
++// context starts empty, and executing a command list clears the immediate
++// context, so state the game set frames ago has to be carried across.
++void CopyContextState(ID3D11DeviceContext* s, ID3D11DeviceContext* d) {
++  {
++    ID3D11InputLayout* il = nullptr;
++    s->IAGetInputLayout(&il);
++    d->IASetInputLayout(il);
++    Drop(il);
++    D3D11_PRIMITIVE_TOPOLOGY t = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
++    s->IAGetPrimitiveTopology(&t);
++    d->IASetPrimitiveTopology(t);
++    constexpr UINT kVb = D3D11_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT;
++    ID3D11Buffer* vb[kVb] = {};
++    UINT stride[kVb] = {}, offset[kVb] = {};
++    s->IAGetVertexBuffers(0, kVb, vb, stride, offset);
++    d->IASetVertexBuffers(0, kVb, vb, stride, offset);
++    DropAll(vb);
++    ID3D11Buffer* ib = nullptr;
++    DXGI_FORMAT f = DXGI_FORMAT_UNKNOWN;
++    UINT o = 0;
++    s->IAGetIndexBuffer(&ib, &f, &o);
++    d->IASetIndexBuffer(ib, f, o);
++    Drop(ib);
++  }
++  constexpr UINT kCb = D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT;
++  constexpr UINT kSrv = D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT;
++  constexpr UINT kSmp = D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT;
++#define RECOMP_COPY_STAGE(P, Type)                                  \
++  {                                                                 \
++    Type* sh = nullptr;                                             \
++    UINT ni = 0;                                                    \
++    s->P##GetShader(&sh, nullptr, &ni);                             \
++    d->P##SetShader(sh, nullptr, 0);                                \
++    Drop(sh);                                                       \
++    ID3D11Buffer* cb[kCb] = {};                                     \
++    s->P##GetConstantBuffers(0, kCb, cb);                           \
++    d->P##SetConstantBuffers(0, kCb, cb);                           \
++    DropAll(cb);                                                    \
++    ID3D11ShaderResourceView* sr[kSrv] = {};                        \
++    s->P##GetShaderResources(0, kSrv, sr);                          \
++    d->P##SetShaderResources(0, kSrv, sr);                          \
++    DropAll(sr);                                                    \
++    ID3D11SamplerState* sm[kSmp] = {};                              \
++    s->P##GetSamplers(0, kSmp, sm);                                 \
++    d->P##SetSamplers(0, kSmp, sm);                                 \
++    DropAll(sm);                                                    \
++  }
++  RECOMP_COPY_STAGE(VS, ID3D11VertexShader)
++  RECOMP_COPY_STAGE(HS, ID3D11HullShader)
++  RECOMP_COPY_STAGE(DS, ID3D11DomainShader)
++  RECOMP_COPY_STAGE(GS, ID3D11GeometryShader)
++  RECOMP_COPY_STAGE(PS, ID3D11PixelShader)
++  RECOMP_COPY_STAGE(CS, ID3D11ComputeShader)
++#undef RECOMP_COPY_STAGE
++  {
++    ID3D11UnorderedAccessView* uav[D3D11_PS_CS_UAV_REGISTER_COUNT] = {};
++    s->CSGetUnorderedAccessViews(0, D3D11_PS_CS_UAV_REGISTER_COUNT, uav);
++    d->CSSetUnorderedAccessViews(0, D3D11_PS_CS_UAV_REGISTER_COUNT, uav, nullptr);
++    DropAll(uav);
++    ID3D11Buffer* so[D3D11_SO_BUFFER_SLOT_COUNT] = {};
++    s->SOGetTargets(D3D11_SO_BUFFER_SLOT_COUNT, so);
++    bool any = false;
++    for (ID3D11Buffer* b : so) any = any || b;
++    if (any) {
++      const UINT append[D3D11_SO_BUFFER_SLOT_COUNT] = {~0u, ~0u, ~0u, ~0u};
++      d->SOSetTargets(D3D11_SO_BUFFER_SLOT_COUNT, so, append);
++    }
++    DropAll(so);
++  }
++  {
++    ID3D11RasterizerState* rs = nullptr;
++    s->RSGetState(&rs);
++    d->RSSetState(rs);
++    Drop(rs);
++    constexpr UINT kVp = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
++    D3D11_VIEWPORT vp[kVp];
++    UINT n = kVp;
++    s->RSGetViewports(&n, vp);
++    d->RSSetViewports(n, vp);
++    D3D11_RECT rc[kVp];
++    n = kVp;
++    s->RSGetScissorRects(&n, rc);
++    d->RSSetScissorRects(n, rc);
++  }
++  {
++    ID3D11RenderTargetView* rtv[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
++    ID3D11DepthStencilView* dsv = nullptr;
++    s->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtv, &dsv);
++    d->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtv, dsv);
++    DropAll(rtv);
++    Drop(dsv);
++    ID3D11BlendState* bs = nullptr;
++    FLOAT factor[4] = {};
++    UINT mask = 0;
++    s->OMGetBlendState(&bs, factor, &mask);
++    d->OMSetBlendState(bs, factor, mask);
++    Drop(bs);
++    ID3D11DepthStencilState* ds = nullptr;
++    UINT ref = 0;
++    s->OMGetDepthStencilState(&ds, &ref);
++    d->OMSetDepthStencilState(ds, ref);
++    Drop(ds);
++    ID3D11Predicate* pred = nullptr;
++    BOOL value = FALSE;
++    s->GetPredication(&pred, &value);
++    d->SetPredication(pred, value);
++    Drop(pred);
++  }
++}
++
++// A deferred context sees a dynamic buffer only after a DISCARD map in its own
++// list, and the recording tables learn a buffer's contents only from maps made
++// while recording. Buffers the game wrote once before recording started (a
++// fullscreen quad, menu text) are seeded from their kept shadows: into the
++// NO_OVERWRITE mirror, the worker's prefill table and the first blend list.
++void SeedDynamicBuffers(ID3D11DeviceContext* blend) {
++  size_t buffers = 0, bytes = 0;
++  ForEachDxvkObject([&](gaddr, DxvkObject* o) {
++    if (!o->host || !o->shadow || !o->shadow_end || o->shadow_stale) return;
++    auto* res = reinterpret_cast<ID3D11Resource*>(o->host);
++    D3D11_RESOURCE_DIMENSION dim = D3D11_RESOURCE_DIMENSION_UNKNOWN;
++    res->GetType(&dim);
++    if (dim != D3D11_RESOURCE_DIMENSION_BUFFER) return;
++    const size_t n = std::min(o->shadow_end, o->shadow_size);
++    const uint8_t* src = static_cast<const uint8_t*>(GPtr(o->shadow));
++    gaddr copy = HeapAllocProcess(n, false);
++    if (!copy) return;
++    std::memcpy(GPtr(copy), src, n);
++    auto [it, fresh] = g_dyn.try_emplace(res);
++    if (fresh) res->AddRef();
++    if (it->second.data) HeapFreeProcess(it->second.data);
++    it->second.data = copy;
++    it->second.size = n;
++    it->second.list = 0;
++    auto [w, wfresh] = g_ws.dyn.try_emplace(res);
++    if (wfresh) res->AddRef();
++    w->second.bytes.assign(src, src + n);
++    w->second.list = 0;
++    D3D11_MAPPED_SUBRESOURCE bm{};
++    if (SUCCEEDED(blend->Map(res, 0, D3D11_MAP_WRITE_DISCARD, 0, &bm))) {
++      std::memcpy(bm.pData, src, n);
++      blend->Unmap(res, 0);
++    }
++    ++buffers;
++    bytes += n;
++  });
++  std::fprintf(stderr, "[d3d11] interp: seeded %zu dynamic buffers, %zu KB\n", buffers, bytes >> 10);
++}
++}  // namespace
++
++bool D3d11InterpActive() { return g_rec.blend != nullptr; }
++
++bool D3d11InterpSwitch(bool on) {
++  if (on == (g_rec.blend != nullptr)) return true;
++  std::lock_guard<std::recursive_mutex> lock(D3d11ImmediateLock());
++  if (on) {
++    // Recording without interpolation (<ID>_D3D_RECORD alone) is left as it is.
++    if (g_rec.deferred || !g_live_device || !g_live_immediate) return false;
++    ID3D11DeviceContext *deferred = nullptr, *blend = nullptr;
++    if (FAILED(g_live_device->CreateDeferredContext(0, &deferred)) || !deferred) return false;
++    if (FAILED(g_live_device->CreateDeferredContext(0, &blend)) || !blend) {
++      deferred->Release();
++      return false;
++    }
++    g_worker.Drain();
++    CopyContextState(g_live_immediate, deferred);
++    CopyContextState(g_live_immediate, blend);
++    SeedDynamicBuffers(blend);
++#ifdef _WIN32
++    if (!g_rec.info && DebugFlag())
++      g_live_device->QueryInterface(__uuidof(ID3D11InfoQueue), reinterpret_cast<void**>(&g_rec.info));
++#endif
++    g_rec.prev.clear();
++    g_rec.cur_n = 0;
++    g_rec.blend_ok = true;
++    g_rec.ended.clear();
++    ++g_rec.list;
++    g_ws.discarded.clear();
++    g_rec.immediate = g_live_immediate;
++    g_rec.blend = blend;
++    g_rec.deferred = deferred;  // from here every immediate-context call is recorded
++    std::fprintf(stderr, "[d3d11] interpolated frames on (switched at run time)\n");
++    return true;
++  }
++  // Off: the caller made sure the presenter has run every frame handed to it.
++  g_worker.Drain();
++  D3d11Execute(D3d11FinishMain());
++  CopyContextState(g_rec.deferred, g_rec.immediate);
++  ID3D11DeviceContext *deferred = g_rec.deferred, *blend = g_rec.blend;
++  g_rec.deferred = g_rec.blend = nullptr;  // calls go to the immediate context again
++  Drop(deferred);
++  Drop(blend);
++  for (auto& [res, d] : g_ws.dyn) res->Release();
++  g_ws.dyn.clear();
++  g_ws.discarded.clear();
++  for (auto& [res, d] : g_dyn) {
++    if (d.data) HeapFreeProcess(d.data);
++    res->Release();
++  }
++  g_dyn.clear();
++  g_rec.prev.clear();
++  g_rec.cur.clear();
++  g_rec.cur_n = 0;
++  g_rec.ended.clear();
++  ++g_rec.list;
++  g_d3d11_before_sync = nullptr;
++  std::fprintf(stderr, "[d3d11] interpolated frames off (switched at run time)\n");
++  return true;
++}
++
+ HLE64(kDll, D3D11CreateDevice, kCdecl) {
+   setenv("DXVK_WSI_DRIVER", "SDL3", 0);
+   if (Arg(c, 2)) FatalF("D3D11CreateDevice software module is unsupported");
+diff --git a/platforms/win32/src/win32/d3d11.h b/platforms/win32/src/win32/d3d11.h
+index 70308a0..dc1c703 100644
+--- a/platforms/win32/src/win32/d3d11.h
++++ b/platforms/win32/src/win32/d3d11.h
+@@ -3,6 +3,7 @@
+ #include <d3d11.h>
+ #include <dxgi.h>
+ 
++#include <atomic>
+ #include <mutex>
+ 
+ #include "runtime/guest_memory.h"
+@@ -54,4 +55,14 @@ std::recursive_mutex& D3d11ImmediateLock();
+ extern void (*g_d3d11_before_sync)();
+ void D3d11BeforeSync();
+ 
++// Interpolation switched at run time. -1 (default): <ID>_D3D_RECORD / _D3D_INTERP
++// decide at start, as before. 0 or 1, set by the game before its device exists:
++// the device is made thread-safe and Present turns recording plus blending on or
++// off at the end of the frame when this differs from D3d11InterpActive().
++extern std::atomic<int> g_interp_live;
++bool D3d11InterpActive();
++// Render thread, at a frame boundary, with the presenter idle. False when the
++// switch cannot be made (no device yet, or recording without interpolation).
++bool D3d11InterpSwitch(bool on);
++
+ }  // namespace recomp::hle
+diff --git a/platforms/win32/src/win32/dxgi.cpp b/platforms/win32/src/win32/dxgi.cpp
+index 805338a..db8111d 100644
+--- a/platforms/win32/src/win32/dxgi.cpp
++++ b/platforms/win32/src/win32/dxgi.cpp
+@@ -1182,16 +1182,42 @@ void PresenterWaitTaken() {
+ }
+ 
+ bool PacingOn() {
+-  static const bool on = [] {
++  static const bool pace_off = [] {
+     const char* v = Env("D3D_PACE");
++    return v && v[0] == '0';
++  }();
++  static const bool env_interp = [] {
+     const char* interp = Env("D3D_INTERP");
+-    return interp && interp[0] != '0' && !(v && v[0] == '0');
++    return interp && interp[0] != '0';
+   }();
+-  return on;
++  if (pace_off) return false;
++  // Switched at run time: pace exactly while blended frames are being made.
++  return g_interp_live.load(std::memory_order_relaxed) >= 0 ? D3d11InterpActive() : env_interp;
++}
++
++// End of a Present: switch interpolation when the game asked for a change.
++void InterpBoundary() {
++  const int want = g_interp_live.load(std::memory_order_relaxed);
++  if (want < 0) return;
++  const bool on = D3d11InterpActive();
++  if ((want != 0) == on) return;
++  static int refused = -1;  // a refused request is not retried every frame
++  if (refused == want) return;
++  if (on) PresenterWaitIdle();  // the presenter has run every frame handed to it
++  if (D3d11InterpSwitch(want != 0)) {
++    refused = -1;
++  } else {
++    refused = want;
++    WarnF("[dxgi] interpolation cannot be switched %s now\n", want ? "on" : "off");
++  }
+ }
+ }  // namespace
+ 
+ HLE_NAMED_X(kDll, "IDXGISwapChain::Present", DxgiSwapPresent, kCdecl, true) {
++  // Runs after every return below, once the presenter lock is released.
++  struct Boundary {
++    ~Boundary() { InterpBoundary(); }
++  } boundary;
+   D3d11PassLogPresent();
+   IDXGISwapChain* swap = DxvkHost<IDXGISwapChain>(Arg(c, 0));
+   const uint32_t requested_interval = uint32_t(Arg(c, 1));
+diff --git a/platforms/win32/src/win32/dxvk.cpp b/platforms/win32/src/win32/dxvk.cpp
+index 700e9c7..3153f41 100644
+--- a/platforms/win32/src/win32/dxvk.cpp
++++ b/platforms/win32/src/win32/dxvk.cpp
+@@ -49,6 +49,12 @@ std::map<HWND, gaddr>& Windows() {
+ 
+ }  // namespace
+ 
++void ForEachDxvkObject(const std::function<void(gaddr, DxvkObject*)>& fn) {
++  std::lock_guard<std::recursive_mutex> lock(Mu());
++  for (const auto& [host, guest] : Objects())
++    if (DxvkObject* object = com::As<DxvkObject>(guest)) fn(guest, object);
++}
++
+ DxvkObject::~DxvkObject() {
+   for (const auto& [subresource, mapping] : mappings)
+     if (!mapping.persistent) HeapFreeProcess(mapping.guest_data);
+diff --git a/platforms/win32/src/win32/dxvk.h b/platforms/win32/src/win32/dxvk.h
+index dac6459..6d40b9c 100644
+--- a/platforms/win32/src/win32/dxvk.h
++++ b/platforms/win32/src/win32/dxvk.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include <functional>
+ #include <map>
+ #include <memory>
+ #include <vector>
+@@ -58,6 +59,9 @@ uint32_t ReleaseDxvk(gaddr guest);
+ 
+ GUID DxvkGuid(gaddr guest);
+ 
++// Calls fn for every live wrapper, under the wrapper lock: fn must not wrap or release.
++void ForEachDxvkObject(const std::function<void(gaddr, DxvkObject*)>& fn);
++
+ template <typename T>
+ T* DxvkHost(gaddr guest) {
+   DxvkObject* object = com::As<DxvkObject>(guest);
+-- 
+2.51.0.windows.1
+

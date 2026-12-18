@@ -63,6 +63,9 @@ extern std::atomic<float> g_shadow_scale_live;
 extern std::atomic<float> g_sharpen_live;
 // SwARc d3d11.cpp: shadow edge sharpness 0-2 from now on; -1 follows FFXII_D3D_SHADOW_SHARP.
 extern std::atomic<int> g_shadow_sharp_live;
+// SwARc d3d11.cpp: 1 or 0 switches interpolated frames at the end of the next present;
+// -1 leaves them to FFXII_D3D_INTERP and FFXII_D3D_RECORD at device creation.
+extern std::atomic<int> g_interp_live;
 // SwARc xinput.cpp: filters each fresh pad button word before the game sees it.
 extern uint16_t (*g_pad_buttons_filter)(uint16_t buttons);
 extern std::string (*g_text_panel)();
@@ -342,6 +345,28 @@ int ShadowDisplay(int game) {
 }
 int ShadowGame(int d) { return d <= 1 ? 0 : d >= 3 ? 2 : 1; }
 float ShadowScaleFor(int d) { return d == 0 ? 0.5f : d == 4 ? 2.0f : 1.0f; }
+// The shadow object (0x1F0850 makes it; global 0x1F82EA8) rebuilds its atlas on the
+// next shadow update 0x1F0AD0 when byte +0xAFE is set: it waits for the render thread,
+// resizes both cascade targets to 3 * [+0xB00] x [+0xB04] (new D3D11 textures, which
+// SwARc creates at the live scale) and copies the size to +0x844/+0x848. The game's own
+// Shadows step asks for it the same way (0x1EF520, from the menu at 0x1D4A1E).
+constexpr uint64_t kShadowObjPtr = 0x1F82EA8;
+bool RequestShadowRebuild() {
+  uint64_t obj = 0;
+  std::memcpy(&obj, recomp::g_guest_base + kShadowObjPtr, 8);
+  if (!obj) return false;
+  uint8_t* p = recomp::g_guest_base + obj;
+  uint32_t w, h;
+  std::memcpy(&w, p + 0x844, 4);
+  std::memcpy(&h, p + 0x848, 4);
+  if (!w || !h) return false;
+  if (!p[0xAFE]) {  // a pending retail request keeps its own size
+    std::memcpy(p + 0xB00, &w, 4);
+    std::memcpy(p + 0xB04, &h, 4);
+  }
+  p[0xAFE] = 1;
+  return true;
+}
 void SetShadowScale(float s) {
   if (s == ShadowScale()) return;
   g_shadow_scale = s;
@@ -349,7 +374,9 @@ void SetShadowScale(float s) {
   char buf[16];
   std::snprintf(buf, sizeof buf, "%g", s);
   IniSet("ShadowScale", buf);
-  std::fprintf(stderr, "[config_rows] shadow atlas scale %g (applies at the next start)\n", s);
+  const bool now = RequestShadowRebuild();
+  std::fprintf(stderr, "[config_rows] shadow atlas scale %g (%s)\n", s,
+               now ? "atlas rebuilt at the next shadow update" : "no atlas yet");
 }
 
 // ---- Depth of Field row (id 0x15): four choices ----
@@ -644,6 +671,15 @@ int Interp() {
   }
   return g_interp;
 }
+
+// The frame rate this run targets: interpolation blends 60 Hz game frames and is only
+// offered at 60 fps or less.
+int InterpRate() {
+  const char* fps = Env("FFXII_FPS");
+  return fps ? std::atoi(fps) : Env("FFXII_SIM_MULT") ? 120 : fps_menu::SavedRate();
+}
+
+int InterpWanted() { return Interp() && InterpRate() <= 60 ? 1 : 0; }
 
 uint8_t* Guest(uint64_t va) { return recomp::g_guest_base + va; }
 
@@ -1550,15 +1586,22 @@ void MainGet(Ctx& c) {
   c.rsp += 8;
 }
 
+// Saves the choice and switches interpolated frames at the end of the next present
+// (SwARc dxgi.cpp InterpBoundary).
+void SetInterp(int v) {
+  if ((v != 0 && v != 1) || v == Interp()) return;
+  g_interp = v;
+  IniSet("Interpolation", v ? "1" : "0");
+  ::recomp::hle::g_interp_live.store(InterpWanted());
+  std::fprintf(stderr, "[config_rows] frame interpolation %s%s\n", v ? "on" : "off",
+               v && !InterpWanted() ? " (saved; needs a frame rate of 60 or less)" : "");
+}
+
 void MainSet(Ctx& c) {
   if (uint32_t(c.ecx) != kInterpRow) return g_main_set(c);
   int32_t v;
   std::memcpy(&v, Guest(c.rdx), 4);
-  if ((v == 0 || v == 1) && v != Interp()) {
-    g_interp = v;
-    IniSet("Interpolation", v ? "1" : "0");
-    std::fprintf(stderr, "[config_rows] frame interpolation %s (applies at the next start)\n", v ? "on" : "off");
-  }
+  SetInterp(v);
   c.rsp += 8;
 }
 }  // namespace
@@ -1660,7 +1703,7 @@ text::Replacements HelpStrings(const std::string& lang) {
        "Above 100% takes effect at the next start.",
        "Show the frame rate in the top-left corner.",
        "Show a blended frame between each two frames, doubling the frame rate "
-       "shown at a Frame Rate Limit of 60 or less. Takes effect at the next start.",
+       "shown at a Frame Rate Limit of 60 or less.",
        "Widen the camera's view. 100% is the original game.",
        "Soften or sharpen shadow edges. Original is the game's own edge.",
        "Show or hide the black bars at the top and bottom of story scenes.",
@@ -1677,7 +1720,7 @@ text::Replacements HelpStrings(const std::string& lang) {
        "Au-delà de 100 %, prend effet au prochain démarrage.",
        "Affiche la fréquence d'images en haut à gauche.",
        "Affiche une image mélangée entre deux images, ce qui double la fréquence d'images "
-       "avec une limite de 60 ou moins. Prend effet au prochain démarrage.",
+       "avec une limite de 60 ou moins.",
        "Élargit le champ de la caméra. 100 % correspond au jeu d'origine.",
        "Adoucit ou affine les bords des ombres. Original correspond au bord du jeu.",
        "Affiche ou masque les bandes noires en haut et en bas des scènes.",
@@ -1691,7 +1734,7 @@ text::Replacements HelpStrings(const std::string& lang) {
        "Werte über 100 % wirken ab dem nächsten Start.",
        "Zeigt die Bildrate oben links an.",
        "Zeigt zwischen je zwei Bildern ein gemischtes Bild und verdoppelt so die Bildrate "
-       "bei einer Bildratenbegrenzung von 60 oder weniger. Wirkt ab dem nächsten Start.",
+       "bei einer Bildratenbegrenzung von 60 oder weniger.",
        "Erweitert das Sichtfeld der Kamera. 100 % entspricht dem Originalspiel.",
        "Macht Schattenkanten weicher oder schärfer. Original ist die Kante des Spiels.",
        "Zeigt oder entfernt die schwarzen Balken oben und unten in Szenen.",
@@ -1705,7 +1748,7 @@ text::Replacements HelpStrings(const std::string& lang) {
        "Por encima del 100 %, se aplica al volver a iniciar.",
        "Muestra la tasa de fotogramas en la esquina superior izquierda.",
        "Muestra un fotograma mezclado entre cada dos, lo que duplica la tasa de fotogramas "
-       "con un límite de 60 o menos. Se aplica al volver a iniciar.",
+       "con un límite de 60 o menos.",
        "Amplía la vista de la cámara. 100 % es el juego original.",
        "Suaviza o afina los bordes de las sombras. Original es el borde del juego.",
        "Muestra u oculta las franjas negras de arriba y abajo en las escenas.",
@@ -1719,7 +1762,7 @@ text::Replacements HelpStrings(const std::string& lang) {
        "Sopra il 100% ha effetto al prossimo avvio.",
        "Mostra la frequenza dei fotogrammi in alto a sinistra.",
        "Mostra un fotogramma fuso tra ogni coppia, raddoppiando la frequenza "
-       "con un limite di 60 o meno. Ha effetto al prossimo avvio.",
+       "con un limite di 60 o meno.",
        "Allarga la visuale della telecamera. 100% è il gioco originale.",
        "Ammorbidisce o affina i bordi delle ombre. Originale è il bordo del gioco.",
        "Mostra o nasconde le bande nere in alto e in basso nelle scene.",
@@ -1813,8 +1856,7 @@ void ApplyIni() {
   if (!Env("FFXII_D3D_HD_TEXT") && IniGet("HdText") == "1") put("FFXII_D3D_HD_TEXT", "1");
   // Frame interpolation blends 60 Hz game frames; it is not made for the native high rates.
   if (!Env("FFXII_D3D_INTERP") && IniGet("Interpolation") == "1") {
-    const char* fps = Env("FFXII_FPS");
-    const int rate = fps ? std::atoi(fps) : Env("FFXII_SIM_MULT") ? 120 : fps_menu::SavedRate();
+    const int rate = InterpRate();
     if (rate > 60) {
       std::fprintf(stderr, "[config] Interpolation = 1 in ffxii_recomp.ini, but the frame rate is %d; interpolation needs 60 or less\n", rate);
     } else {
@@ -1838,6 +1880,10 @@ void Install() {
                     ::ffxii::hooks::Install(kMainGetWrap, GetWrap, &g_get_wrap, "config_rows") &&
                     ::ffxii::hooks::Install(kMainSetWrap, SetWrap, &g_set_wrap, "config_rows") &&
                     ::ffxii::hooks::InstallXmmSafe(kEntryLookup, SubConfirm, &g_entry_lookup, "config_rows");
+  // Interpolation switches at a present from here on; a run started with --interp-no-pace or
+  // a bare FFXII_D3D_RECORD keeps the environment's fixed setup.
+  if (!Env("FFXII_D3D_PACE") && !(Env("FFXII_D3D_RECORD") && !Env("FFXII_D3D_INTERP")))
+    ::recomp::hle::g_interp_live.store(Env("FFXII_D3D_INTERP") ? Interp() : InterpWanted());
   ApplyCharPbr();
   ApplyFixes();
   ApplyIcons();
@@ -1905,8 +1951,11 @@ bool SetLive(const std::string& key, const std::string& value, std::string& msg)
   } else if (key == "SubtitleOutline") {
     SetSub(kSubOutlineRow, i);
   } else if (key == "ShadowScale") {
+    if (f != 0.5f && f != 1.0f && f != 2.0f) return msg = "ShadowScale takes 0.5, 1 or 2\n", true;
     SetShadowScale(f);
-    msg = "ShadowScale saved; applies at the next start\n";
+  } else if (key == "Interpolation") {
+    SetInterp(i ? 1 : 0);
+    msg = std::string("Interpolation ") + (Interp() ? "1" : "0") + (Interp() && !InterpWanted() ? " (needs 60 fps or less)\n" : "\n");
     return true;
   } else {
     return false;
@@ -1917,7 +1966,7 @@ bool SetLive(const std::string& key, const std::string& value, std::string& msg)
 
 std::string LiveKeys() {
   return "FpsOverlay RenderScale(index) DepthOfField Sharpen FieldOfView(1.0-1.5) ShadowSharpness CinemaBars "
-         "CharacterPBR RetailFixes ButtonIcons SubtitleSize SubtitleBackground SubtitleOutline ShadowScale";
+         "CharacterPBR RetailFixes ButtonIcons SubtitleSize SubtitleBackground SubtitleOutline ShadowScale(0.5, 1, 2) Interpolation";
 }
 
 }  // namespace ffxii::config_rows

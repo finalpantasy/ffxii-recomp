@@ -1,0 +1,147 @@
+From 26434b7351cea314c597b35d6df3114942f54730 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 09:57:09 -0500
+Subject: [PATCH 150/151] hdr: switch HDR output at run time (g_live)
+
+With g_live set, every flip swap chain is created 10-bit, so turning HDR
+on or off is a colour-space change (SetColorSpace1) plus the PQ pass, with
+no ResizeBuffers. The display is checked again on each turn-on.
+<ID>_HDR_LIVE=0 keeps the old start-only behaviour.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ platforms/win32/src/win32/hdr.cpp | 67 ++++++++++++++++++++++++-------
+ platforms/win32/src/win32/hdr.h   |  7 +++-
+ 2 files changed, 58 insertions(+), 16 deletions(-)
+
+diff --git a/platforms/win32/src/win32/hdr.cpp b/platforms/win32/src/win32/hdr.cpp
+index 55a50de..1bcb636 100644
+--- a/platforms/win32/src/win32/hdr.cpp
++++ b/platforms/win32/src/win32/hdr.cpp
+@@ -20,6 +20,7 @@
+ namespace recomp::hle::hdr {
+ 
+ std::atomic<int> g_hdr{-1}, g_paper{0}, g_peak{0};
++std::atomic<bool> g_live{false};
+ 
+ namespace {
+ 
+@@ -53,7 +54,9 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
+ 
+ struct State {
+   std::mutex mu;
+-  IDXGISwapChain* chain = nullptr;  // the HDR chain
++  IDXGISwapChain* chain = nullptr;  // the 10-bit chain
++  bool display = false;             // its output was an HDR display at the last check
++  int space = -1;                   // colour space set on it: 0 sRGB, 1 HDR10, -1 not set
+   ID3D11Device* dev = nullptr;
+   ID3D11VertexShader* vs = nullptr;
+   ID3D11PixelShader* ps = nullptr;
+@@ -142,37 +145,71 @@ bool Init(ID3D11Device* dev) {
+ 
+ }  // namespace
+ 
++bool Live() {
++  static const bool env_off = [] {
++    const char* e = Env("HDR_LIVE");
++    return e && e[0] == '0';
++  }();
++  return g_live.load(std::memory_order_relaxed) && !env_off;
++}
++
+ void Desc(DXGI_SWAP_CHAIN_DESC* d) {
+-  if (Mode() && d->BufferDesc.Format == DXGI_FORMAT_R8G8B8A8_UNORM)
++  if ((Mode() || Live()) && d->BufferDesc.Format == DXGI_FORMAT_R8G8B8A8_UNORM)
+     d->BufferDesc.Format = DXGI_FORMAT_R10G10B10A2_UNORM;
+ }
+ 
+-void Created(IDXGISwapChain* swap, const DXGI_SWAP_CHAIN_DESC& d) {
+-  if (!swap || d.BufferDesc.Format != DXGI_FORMAT_R10G10B10A2_UNORM || !Mode()) return;
+-  const bool display = DisplayIsHdr(swap);
++namespace {
++// Sets the chain's colour space to what the mode asks for. Caller holds S.mu.
++// HDR10 needs an HDR display, or mode 2 (force); otherwise the 10-bit chain
++// shows the SDR picture unchanged in sRGB.
++void ApplySpace(IDXGISwapChain* swap) {
++  const int mode = Mode();
++  if (mode && S.space != 1) S.display = DisplayIsHdr(swap);  // checked on each turn-on
++  const int want = mode && (S.display || mode > 1) ? 1 : 0;
++  if (want == S.space) return;
+   IDXGISwapChain3* s3 = nullptr;
+   bool set = false;
+-  if ((display || Mode() > 1) &&
+-      SUCCEEDED(swap->QueryInterface(__uuidof(IDXGISwapChain3), reinterpret_cast<void**>(&s3)))) {
+-    set = SUCCEEDED(s3->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020));
++  if (SUCCEEDED(swap->QueryInterface(__uuidof(IDXGISwapChain3), reinterpret_cast<void**>(&s3)))) {
++    set = SUCCEEDED(s3->SetColorSpace1(want ? DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
++                                            : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709));
+     s3->Release();
+   }
++  // A failed HDR10 request leaves the chain in sRGB and is not retried until the mode changes.
++  S.space = set ? want : 0;
++  std::fprintf(stderr, "[dxgi] hdr: display %s, HDR10 %s (paper %d, peak %d nits)%s\n",
++               S.display ? "HDR" : "SDR", S.space == 1 ? "on" : "off",
++               Setting(g_paper, "HDR_PAPER", 203), Setting(g_peak, "HDR_PEAK", 1000),
++               set ? "" : " (SetColorSpace1 failed)");
++}
++int g_space_mode = -2;  // the mode the colour space was last chosen for
++}  // namespace
++
++void Created(IDXGISwapChain* swap, const DXGI_SWAP_CHAIN_DESC& d) {
++  if (!swap || d.BufferDesc.Format != DXGI_FORMAT_R10G10B10A2_UNORM) return;
+   std::lock_guard<std::mutex> lock(S.mu);
+-  // Without an HDR display the 10-bit chain shows the SDR picture unchanged.
+-  S.chain = set || Mode() > 1 ? swap : nullptr;
+-  std::fprintf(stderr, "[dxgi] hdr: display %s, HDR10 %s (paper %d, peak %d nits)\n",
+-               display ? "HDR" : "SDR", S.chain ? "on" : "off", Setting(g_paper, "HDR_PAPER", 203),
+-               Setting(g_peak, "HDR_PEAK", 1000));
++  S.chain = swap;
++  S.space = -1;
++  S.display = DisplayIsHdr(swap);
++  g_space_mode = Mode();
++  ApplySpace(swap);
+ }
+ 
+ unsigned ResizeFormat(IDXGISwapChain* swap, unsigned asked) {
+   std::lock_guard<std::mutex> lock(S.mu);
+-  return swap == S.chain && asked == DXGI_FORMAT_R8G8B8A8_UNORM ? DXGI_FORMAT_R10G10B10A2_UNORM : asked;
++  if (swap != S.chain) return asked;
++  S.space = -1;  // set again on the next frame
++  g_space_mode = -2;
++  return asked == DXGI_FORMAT_R8G8B8A8_UNORM ? DXGI_FORMAT_R10G10B10A2_UNORM : asked;
+ }
+ 
+ void Draw(IDXGISwapChain* swap) {
+   std::lock_guard<std::mutex> lock(S.mu);
+-  if (swap != S.chain || !swap || S.failed) return;
++  if (swap != S.chain || !swap) return;
++  if (const int mode = Mode(); mode != g_space_mode) {
++    g_space_mode = mode;
++    ApplySpace(swap);
++  }
++  if (S.space != 1 || S.failed) return;
+   ID3D11Texture2D* back = nullptr;
+   if (FAILED(swap->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back))) || !back) return;
+   ID3D11Device* dev = nullptr;
+diff --git a/platforms/win32/src/win32/hdr.h b/platforms/win32/src/win32/hdr.h
+index 1e1f01b..e5f15c6 100644
+--- a/platforms/win32/src/win32/hdr.h
++++ b/platforms/win32/src/win32/hdr.h
+@@ -9,8 +9,13 @@ struct DXGI_SWAP_CHAIN_DESC;
+ namespace recomp::hle::hdr {
+ 
+ // 0 off, 1 on for an HDR display, 2 force (no display check); -1 reads <ID>_HDR.
+-// Read when the swap chain is made, so a change applies at the next start.
++// Read when the swap chain is made; with g_live a change applies at the next frame.
+ extern std::atomic<int> g_hdr;
++// Set by the game before its swap chain exists: every flip chain gets a 10-bit back buffer
++// (the SDR picture unchanged, in the sRGB colour space), so g_hdr can turn the HDR10 colour
++// space and pass on and off at any frame without ResizeBuffers. <ID>_HDR_LIVE=0 keeps 8-bit
++// chains while HDR is off (then a change applies at the next start).
++extern std::atomic<bool> g_live;
+ // Paper white and highlight peak in nits; 0 reads <ID>_HDR_PAPER (203) / _PEAK (1000).
+ extern std::atomic<int> g_paper, g_peak;
+ 
+-- 
+2.51.0.windows.1
+
