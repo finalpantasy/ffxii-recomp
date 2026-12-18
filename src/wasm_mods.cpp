@@ -2,6 +2,7 @@
 // header include/ffxii_wasm.h.
 
 #include "wasm_mods.h"
+#include "hook_registry.h"
 
 #include <array>
 #include <algorithm>
@@ -132,6 +133,7 @@ struct Slot {
   std::atomic<Mod*> mod{nullptr};
   wasmtime_func_t func{};
   ffxii_fn original = nullptr;
+  ffxii::hooks::Prof* prof = nullptr;  // hook profiler counter
 };
 std::array<Slot, kSlots> g_slots;
 std::mutex g_slots_mu;
@@ -140,6 +142,7 @@ std::mutex g_alive_mu;
 
 void Invoke(size_t i, ffxii_cpu* raw) {
   Slot& s = g_slots[i];
+  ffxii::hooks::ProfScope prof(s.prof);
   Mod* m = s.mod.load(std::memory_order_acquire);
   std::lock_guard<std::recursive_mutex> lock(m->mu);
   Call c{raw, s.original, false};
@@ -162,7 +165,10 @@ void Invoke(size_t i, ffxii_cpu* raw) {
     m->Log("a hook returned without ffxii_original() or ffxii_ret(); the original ran");
   }
   m->cur = prev;
-  if (!c.finished) s.original(raw);
+  if (!c.finished) {
+    ffxii::hooks::OrigScope os;
+    s.original(raw);
+  }
 }
 
 template <size_t... I>
@@ -236,6 +242,7 @@ HOST(HostHook) {
       }
   }
   if (i == kSlots) return Trap("too many wasm hooks");
+  g_slots[i].prof = ffxii::hooks::ProfSlot(va, "wasm");
   const ffxii_api* api = m->api;
   const int rc = api->hook_from ? api->hook_from(api, "wasm", va, kThunks[i], &g_slots[i].original)
                                 : api->hook(va, kThunks[i], &g_slots[i].original);
@@ -258,7 +265,10 @@ HOST(HostOriginal) {
   c->finished = true;
   wasmtime_context_t* saved = m->active;
   m->active = wasmtime_caller_context(caller);
-  c->original(c->cpu);
+  {
+    ffxii::hooks::OrigScope os;
+    c->original(c->cpu);
+  }
   m->Renew(m->active);
   m->active = saved;
   return nullptr;
