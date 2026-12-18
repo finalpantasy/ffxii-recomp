@@ -194,7 +194,7 @@ fn adapter_skeleton_writes_and_refuses_overwrite() {
 
 #[test]
 fn wsl_paths() {
-    assert_eq!(wsl_path("F:/AI/Recomps/ref/SwARc"), "/mnt/f/AI/Recomps/ref/SwARc");
+    assert_eq!(wsl_path("D:/work/SwARc"), "/mnt/d/work/SwARc");
     assert_eq!(wsl_path("/opt/x"), "/opt/x");
 }
 
