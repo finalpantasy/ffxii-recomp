@@ -29,6 +29,7 @@
 
 #include "hook_registry.h"
 #include "fps_menu.h"
+#include "frame_rate.h"
 #include <map>
 #include <unordered_map>
 #include <set>
@@ -130,8 +131,12 @@ int EnvRate() {
   }();
   return r;
 }
+// Set by a live switch (ApplyRate): the rate in 60 fps mode, 60 while the
+// game runs at 30 (its 60 fps flag is then off). 0 before any switch.
+std::atomic<int> g_live_rate{0};
 // Updates (and presented frames) per second in 60 fps mode.
 int Rate() {
+  if (const int r = g_live_rate.load(std::memory_order_relaxed); r > 0) return r;
   if (const int r = EnvRate(); r > 0) return r;
   return g_menu_rate >= 60 ? g_menu_rate : 60;
 }
@@ -159,6 +164,10 @@ int SkipDriver() {
 }
 double LimitDiv() { return Rate() / 60.0 > SkipDriver() ? Rate() / 60.0 : double(SkipDriver()); }
 uint64_t g_frames = 0;  // limited frames so far
+// Frame body count (g_frame_no) at the last rate switch: the phase helpers
+// that count bodies (FrameAdvance60, the 0x22A655 half-rate bit) count from
+// here, so a new rate starts on a 1/60 s boundary.
+uint64_t g_phase_base = 0;
 
 // With FFXII_SKIP_DRIVER=k > 1, a driver call runs only when a 1/60 s tick of
 // wall time is due (fixed-step accumulator, at most 4 ticks behind), so the
@@ -223,20 +232,86 @@ void MaybeCamLog() {
 }
 }  // namespace
 
+namespace {
+// 0x1EDDC0 ends with four setters that turn the frame globals into derived
+// ones: 0x32AE70 (decay factor), 0x3333D0 ([0x2EC0F90] from B8), 0x337A00
+// ([0x2EC0F80], [0x2EC0F84] from B4) and 0x2BDA90 (the 0x209E610 table).
+// They ran before the wrapper stored a rate above 60, so they held 60 fps
+// values until 2026-12-18; now they run again whenever the globals change.
+void RunDerivedSetters(recomp::Ctx& c) {
+  const recomp::Ctx keep = c;
+  for (const uint64_t va : {0x32AE70ull, 0x3333D0ull, 0x337A00ull, 0x2BDA90ull}) recomp::CallGuest(c, va, {});
+  c = keep;
+}
+
+// 0x33F020, called by 0x1EDDC0 on the 60 fps path only, converts tables of
+// 30 fps durations and rates in .data to 60 fps in place (integers doubled,
+// floats scaled by a constant vector). It has no inverse, so the bytes it
+// changes are recorded once, with their 30 and 60 fps values, and a live
+// switch between 30 and 60+ swaps them (only bytes still holding the other
+// value, so state the game wrote since is kept).
+constexpr uint64_t kTblLo = 0x1F1F000, kTblHi = 0x1F2B000;
+struct TblByte {
+  uint32_t off;
+  uint8_t v30, v60;
+};
+std::vector<TblByte> g_tbl;
+bool g_tbl_known = false;
+std::vector<uint8_t> TblSnap() {
+  const uint8_t* B = recomp::g_guest_base;
+  return std::vector<uint8_t>(B + kTblLo, B + kTblHi);
+}
+void TblRecord(const std::vector<uint8_t>& before) {
+  const std::vector<uint8_t> after = TblSnap();
+  g_tbl.clear();
+  for (uint32_t i = 0; i < after.size(); ++i)
+    if (before[i] != after[i]) g_tbl.push_back({i, before[i], after[i]});
+  g_tbl_known = true;
+  std::fprintf(stderr, "[frame_rate] 0x33F020 changed %zu bytes in %06llX-%06llX (first %06llX, last %06llX)\n",
+               g_tbl.size(), (unsigned long long)kTblLo, (unsigned long long)kTblHi,
+               (unsigned long long)(g_tbl.empty() ? 0 : kTblLo + g_tbl.front().off),
+               (unsigned long long)(g_tbl.empty() ? 0 : kTblLo + g_tbl.back().off));
+}
+void TblSet(bool to60) {
+  uint8_t* B = recomp::g_guest_base + kTblLo;
+  size_t set = 0, kept = 0;
+  for (const TblByte& t : g_tbl) {
+    const uint8_t from = to60 ? t.v30 : t.v60, to = to60 ? t.v60 : t.v30;
+    if (B[t.off] == from) {
+      B[t.off] = to;
+      ++set;
+    } else if (B[t.off] != to) {
+      ++kept;
+    }
+  }
+  std::fprintf(stderr, "[frame_rate] 30/60 fps tables to %s: %zu bytes set, %zu changed by the game kept\n",
+               to60 ? "60" : "30", set, kept);
+}
+// The four frame globals for a rate (30, or 60 and up).
+void SetFrameGlobals(int fps) {
+  const bool hi = fps >= 60;
+  ::ffxii::guest::kFps60Flag.Set(hi ? 1 : 0);
+  ::ffxii::guest::kFramesPerTick.Set(hi ? int32_t(std::lround(fps / 30.0)) : 1);
+  ::ffxii::guest::kFramesPerTickF.Set(hi ? float(fps / 30.0) : 1.0f);
+  ::ffxii::guest::kFrameTimeScale.Set(hi ? float(30.0 / fps) : 1.0f);
+}
+}  // namespace
+
 void f_001EDDC0(::recomp::Ctx& c) {
   const bool fps60 = uint32_t(c.rcx) != 0;
   if (fps60 && EnvRate() <= 0) {
     const int saved = ::ffxii::fps_menu::SavedRate();
     if (saved > 60 && ::ffxii::fps_menu::IsMenuRate(saved)) g_menu_rate = saved;
   }
+  std::vector<uint8_t> before;
+  if (fps60 && !g_tbl_known) before = TblSnap();
   f_001EDDC0_lifted(c);
+  if (fps60 && !g_tbl_known) TblRecord(before);
   if (!fps60 || Rate() <= 60) return;
-  const int32_t ticks = int32_t(Per());
-  const float fticks = float(PerF()), scale = float(30.0 / Rate());
-  ::ffxii::guest::kFramesPerTick.Set(ticks);
-  ::ffxii::guest::kFramesPerTickF.Set(fticks);
-  ::ffxii::guest::kFrameTimeScale.Set(scale);
-  std::fprintf(stderr, "[frame_rate] %d fps: %g frames per 30 Hz tick (stored %d), scale %g\n", Rate(), PerF(), ticks, scale);
+  SetFrameGlobals(Rate());
+  RunDerivedSetters(c);
+  std::fprintf(stderr, "[frame_rate] %d fps: %g frames per 30 Hz tick (stored %d), scale %g\n", Rate(), PerF(),
+               ::ffxii::guest::kFramesPerTick.Get(), ::ffxii::guest::kFrameTimeScale.Get());
 }
 
 namespace {
@@ -402,14 +477,15 @@ void InstallPadUpdateHook() {
   done = true;
   // The ring lock (sample hook and drain hook) runs at every rate: the race
   // is the original game's, not the frame-rate work's.
-  if (HighRate() || PadLock())
-    if (!::ffxii::hooks::InstallXmmSafe(0x35FCA0, &PadSampleHook, &g_pad_sample_orig, "frame_rate") || !g_pad_sample_orig)
-      std::fprintf(stderr, "[frame_rate] pad sample hook 35FCA0 not installed@");
+  // All three go in at every rate: a live switch can raise the rate later
+  // (each hook passes through below k*60 fps). The bodies never touch c.xmm
+  // or c.mxcsr, so XMM-clean calls stay on.
+  if (!::ffxii::hooks::InstallXmmSafe(0x35FCA0, &PadSampleHook, &g_pad_sample_orig, "frame_rate") || !g_pad_sample_orig)
+    std::fprintf(stderr, "[frame_rate] pad sample hook 35FCA0 not installed@");
   if (PadLock())
     if (!::ffxii::hooks::InstallXmmSafe(0x35FF90, &PadDrainHook, &g_pad_drain_orig, "frame_rate") || !g_pad_drain_orig)
       std::fprintf(stderr, "[frame_rate] pad drain hook 35FF90 not installed@");
-  if (!HighRate()) return;
-  if (!::ffxii::hooks::Install(0x36FDF0, &PadUpdateHook, &g_pad_update_orig, "frame_rate") || !g_pad_update_orig)
+  if (!::ffxii::hooks::InstallXmmSafe(0x36FDF0, &PadUpdateHook, &g_pad_update_orig, "frame_rate") || !g_pad_update_orig)
     std::fprintf(stderr, "[frame_rate] pad update hook 36FDF0 not installed@");
 }
 uint64_t g_tick_hist[2][4] = {};  // ticks added per update: [tick update][0/1/2/3+]
@@ -726,7 +802,7 @@ bool Path60() {
 // site and every pass in one body. StepAt(g_frame_no) (a 30 Hz step) implies
 // it, so the two share one phase.
 bool FrameAdvance60() {
-  const uint64_t u = g_frame_no, R = uint64_t(Rate());
+  const uint64_t u = g_frame_no - g_phase_base, R = uint64_t(Rate());
   return u == 0 || (u * 60) / R != ((u - 1) * 60) / R;
 }
 // Depth of the drivers 0x250540/0x2507C0 on the game thread. On flag-1
@@ -816,7 +892,7 @@ bool ParityHook(recomp::Ctx& c, uint64_t va) {
       // 0x32E040, 0x3E00C0, 0x477480). At k*60 fps it still flipped on every
       // body, so those ran 60 instead of 30 times a second. Set it once per
       // 30 Hz step of frame bodies instead.
-      ::ffxii::guest::kHalfRateParity.Set(StepAt(g_frame_no) ? 1 : 0);
+      ::ffxii::guest::kHalfRateParity.Set(StepAt(g_frame_no - g_phase_base) ? 1 : 0);
       return true;
     case 0x1EDEA7:
       // 0x1EDE80 returns [0x2064AD8] + [0x2064AA8] (eax = AA8, ebx = AD8 at
@@ -1253,6 +1329,8 @@ bool FpsHook(recomp::Ctx& c, uint64_t va, const char* name) {
     i = (i + ((uint8_t(c.rbx) != 0) ? n - 1 : 1)) % n;
     c.rsi = rates[i] != 30 ? 1 : 0;
     ::ffxii::fps_menu::SetChoice(rates[i]);
+    // Applies at the next frame body (ApplyRate); --fps only picks the start rate.
+    ::ffxii::frame_rate::RequestRate(rates[i]);
     return true;
   }
   if (name && std::strcmp(name, "fps_div") == 0) {
@@ -1642,6 +1720,64 @@ void f_003820C0(::recomp::Ctx& c) {
   f_003820C0_lifted(c);
 }
 
+namespace {
+// Live rate switch. RequestRate (menu row, dev port) stores the wish; the
+// game thread applies it at the start of the next frame body that is not a
+// catch-up body (f_0022A580), where no update is under way.
+std::atomic<int> g_rate_request{0};
+uint64_t g_body_frames = 0;  // 0x22A580 bodies since the last switch (tick phase)
+uint64_t g_pace_next = 0;    // 0x22A580 fixed-step deadline (ns)
+// Called before ++g_frame_no: the next body is phase 0 for every counter
+// that decides tick updates and 1/60 s frames, as at a fresh start.
+void ResetTickPhase() {
+  g_phase_base = g_frame_no + 1;
+  for (auto& n : g_driver_updates) n = 0;
+  g_last_driver_frame = ~0ull;
+  g_body_frames = 0;
+  g_pace_next = 0;
+  g_tick_now = true;
+}
+void ApplyRate(recomp::Ctx& c, int fps) {
+  const bool hi = fps >= 60;
+  const int was = ::ffxii::guest::kFps60Flag.Get() == 0 ? 30 : Rate();
+  if (fps == was) return;
+  const uint64_t settings = ::ffxii::guest::kSettings.Get();
+  if (!settings || !recomp::g_guest_base) return;
+  const bool was_hi = was >= 60;
+  g_live_rate.store(hi ? fps : 60, std::memory_order_relaxed);
+  *::ffxii::guest::At<uint32_t>(settings + ::ffxii::guest::kSettingFrameLimit) = hi ? 1 : 0;
+  SetFrameGlobals(fps);
+  if (hi != was_hi) {
+    if (g_tbl_known) {
+      TblSet(hi);
+    } else if (hi) {
+      // Started at 30: convert the tables now, as a 60 fps start would have.
+      const std::vector<uint8_t> before = TblSnap();
+      const recomp::Ctx keep = c;
+      recomp::CallGuest(c, 0x33F020, {});
+      c = keep;
+      TblRecord(before);
+    }
+  }
+  RunDerivedSetters(c);
+  ResetTickPhase();
+  std::fprintf(stderr, "[frame_rate] live switch %d -> %d fps at body %llu, ticks %u: B4 %d B8 %g BC %g\n", was, fps,
+               (unsigned long long)g_frame_no, Ticks(), ::ffxii::guest::kFramesPerTick.Get(),
+               ::ffxii::guest::kFramesPerTickF.Get(), ::ffxii::guest::kFrameTimeScale.Get());
+}
+}  // namespace
+
+namespace {
+bool RequestRateImpl(int fps) {
+  if (fps != 30 && (fps < 60 || fps > 1000)) return false;
+  g_rate_request.store(fps, std::memory_order_relaxed);
+  return true;
+}
+int CurrentRateImpl() {
+  if (::ffxii::guest::kFps60Flag.Get() == 0) return 30;
+  return Rate();
+}
+}  // namespace
 // FFXII_SKIP_HANDLER=1 (with FFXII_SKIP_DRIVER): skip the whole field frame
 // handler 0x22A770 on in-between frames, to see what the render side then
 // presents.
@@ -1653,8 +1789,12 @@ uint64_t g_handler_skips = 0;
 // game thread keeps its own fixed step of 1/(60k) s here, up to 4 frames
 // behind before it drops the backlog.
 void f_0022A580(::recomp::Ctx& c) {
+  // A requested rate switch, between two updates; never in a catch-up body,
+  // which pays back time at the old rate.
+  if (g_rate_request.load(std::memory_order_relaxed) != 0 && ::ffxii::guest::kFrameRepeat.Get() == 0)
+    if (const int want = g_rate_request.exchange(0); want != 0) ApplyRate(c, want);
   if (HighRate()) {
-    static uint64_t next = 0;
+    uint64_t& next = g_pace_next;
     const uint64_t step = 1000000000ull / uint64_t(Rate());
     // 0x17D6E0 runs its body 0x22A490 (which calls this) a second time when
     // the frame-time debt reaches one frame, with [0x1F7F4B8] = 1. That
@@ -1681,7 +1821,7 @@ void f_0022A580(::recomp::Ctx& c) {
     // own count it drained on in-between updates and skipped tick updates
     // (presses then reached tick-frame logic only by luck; the main menu's
     // Y was lost in 2 of 3 runs, 2026-11-26, win-lead-intrace.log).
-    static uint64_t frames = 0;
+    uint64_t& frames = g_body_frames;
     if (g_last_driver_frame == g_frame_no)
       g_tick_now = TickAt(g_driver_updates[g_last_driver]);
     else
@@ -1814,3 +1954,8 @@ void f_00259240(::recomp::Ctx& c) {
 namespace recomp::ffxii {
 uint64_t LimitedFrames() { return recomp::gen::g_frames; }
 }  // namespace recomp::ffxii
+
+namespace ffxii::frame_rate {
+bool RequestRate(int fps) { return recomp::gen::RequestRateImpl(fps); }
+int CurrentRate() { return recomp::gen::CurrentRateImpl(); }
+}  // namespace ffxii::frame_rate

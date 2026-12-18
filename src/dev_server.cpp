@@ -73,6 +73,8 @@ using Sock = int;
 
 #include "ffxii_mod.h"
 #include "entry_trace.h"
+#include "fps_menu.h"
+#include "frame_rate.h"
 #include "hook_registry.h"
 #include "luau_mods.h"
 #include "render_fx.h"
@@ -567,6 +569,19 @@ bool Handle(Reader& r, const std::string& line) {
       return Reply(s, true, std::string(key) + " " + std::to_string(render_fx::Value(i)) + "\n");
     }
     return Reply(s, false, "unknown effect\n");
+  }
+  if (c == "fps") {
+    // fps: the running rate; fps <R>: switch live (30, or 60 and up), not saved.
+    if (!*args) return Reply(s, true, std::to_string(::ffxii::frame_rate::CurrentRate()) + "\n");
+    const int want = std::atoi(args);
+    if (!::ffxii::frame_rate::RequestRate(want)) return Reply(s, false, "rate must be 30, or 60 to 1000\n");
+    ::ffxii::fps_menu::ShowChoice(want);
+    if (g_paused.load()) g_step.fetch_add(1);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    while (::ffxii::frame_rate::CurrentRate() != want && std::chrono::steady_clock::now() < end)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const int now = ::ffxii::frame_rate::CurrentRate();
+    return Reply(s, now == want, std::to_string(now) + (now == want ? "\n" : " (not switched in 15 s)\n"));
   }
   if (c == "shot") {
     if (!*args) return Reply(s, false, "usage: shot <path>\n");

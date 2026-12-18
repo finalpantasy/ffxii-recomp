@@ -6,8 +6,8 @@
 // 308). The recomp adds 120, 144, 165 and 240: the game field stays 1 for every choice
 // from 60 up, the choice is saved in <exe dir>/ffxii_recomp.ini
 // (`FrameRate = 120`), and string 308 is rewritten in the loaded file to show
-// it. The choice takes effect at the next start, like the retail one; the
-// command-line flag --fps overrides it.
+// it. The choice applies at once (frame_rate.h, between two frame bodies);
+// the retail row only applied at the next start. --fps picks the start rate.
 
 #include <cstdint>
 #include <memory>
@@ -35,6 +35,8 @@ void SaveRate(int fps);
 // else 30 when the game field is 0, else the saved rate, else running_fps.
 int Choice(bool game_field_60, int running_fps);
 void SetChoice(int fps);
+// Shows fps on the row without saving it (dev port `fps`).
+void ShowChoice(int fps);
 
 // menu_command.bin of any language (path as mods::Normalize gives it).
 bool IsMenuCommand(const std::string& path);
