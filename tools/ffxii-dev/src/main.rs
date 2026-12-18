@@ -134,7 +134,7 @@ Process:
   mcp                          MCP server on stdio (tools game_*)
 
 Replays:
-  replay-check ... | replay-diff <a.state> <b.state> [--strict]
+  replay-check ... | replay-diff <a.state> <b.state>
                                see analysis/determinism.md
 
 Launch defaults come from FFXII_DEV_EXE, FFXII_GAME_DIR, FFXII_DEV_GHOST
@@ -694,7 +694,7 @@ fn main() {
     let result: Result<String, String> = match cmd.as_str() {
         "bars" => analysis::bars(&args),
         "replay-check" => replaycheck::run(&args),
-        "replay-diff" if args.len() == 2 || (args.len() == 3 && args[2] == "--strict") => replaycheck::report(args[0].as_ref(), args[1].as_ref(), args.len() == 3),
+        "replay-diff" if args.len() == 2 => replaycheck::report(args[0].as_ref(), args[1].as_ref()),
         "texpack" => texpack::run(&args),
         "textpack" => textpack::run(&args),
         "pbrmaps" => pbrmaps::run(&args),

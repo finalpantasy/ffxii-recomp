@@ -2,8 +2,6 @@
 // twice) with --state-log and report the first tick where the state differs.
 // Every run starts hidden (ghost_launch), muted and BelowNormal from its own
 // copy of the data folder, so autosaves of one run do not reach the next.
-// The effects generator (rngfx) is cosmetic and its draw count varies right
-// after the sync point, so it is compared only with --strict.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Lines};
@@ -14,7 +12,7 @@ use std::time::{Duration, Instant};
 
 /// First differing tick of two state logs: (tick lines compared, differences).
 /// None when they are identical.
-pub fn compare(a: &Path, b: &Path, strict: bool) -> Result<(u64, Option<String>), String> {
+pub fn compare(a: &Path, b: &Path) -> Result<(u64, Option<String>), String> {
     let open = |p: &Path| -> Result<Lines<BufReader<fs::File>>, String> {
         Ok(BufReader::new(fs::File::open(p).map_err(|e| format!("{}: {e}", p.display()))?).lines())
     };
@@ -26,8 +24,6 @@ pub fn compare(a: &Path, b: &Path, strict: bool) -> Result<(u64, Option<String>)
         match (x, y) {
             (None, None) => return Ok((n, None)),
             (Some(x), Some(y)) => {
-                let keep = |s: &str| s.split(' ').filter(|p| strict || !p.starts_with("rngfx=")).collect::<Vec<_>>().join(" ");
-                let (x, y) = (keep(&x), keep(&y));
                 if x != y {
                     return Ok((n, Some(format!("first difference at tick {n}:\n{}", line_diff(&x, &y)))));
                 }
@@ -93,20 +89,13 @@ struct Opts {
     secs: u64,
     map: Option<String>,
     env: Vec<(String, String)>,
-    strict: bool,
 }
 
 fn parse(args: &[String]) -> Result<Opts, String> {
     let mut m = std::collections::HashMap::new();
     let mut env = Vec::new();
-    let mut strict = false;
     let mut i = 0;
     while i < args.len() {
-        if args[i] == "--strict" {
-            strict = true;
-            i += 1;
-            continue;
-        }
         let k = args[i].strip_prefix("--").ok_or_else(|| format!("unknown argument {}", args[i]))?;
         let v = args.get(i + 1).ok_or_else(|| format!("--{k} needs a value"))?;
         if k == "env" {
@@ -134,7 +123,6 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         secs: m.get("secs").map_or(Ok(600), |s| s.parse().map_err(|_| "bad --secs".to_string()))?.min(600),
         map: m.get("map").cloned(),
         env,
-        strict,
     })
 }
 
@@ -207,12 +195,12 @@ pub fn run(args: &[String]) -> Result<String, String> {
     let o = parse(args)?;
     let a = run_one(&o, &o.exe_a, "a")?;
     let b = run_one(&o, &o.exe_b, "b")?;
-    report(&a, &b, o.strict)
+    report(&a, &b)
 }
 
-pub fn report(a: &Path, b: &Path, strict: bool) -> Result<String, String> {
-    match compare(a, b, strict)? {
-        (n, None) => Ok(format!("identical: {n} ticks{}", if strict { "" } else { " (effects RNG not compared)" })),
+pub fn report(a: &Path, b: &Path) -> Result<String, String> {
+    match compare(a, b)? {
+        (n, None) => Ok(format!("identical: {n} ticks")),
         (_, Some(d)) => Err(d),
     }
 }
@@ -228,16 +216,12 @@ mod tests {
         let (a, b) = (dir.join("a"), dir.join("b"));
         fs::write(&a, "t=0 a0.hp=5/5\nt=1 a0.hp=5/5\n").unwrap();
         fs::write(&b, "t=0 a0.hp=5/5\nt=1 a0.hp=4/5\n").unwrap();
-        let (n, d) = compare(&a, &b, false).unwrap();
+        let (n, d) = compare(&a, &b).unwrap();
         assert_eq!(n, 1);
         assert!(d.unwrap().contains("a0.hp: 5/5 | 4/5"));
         fs::write(&b, "t=0 a0.hp=5/5\n").unwrap();
-        assert!(compare(&a, &b, false).unwrap().1.unwrap().contains("ends at tick 1"));
-        assert!(compare(&a, &a, false).unwrap().1.is_none());
-        fs::write(&b, "t=0 a0.hp=5/5 rngfx=1\nt=1 a0.hp=5/5\n").unwrap();
-        fs::write(&a, "t=0 a0.hp=5/5 rngfx=2\nt=1 a0.hp=5/5\n").unwrap();
-        assert!(compare(&a, &b, false).unwrap().1.is_none());
-        assert!(compare(&a, &b, true).unwrap().1.is_some());
+        assert!(compare(&a, &b).unwrap().1.unwrap().contains("ends at tick 1"));
+        assert!(compare(&a, &a).unwrap().1.is_none());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

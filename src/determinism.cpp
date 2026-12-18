@@ -7,7 +7,7 @@
 // loaded once more; the RNGs are held while it loads, and clock, tick count and
 // half-rate parity are reset at the first free body. After 180 more free bodies
 // comes the "anchor": RNGs and clock are reset again and tick 0 starts.
-// Asset streaming is still asynchronous (analysis/determinism.md).
+// Loads queued by the simulation thread run at once (analysis/determinism.md).
 // --record FILE: the pad block the game reads (0x2F97360, rebuilt by 0x2498B0
 // each body) is written per tick from the anchor on.
 // --replay FILE: that block is overwritten with the recorded ticks, so live
@@ -79,6 +79,7 @@ bool g_anchored = false;
 // Map reload before the anchor: 0 not asked, 1 wanted, 2 loading, 3 loaded.
 int g_reload = 0;
 uint64_t g_tick = 0;
+uint64_t g_sync_loads = 0;  // loads run on the simulation thread
 int g_free = 0;
 uint32_t g_anchor_ticks = 0;
 recomp::GuestFn g_orig_pad = nullptr;
@@ -150,6 +151,7 @@ void Anchor() {
   g_anchored = true;
   g_tick = 0;
   Reseed(kAnchorNs);
+  std::fprintf(stderr, "[replay] %llu loads run on the simulation thread so far\n", (unsigned long long)g_sync_loads);
   g_anchor_ticks = guest::kTicks.Get();
   std::fprintf(stderr, "[replay] anchor: map %X story %u ticks %u flags %X\n", Rd<uint32_t>(kSave + 0x1244),
                Rd<uint32_t>(kSave + 0x200), g_anchor_ticks, SceneFlags());
@@ -218,6 +220,26 @@ void CloseLoadMenu() {
   hold = 8;
   pad.buttons = 0x1000;
   recomp::SetTestPad(pad);
+}
+
+// The game's file request queue: 0x1A0BB0 and 0x1A0C50 (manager, request,
+// run_now). A loader thread drains it at disk speed, so a load would finish on a
+// different tick in each run. For requests from the simulation thread, take the
+// function's own run_now path: the load is done before the call returns.
+recomp::GuestFn g_orig_queue_a = nullptr, g_orig_queue_b = nullptr;
+
+void QueueNow(recomp::Ctx& c) {
+  if (!t_sim) return;
+  c.r8 = (c.r8 & ~uint64_t{0xFF}) | 1;
+  ++g_sync_loads;
+}
+void QueueHookA(recomp::Ctx& c) {
+  QueueNow(c);
+  g_orig_queue_a(c);
+}
+void QueueHookB(recomp::Ctx& c) {
+  QueueNow(c);
+  g_orig_queue_b(c);
 }
 
 // 0x2498B0: once per frame body, rebuilds the pad block from the sample ring.
@@ -331,6 +353,11 @@ void Install() {
     if (!settings::AddOverride("FrameLimit=60", error))
       std::fprintf(stderr, "[replay] FrameLimit: %s\n", error.c_str());
     recomp::g_guest_clock = &Clock;
+    if (!hooks::InstallXmmSafe(0x1A0BB0, &QueueHookA, &g_orig_queue_a, "determinism") ||
+        !hooks::InstallXmmSafe(0x1A0C50, &QueueHookB, &g_orig_queue_b, "determinism")) {
+      std::fprintf(stderr, "[replay] load queue hooks not installed\n");
+      std::exit(2);
+    }
   }
   if (!hooks::InstallXmmSafe(0x2498B0, &PadHook, &g_orig_pad, "determinism") || !g_orig_pad) {
     std::fprintf(stderr, "[replay] pad hook 2498B0 not installed\n");
