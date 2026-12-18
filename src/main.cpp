@@ -36,6 +36,8 @@ void Usage() {
                "  --profile NAME    play profile: vanilla (cosmetic mods only), modded (default), classic (PS2 rules pack) or a custom name\n"
                "  --mods-list       print the mods that would load and exit (1 on errors)\n"
                "  --no-native-mods  load no mod DLLs (mod.ini native = ...); scripts still load\n"
+               "         [--job-picker list|wheel]\n"
+               "  --job-picker M    how mods' added jobs are picked: a list beside the job wheel (default) or wheel pages\n"
                "         [--luau-interp]\n"
                "  --luau-interp     run Luau script mods in the interpreter (no native code)\n"
                "         [--wasm-time-limit MS]\n"
@@ -152,6 +154,14 @@ int main(int argc, char** argv) {
       SetSwitch("FFXII_MODS_DIR", argv[++i]);
     } else if (arg == "--mods-disable" && i + 1 < argc) {
       SetSwitch("FFXII_MODS_DISABLE", argv[++i]);
+    } else if (arg == "--job-picker" && i + 1 < argc) {
+      // extra_jobs.cpp: list beside the job wheel, or wheel pages (overrides JobPicker in the ini).
+      const std::string v = argv[++i];
+      if (v != "list" && v != "wheel") {
+        std::cerr << "--job-picker takes list or wheel\n";
+        return 2;
+      }
+      SetSwitch("FFXII_JOB_PICKER", v);
     } else if (arg == "--profile" && i + 1 < argc) {
       const std::string p = argv[++i];
       if (p.empty() || p.size() > 32 ||

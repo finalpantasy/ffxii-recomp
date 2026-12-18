@@ -150,7 +150,7 @@ Closed on 2026-12-17 (hidden, muted runs; evidence in `A:/AI/ffxii-win/modkit/li
 
 ### More than 12 jobs
 
-Built (2026-12-17); see `analysis/extra-jobs.md`. A custom job with no `replaces` slot is added beside the 12 jobs as game job 12-119 (`jobs/extra/<id>.txt` and `.bin`), shown on later job wheel pages (D-pad up/down). The engine maps it to a borrowed board slot while a character holds it, saves keep the real id, and a save whose job no enabled mod provides falls back to none. The Studio's "replaces" choice now offers "Nothing: add it as a new job", which is the default for new jobs.
+Built (2026-12-17); see `analysis/extra-jobs.md`. A custom job with no `replaces` slot is added beside the 12 jobs as game job 12-119 (`jobs/extra/<id>.txt` and `.bin`), shown in a job list beside the wheel (or on wheel pages: setting "Job picker", `--job-picker`). The engine maps it to a borrowed board slot while a character holds it, saves keep the real id, and a save whose job no enabled mod provides falls back to none. The Studio's "replaces" choice now offers "Nothing: add it as a new job", which is the default for new jobs.
 
 ## Next slices
 

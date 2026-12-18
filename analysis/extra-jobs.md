@@ -11,6 +11,17 @@
 
 `id` is 12 to 119. If two mods use the same id, the higher-ranked mod wins. `ffxii-mod` writes these files for every custom job with no `replaces` slot. It gives each one the lowest id that no other mod in the folder uses, keeps that id in the job's json as `game_id`, and drops the files when the job takes a slot or is deleted.
 
+## Picking an added job
+
+The job picker setting (`JobPicker = list|wheel` in `ffxii_recomp.ini`, `--job-picker list|wheel`, the Mods menu row "Job picker", and the launcher's Mods tab on a mod that adds jobs) chooses how players reach added jobs:
+
+- **List beside the wheel** (default): a panel on the right of the job wheel lists every job, the twelve first and then "Added by mods". D-pad up and down move through the whole list; the wheel turns to that job's sign and page, so its description, board preview and the game's own "Choose this license board?" keep working. Left and right still turn the wheel within its page. The panel is drawn by the Mods menu overlay (`src/mods_menu.cpp`, `JobList`) from `extra_jobs::ListSnapshot`, takes no input, and shows only while the wheel's input handler runs, so it hides under the confirm box and the board preview. Jobs held by party members are marked "taken".
+- **Wheel pages**: D-pad up and down change the page; descriptions end with "Up/Down: page X/Y".
+
+The list moves the cursor by writing the wheel's sign byte (+0x358) and refreshing the icons and description box; the wheel then turns to it as it does for left and right.
+
+In Mod Studio an added job's card has an "On the job wheel" picture: a page of twelve signs where a click on a free sign moves the job there (`job_set game_id`, 12-119; page = id / 12 + 1). `jobs_list` returns every added job in the mods folder under `wheel`, and the Mods menu and launcher list the jobs each mod adds.
+
 ## How it works: slot borrowing
 
 The game keeps job ids in a byte, but its code only handles 0-11. The 12 board pointers sit at 0x2EBF1A0 and are read inline by the board screens. Rather than patching every reader, each extra job that a character holds borrows a table slot that no character holds as a real job:
@@ -33,10 +44,18 @@ A hidden, muted run with a test mod with ids 12 and 13 (Runeblade, Ninja), from 
 3. Saved at a crystal, relaunched and loaded: still `0C FF 0C` with the Runeblade board.
 4. Loaded with an empty mods folder: `FF FF FF`, logged as "held a job no enabled mod provides". No fatal in any run.
 
+A second run (same day, 40 added jobs from two mods, 52 in all):
+
+1. The list showed beside the wheel; D-pad down walked from White Mage into the added jobs and through page 3, with the wheel turning to each job and its description following. D-pad up walked back.
+2. The board preview of a page-3 job showed its board (the job borrowed a slot for the preview and gave it back after).
+3. Choosing Beastmaster (id 33) wrote `21 FF 21` to Vaan's job bytes.
+4. The Mods menu showed the "Job picker" row and each mod's added jobs; switching it to wheel pages saved `JobPicker = wheel`, and D-pad down then changed the wheel page with no list. No fatal.
+
 ## Not checked
 
-- Board preview from page 2.
-- D-pad up.
 - Frame-time cost of the hooks.
 - Licenses learned on a board that a new board does not contain.
 - Several characters holding different extra jobs at once.
+- The Mods menu picker row with a real pad: the dev tool's pad taps did not reach it, the keyboard did.
+- The launcher's picker control was built and compiled but not looked at. The Studio's wheel picture was checked in a screenshot (Geomancer at page 2 sign 6, Dancer at sign 2).
+- The shortened list footer hint (when the full one does not fit) was rebuilt but not looked at again.

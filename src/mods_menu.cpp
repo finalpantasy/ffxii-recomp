@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cfloat>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -26,6 +27,7 @@
 #include <vector>
 
 #include "config_rows.h"
+#include "extra_jobs.h"
 #include "imgui.h"
 #include "imgui_impl_dx11.h"
 #include "luau_mods.h"
@@ -163,12 +165,22 @@ struct View {
   std::string off;  // ModsDisabled as saved
   std::string note;
   bool restart = false;
+  std::map<std::string, std::string> jobs;  // mod id -> "Adds jobs: ..."
 };
 View g_view;
 
 void Refresh() {
   g_view.ix = mods::LiveIndex(&g_view.root);
   g_view.off = config_rows::IniValue(mods::DisabledKey(mods::Profile()));
+  g_view.jobs.clear();
+  for (const auto& m : g_view.ix.mods) {
+    const auto added = extra_jobs::JobsIn(m.root);
+    if (added.empty()) continue;
+    std::string line;
+    for (size_t i = 0; i < added.size() && i < 6; ++i) line += (i ? ", " : "") + added[i].second;
+    if (added.size() > 6) line += " and " + std::to_string(added.size() - 6) + " more";
+    g_view.jobs[m.id] = "Adds " + std::to_string(added.size()) + (added.size() == 1 ? " job: " : " jobs: ") + line;
+  }
   std::sort(g_view.ix.mods.begin(), g_view.ix.mods.end(),
             [](const mods::ModInfo& a, const mods::ModInfo& b) { return a.rank < b.rank; });
   LoadMods();
@@ -450,6 +462,16 @@ void Panel(UINT w, UINT h) {
       ImGui::PopStyleVar();
       return;
     }
+    if (extra_jobs::HasExtraJobs()) {
+      static const std::string kPickHelp =
+          "How to reach the jobs mods add: a list beside the job wheel, where Up/Down walk through every job, "
+          "or wheel pages of twelve, where Up/Down change the page.";
+      const bool list = extra_jobs::PickerMode() == extra_jobs::kPickList;
+      if (Row("##jobpicker", "Job picker", list ? "List beside the wheel" : "Wheel pages", GoldLight(), kPickHelp, 0)) {
+        extra_jobs::SetPickerMode(list ? extra_jobs::kPickWheel : extra_jobs::kPickList);
+        g_view.note = std::string("Job picker: ") + (list ? "wheel pages" : "list beside the wheel");
+      }
+    }
     ImGui::Dummy(ImVec2(0, 6));
   }
   for (size_t i = 0; i < g_view.ix.mods.size(); ++i) {
@@ -470,6 +492,14 @@ void Panel(UINT w, UINT h) {
       ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetFontSize() * 2.0f);
       ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(ImColor(Ember(0.85f))));
       ImGui::TextWrapped("%s", m.off_reason.c_str());
+      ImGui::PopStyleColor();
+      ImGui::PopFont();
+    }
+    if (const auto jl = g_view.jobs.find(m.id); jl != g_view.jobs.end() && m.enabled) {
+      ImGui::PushFont(g_gpu.small);
+      ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetFontSize() * 2.0f);
+      ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(ImColor(Jade(0.85f))));
+      ImGui::TextWrapped("%s", jl->second.c_str());
       ImGui::PopStyleColor();
       ImGui::PopFont();
     }
@@ -512,6 +542,96 @@ void Toast(const std::string& text, float a, UINT w, UINT h) {
   d->AddText(nullptr, 0, ImVec2(p0.x + fs * 1.2f, p0.y + fs * 0.6f), TextCol(a), text.c_str(), nullptr, float(w) * 0.5f);
 }
 
+// The job list beside the job wheel (extra_jobs.cpp): every job, the one under
+// the wheel cursor highlighted. It takes no input: Up/Down reach the wheel,
+// which walks the list, so the game's own confirm and preview keep working.
+extra_jobs::ListView g_jobs_view;
+float g_jobs_scroll = -1.0f;
+
+void JobList(UINT w, UINT h, float dt) {
+  const extra_jobs::ListView& v = g_jobs_view;
+  ImDrawList* d = ImGui::GetForegroundDrawList();
+  ImFont* body = g_gpu.body;
+  ImFont* small = g_gpu.small;
+  const float fs = body->FontSize;
+  // Right of the wheel and above the game's description box.
+  const ImVec2 p0(float(w) * 0.735f, float(h) * 0.115f), p1(float(w) * 0.975f, float(h) * 0.705f);
+  const float r = fs * 0.55f;
+  d->AddRectFilled(p0, p1, Col(6, 10, 18, 0.80f), r);
+  d->AddRectFilledMultiColor(p0, ImVec2(p1.x, p0.y + (p1.y - p0.y) * 0.25f), Col(255, 255, 255, 0.05f),
+                             Col(255, 255, 255, 0.05f), Col(255, 255, 255, 0), Col(255, 255, 255, 0));
+  d->AddRect(p0, p1, Gold(0.45f), r, 0, 1.2f);
+  d->AddLine(ImVec2(p0.x + r * 2, p0.y + 1), ImVec2(p1.x - r * 2, p0.y + 1), GoldLight(0.7f), 1.5f);
+  const float pad = fs * 0.8f;
+  d->AddText(body, fs * 1.15f, ImVec2(p0.x + pad, p0.y + pad * 0.7f), GoldLight(), "Jobs");
+  int at = 0;
+  for (size_t i = 0; i < v.rows.size(); ++i)
+    if (v.rows[i].id == v.current) at = int(i);
+  char count[32];
+  std::snprintf(count, sizeof count, "%d / %zu", at + 1, v.rows.size());
+  const ImVec2 cs = small->CalcTextSizeA(small->FontSize, FLT_MAX, 0, count);
+  d->AddText(small, small->FontSize, ImVec2(p1.x - pad - cs.x, p0.y + pad * 0.7f + fs * 0.2f), Muted(), count);
+
+  // Rows, with a heading before the added jobs.
+  const float top = p0.y + pad * 0.7f + fs * 1.75f, bottom = p1.y - fs * 1.7f;
+  const float row = fs * 1.5f, head = fs * 1.35f;
+  std::vector<float> ys(v.rows.size());
+  float y = 0;
+  for (size_t i = 0; i < v.rows.size(); ++i) {
+    if (i == 12) y += head;
+    ys[i] = y;
+    y += row;
+  }
+  const float total = y, area = bottom - top;
+  const float want = std::clamp(ys.empty() ? 0.0f : ys[size_t(at)] - (area - row) * 0.5f, 0.0f,
+                                std::max(0.0f, total - area));
+  if (g_jobs_scroll < 0) g_jobs_scroll = want;
+  g_jobs_scroll += (want - g_jobs_scroll) * std::min(1.0f, dt * 14.0f);
+  d->PushClipRect(ImVec2(p0.x, top), ImVec2(p1.x, bottom), true);
+  const float x0 = p0.x + pad * 0.6f, x1 = p1.x - pad * (total > area ? 1.1f : 0.6f);
+  if (v.rows.size() > 12) {
+    const float hy = top + ys[12] - head - g_jobs_scroll;
+    d->AddText(small, small->FontSize, ImVec2(x0 + pad * 0.4f, hy + head * 0.3f), Gold(0.8f), "ADDED BY MODS");
+    d->AddLine(ImVec2(x0 + pad * 0.4f, hy + head * 0.95f), ImVec2(x1, hy + head * 0.95f), Gold(0.25f));
+  }
+  for (size_t i = 0; i < v.rows.size(); ++i) {
+    const float ry = top + ys[i] - g_jobs_scroll;
+    if (ry + row < top || ry > bottom) continue;
+    const auto& j = v.rows[i];
+    const bool cur = int(i) == at;
+    if (cur) {
+      d->AddRectFilled(ImVec2(x0, ry + 1), ImVec2(x1, ry + row - 1), Gold(0.16f), fs * 0.3f);
+      d->AddRectFilled(ImVec2(x0, ry + row * 0.18f), ImVec2(x0 + 3, ry + row * 0.82f), Gold(), 1.5f);
+    }
+    // A small gem: gold for the game's jobs, jade for added ones.
+    const ImVec2 g(x0 + pad * 0.85f, ry + row * 0.5f);
+    const float gr = fs * 0.2f;
+    const ImU32 gem = j.taken ? Muted(0.5f) : j.id < 12 ? Gold(cur ? 1.0f : 0.7f) : Jade(cur ? 1.0f : 0.75f);
+    d->AddQuadFilled(ImVec2(g.x, g.y - gr), ImVec2(g.x + gr * 0.7f, g.y), ImVec2(g.x, g.y + gr),
+                     ImVec2(g.x - gr * 0.7f, g.y), gem);
+    const ImU32 tc = j.taken ? Muted(0.75f) : cur ? GoldLight() : TextCol(0.92f);
+    d->AddText(body, fs, ImVec2(x0 + pad * 1.6f, ry + (row - fs) * 0.5f), tc, j.name.c_str());
+    if (j.taken) {
+      const ImVec2 ts = small->CalcTextSizeA(small->FontSize, FLT_MAX, 0, "taken");
+      d->AddText(small, small->FontSize, ImVec2(x1 - ts.x - pad * 0.4f, ry + (row - small->FontSize) * 0.5f),
+                 Muted(0.8f), "taken");
+    }
+  }
+  d->PopClipRect();
+  if (total > area) {  // scroll bar
+    const float bx = p1.x - pad * 0.55f;
+    const float th = std::max(fs, area * area / total);
+    const float ty = top + (area - th) * (g_jobs_scroll / std::max(1.0f, total - area));
+    d->AddLine(ImVec2(bx, top), ImVec2(bx, bottom), Col(255, 255, 255, 0.08f), 2.0f);
+    d->AddLine(ImVec2(bx, ty), ImVec2(bx, ty + th), Gold(0.6f), 2.0f);
+  }
+  d->AddLine(ImVec2(p0.x + pad, bottom + fs * 0.25f), ImVec2(p1.x - pad, bottom + fs * 0.25f), Gold(0.25f));
+  // The hint, shortened when the panel is narrow.
+  const char* hint = "Up/Down: every job     Left/Right: turn the wheel";
+  if (small->CalcTextSizeA(small->FontSize, FLT_MAX, 0, hint).x > p1.x - p0.x - pad * 2) hint = "Up/Down: every job";
+  d->AddText(small, small->FontSize, ImVec2(p0.x + pad, bottom + fs * 0.5f), Muted(), hint);
+}
+
 void Draw(IDXGISwapChain* swap) {
   // F5, or Back (0x20) held with Y (0x8000), opens and closes the menu.
   const bool f5 = recomp::g_key_down[0x74].load() != 0;
@@ -539,7 +659,9 @@ void Draw(IDXGISwapChain* swap) {
     }
   }
   const bool open = g_open.load();
-  if (!open && notice.empty()) return;
+  const bool jobs = !open && extra_jobs::ListSnapshot(g_jobs_view);
+  if (!jobs) g_jobs_scroll = -1.0f;
+  if (!open && notice.empty() && !jobs) return;
   if (!Init(swap)) return;
   ID3D11Texture2D* back = nullptr;
   if (FAILED(swap->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back))) || !back) return;
@@ -562,6 +684,7 @@ void Draw(IDXGISwapChain* swap) {
   ImGui_ImplDX11_NewFrame();
   ImGui::NewFrame();
   if (open) Panel(desc.Width, desc.Height);
+  if (jobs) JobList(desc.Width, desc.Height, io.DeltaTime);
   if (!notice.empty()) Toast(notice, notice_a, desc.Width, desc.Height);
   ImGui::Render();
 

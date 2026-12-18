@@ -240,6 +240,14 @@ fn a_custom_job_takes_a_slot_and_gives_it_back() {
     assert!(std::fs::read_to_string(root.join("n/jobs/extra/13.txt")).unwrap().starts_with("Ninja\n"));
     run("job_delete", json!({"mod": "n", "job": "ninja"})).unwrap();
     assert!(!root.join("n/jobs/extra/13.txt").exists() && !root.join("n/jobs/extra/13.bin").exists());
+    // An added job moves on the job wheel; another mod's spot is refused.
+    run("job_set", json!({"mod": "m", "job": "spellblade", "game_id": 30})).unwrap();
+    assert!(extra(30).with_extension("txt").exists() && !extra(12).with_extension("txt").exists());
+    let w = run("jobs_list", json!({"mod": "m"})).unwrap()["wheel"].clone();
+    assert_eq!(w, json!([{"game_id": 30, "name": "Spellblade", "mod": "m", "page": 3, "sign": 6}]));
+    assert_eq!(run("job_new", json!({"mod": "n", "name": "Ninja", "from": "Monk"})).unwrap()["game_id"], json!(12));
+    assert!(run("job_set", json!({"mod": "m", "job": "spellblade", "game_id": 12})).is_err());
+    assert!(run("job_set", json!({"mod": "m", "job": "spellblade", "game_id": 120})).is_err());
     assert!(run("job_new", json!({"mod": "m", "name": "A name that is far too long"})).is_err());
     assert!(run("job_new", json!({"mod": "m", "name": "Spellblade"})).is_err());
     let _ = std::fs::remove_dir_all(&root);

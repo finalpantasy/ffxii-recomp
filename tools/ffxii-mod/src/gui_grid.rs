@@ -567,7 +567,7 @@ fn context_inspector(s: &mut Studio, ui: &mut egui::Ui, sf: &Surface) {
         Surface::Randomizer => ("Shuffles chest contents from a seed into the active mod and runs the lock-out check.", &["randomize", "check"]),
         Surface::Gambits => ("A save's gambit sets per character. The save is backed up before every write, and History can undo it.", &["save_list", "save_show", "gambit_set", "gambit_auto"]),
         Surface::Equipment => ("Optimizes or sets each character's gear from inventory and licenses. Writes the save after a backup.", &["equip_options", "equip_optimize", "equip_set"]),
-        Surface::Board => ("Jobs and their license boards. A new job takes one of the game's 12 slots.", &["boards_list", "jobs_list", "job_new", "job_set", "board_show", "board_edit", "license_cost"]),
+        Surface::Board => ("Jobs and their license boards. A new job is added beside the 12, or takes the place of one.", &["boards_list", "jobs_list", "job_new", "job_set", "board_show", "board_edit", "license_cost"]),
         Surface::Balancer => ("Foe HP and strength, EXP and LP as a runtime Luau script, plus shop prices as operation patches.", &["balance"]),
         Surface::Placement => ("Chests of one map on a top-down plot. Drag to move, click to edit contents.", &["chest_maps", "map_chests", "chest_place"]),
         Surface::Diff => ("Every field the visible layers change against vanilla, with each layer's operation, and the conflicts.", &["diff", "layers"]),

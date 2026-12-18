@@ -112,7 +112,7 @@ pub fn finish(s: &mut Studio, tag: &str, v: Value) {
             s.set_status(match (tag, slot) {
                 ("job_delete", _) => format!("Deleted the job from mod '{}'.", s.mod_id),
                 (_, Some(n)) => format!("{name} takes the place of {} in mod '{}'.", crate::board::JOBS[n - 1], s.mod_id),
-                _ => format!("{name} is kept in mod '{}', not in the game.", s.mod_id),
+                _ => format!("{name} is added beside the 12 jobs (job wheel page {}, sign {}).", v["wheel_page"].as_u64().unwrap_or(2), v["game_id"].as_u64().unwrap_or(12) % 12 + 1),
             }, false);
             s.lb.jobs_of.clear();
             load(s);
@@ -158,7 +158,7 @@ pub fn board_tab(s: &mut Studio, ui: &mut egui::Ui) {
         ui.label(RichText::new(show["job"].as_str().unwrap_or("")).strong().size(14.0));
         if show["custom"].is_object() {
             let r = show["board"].as_u64().unwrap_or(0) as usize;
-            let t = if r == 0 { "NOT IN THE GAME".to_string() } else { format!("REPLACES {}", crate::board::JOBS[r - 1].to_uppercase()) };
+            let t = if r == 0 { match show["custom"]["game_id"].as_u64() { Some(g) => format!("ADDED JOB  PAGE {} SIGN {}", g / 12 + 1, g % 12 + 1), None => "ADDED JOB".to_string() } } else { format!("REPLACES {}", crate::board::JOBS[r - 1].to_uppercase()) };
             crate::theme::chip(ui, &t, crate::theme::CARD_SEL, GOLD);
         }
         ui.label(RichText::new(format!("{} licenses", cells.len())).color(MUTED));
@@ -411,6 +411,75 @@ fn slot_combo(ui: &mut egui::Ui, id: &str, cur: usize, names: &[String]) -> Opti
     pick
 }
 
+
+/// Where an added job sits on the job wheel: a page of twelve signs. Click a free sign to move it there.
+fn wheel_spot(s: &mut Studio, ui: &mut egui::Ui, job: &str, game_id: u64) {
+    let key = egui::Id::unique("wheel_spot_page");
+    let (shown_for, mut page) = ui.data(|d| d.get_temp::<(String, u64)>(key)).unwrap_or_default();
+    if shown_for != job || !(1..=9).contains(&page) {
+        page = (game_id / 12).clamp(1, 9);
+    }
+    let all: Vec<Value> = s.lb.jobs["wheel"].as_array().cloned().unwrap_or_default();
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("On the job wheel").small().color(MUTED));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.add_enabled(page < 9, egui::Button::new(">").small()).clicked() {
+                page += 1;
+            }
+            ui.label(RichText::new(format!("Page {}", page + 1)).small());
+            if ui.add_enabled(page > 1, egui::Button::new("<").small()).clicked() {
+                page -= 1;
+            }
+        });
+    });
+    ui.data_mut(|d| d.insert_temp(key, (job.to_string(), page)));
+    let size = ui.available_width().min(230.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+    let p = ui.painter_at(rect);
+    let c = rect.center();
+    let ring = size * 0.38;
+    let gold = Color32::from_rgb(226, 190, 116);
+    p.circle_stroke(c, ring, Stroke::new(1.0, crate::theme::LINE_SOFT));
+    p.circle_filled(c, size * 0.2, crate::theme::FIELD_BG);
+    let me = all.iter().find(|v| v["game_id"].as_u64() == Some(game_id)).and_then(|v| v["name"].as_str()).unwrap_or("").to_string();
+    p.text(c - Vec2::new(0.0, 7.0), egui::Align2::CENTER_CENTER, format!("Page {}", page + 1), egui::FontId::proportional(13.0), crate::theme::TEXT);
+    p.text(c + Vec2::new(0.0, 9.0), egui::Align2::CENTER_CENTER, if game_id / 12 == page { me } else { String::new() }, egui::FontId::proportional(11.0), gold);
+    let mut pick = None;
+    for k in 0..12u64 {
+        let n = page * 12 + k;
+        let a = k as f32 * std::f32::consts::TAU / 12.0;
+        let at = c + Vec2::new(a.sin(), -a.cos()) * ring;
+        let r = size * 0.075;
+        let other = all.iter().find(|v| v["game_id"].as_u64() == Some(n) && n != game_id);
+        let resp = ui.interact(egui::Rect::from_center_size(at, Vec2::splat(r * 2.0)), ui.scope_id().with(("sign", n)), egui::Sense::click());
+        let (fill, stroke) = if n == game_id {
+            (gold, Stroke::new(2.0, Color32::WHITE))
+        } else if other.is_some() {
+            (crate::theme::CARD_SEL, Stroke::new(1.0, crate::theme::ACCENT))
+        } else if resp.hovered() {
+            (crate::theme::CARD_HOVER, Stroke::new(1.5, gold))
+        } else {
+            (crate::theme::CARD_BG, Stroke::new(1.0, crate::theme::LINE))
+        };
+        p.circle(at, r, fill, stroke);
+        let ink = if n == game_id { crate::theme::ON_ACCENT } else { crate::theme::TEXT_DIM };
+        p.text(at, egui::Align2::CENTER_CENTER, (k + 1).to_string(), egui::FontId::proportional(11.0), ink);
+        let tip = match other {
+            Some(o) => format!("{} (mod {})", o["name"].as_str().unwrap_or(""), o["mod"].as_str().unwrap_or("")),
+            None if n == game_id => "This job".into(),
+            None => format!("Free: move this job here (game job {n})"),
+        };
+        if resp.on_hover_text(tip).clicked() && other.is_none() && n != game_id {
+            pick = Some(n);
+        }
+    }
+    if let Some(n) = pick {
+        let a = json!({"mod": s.mod_id, "job": job, "game_id": n});
+        s.run_op("job_set", "job_set", a);
+    }
+    ui.label(RichText::new("In game, the job list beside the wheel shows every job; with wheel pages, D-pad up/down turns the page.").small().color(crate::theme::TEXT_FAINT));
+}
+
 /// The job card: make a job, or rename the open one and choose what it replaces.
 fn job_card(s: &mut Studio, ui: &mut egui::Ui) {
     let slots: Vec<String> = crate::board::JOBS.iter().enumerate().map(|(i, j)| {
@@ -446,7 +515,7 @@ fn job_card(s: &mut Studio, ui: &mut egui::Ui) {
             }
             close |= ui.button("Cancel").clicked();
         });
-        ui.label(RichText::new("A new job is added beside the 12 jobs; the job wheel shows it on a later page (D-pad up/down). Or pick a job for it to replace: that job comes back when you change this or turn the mod off.").small().color(crate::theme::TEXT_FAINT));
+        ui.label(RichText::new("A new job is added beside the 12 jobs: in game it shows in the job list beside the wheel. Or pick a job for it to replace: that job comes back when you change this or turn the mod off.").small().color(crate::theme::TEXT_FAINT));
         if !close {
             s.lb.new = Some(f);
         }
@@ -481,6 +550,12 @@ fn job_card(s: &mut Studio, ui: &mut egui::Ui) {
         if let Some(n) = slot_combo(ui, "jobslot2", cur, &slots) {
             let a = json!({"mod": s.mod_id, "job": id, "replaces": if n == 0 { Value::Null } else { json!(n) }});
             s.run_op("job_set", "job_set", a);
+        }
+        if cur == 0 {
+            if let Some(g) = custom["game_id"].as_u64() {
+                ui.add_space(4.0);
+                wheel_spot(s, ui, &id, g);
+            }
         }
         ui.add_space(4.0);
         let a = json!({"mod": s.mod_id, "job": id});

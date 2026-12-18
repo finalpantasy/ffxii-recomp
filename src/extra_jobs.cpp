@@ -11,15 +11,21 @@
 // at most one holder, so there are always at least as many free slots as
 // extra jobs in use. The text getter names a borrowed slot after its extra
 // job. The job wheel shows twelve jobs a page: page p holds ids 12p..12p+11,
-// D-pad up and down change the page, and the wheel's own getter and setter
-// calls (known return addresses) see signs of the shown page.
+// and the wheel's own getter and setter calls (known return addresses) see
+// signs of the shown page. With the job picker on "list" (default), D-pad up
+// and down walk through every job (turning the wheel and its page) and the
+// Mods menu overlay draws the list beside the wheel; on "wheel" they change
+// the page.
 #include "extra_jobs.h"
 
+#include "config_rows.h"
 #include "hook_registry.h"
 #include "mods_live.h"
 #include "text_formats.h"
 
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <algorithm>
 #include <bitset>
 #include <cstdint>
@@ -105,6 +111,23 @@ std::array<int, 256> g_slot;        // extra id -> borrowed slot, -1 none
 int g_page = 0;                     // job wheel page
 int g_pin = -1;                     // extra id the wheel previews (borrows a slot while unheld)
 uint32_t g_avoid = 0;               // slots the wheel previews as real jobs: keep them unborrowed
+
+// Job list beside the wheel.
+std::atomic<int> g_picker{kPickList};
+std::atomic<int64_t> g_seen_ms{0};  // last job wheel input call
+std::atomic<int> g_cur{-1};         // id under the wheel cursor
+std::atomic<bool> g_taken_stale{true};  // recount held jobs at the next wheel input
+std::bitset<256> g_taken;           // held by a party member (under g_mu)
+const char* const kRealNames[kReal] = {"White Mage", "Uhlan",  "Machinist",     "Red Battlemage",
+                                       "Knight",     "Monk",   "Time Battlemage", "Foebreaker",
+                                       "Archer",     "Black Mage", "Bushi",       "Shikari"};
+constexpr uint32_t kSign = 0x358;  // job wheel: the sign under the cursor (u8)
+
+int64_t NowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+bool ListMode() { return g_picker.load() == kPickList; }
 
 GuestFn g_get_job2, g_get_job1, g_get_last, g_set_job2, g_set_job1, g_has, g_reset, g_wheel, g_input,
     g_preview, g_text, g_after_load;
@@ -358,6 +381,7 @@ void Wheel(Ctx& c) {
     std::lock_guard<std::mutex> lock(g_mu);
     g_pin = -1;
     g_avoid = 0;
+    g_taken_stale = true;
     if (parent && !(Rd<uint32_t>(parent + 0xE0) & 2)) {
       g_page = 0;
       if (const uint64_t m = Member(Rd<uint32_t>(parent + 0xD8)))
@@ -371,8 +395,10 @@ void Wheel(Ctx& c) {
   g_wheel(c);
 }
 
-void Refresh(Ctx& c, uint64_t wheel) {
+// Jobs held by party members: fills g_taken and returns the shown page's signs.
+uint32_t Taken(Ctx& c) {
   uint32_t mask = 0;
+  std::bitset<256> taken;
   for (uint32_t i = 0; i < 9; ++i) {
     const uint64_t m = Member(i);
     if (!m || !Call(c, kInPartyCheck, {m})) continue;
@@ -380,32 +406,67 @@ void Refresh(Ctx& c, uint64_t wheel) {
     if (!r) continue;
     for (uint32_t off : {kJob1, kJob2}) {
       const uint8_t v = Rd<uint8_t>(r + off);
-      if (v == 0xFF || (v >= kReal && !Known(v)) || PageOf(v) != g_page) continue;
-      mask |= 1u << (v % kReal);
+      if (v == 0xFF || (v >= kReal && !Known(v))) continue;
+      taken.set(v);
+      if (PageOf(v) == g_page) mask |= 1u << (v % kReal);
     }
   }
-  Wr<uint32_t>(wheel + 0x364, mask | EmptySigns());
+  {
+    std::lock_guard<std::mutex> lock(g_mu);
+    g_taken = taken;
+  }
+  g_taken_stale = false;
+  return mask;
+}
+
+void Refresh(Ctx& c, uint64_t wheel) {
+  Wr<uint32_t>(wheel + 0x364, Taken(c) | EmptySigns());
   Call(c, kWheelIcons, {wheel});
   if (const uint64_t panel = Rd<uint64_t>(wheel + 0xD0)) {  // the description box re-reads on a change
-    const uint8_t s = Rd<uint8_t>(wheel + 0x358);
+    const uint8_t s = Rd<uint8_t>(wheel + kSign);
     Wr<uint8_t>(panel + 0x3D1, s);
     Wr<uint8_t>(panel + 0x3D2, uint8_t(s - 1));
   }
   Call(c, kSendMessage, {wheel, 0x8000, 1});  // the turn sound
 }
 
+// The job after (step 1) or before (step -1) id in list order: the twelve, then added jobs by id.
+int NextJob(int id, int step) {
+  std::vector<int> all;
+  for (int i = 0; i < kReal; ++i) all.push_back(i);
+  for (int i = kReal; i <= kMaxId; ++i)
+    if (Known(i)) all.push_back(i);
+  const auto it = std::find(all.begin(), all.end(), id);
+  const int at = it == all.end() ? 0 : int(it - all.begin());
+  const int n = int(all.size());
+  return all[size_t(((at + step) % n + n) % n)];
+}
+
 void WheelInput(Ctx& c) {
+  const uint64_t wheel = c.rcx;
   const uint32_t pressed = uint32_t(c.r8), held = uint32_t(c.r9);
   if (g_log && (pressed & 0xFF)) std::fprintf(stderr, "[extra_jobs] wheel input pressed %x held %x\n", pressed, held);
+  g_seen_ms = NowMs();
+  if (g_taken_stale.load()) Taken(c);
   int step = 0;
   if (pressed & kPadUp) step = -1;
   else if (pressed & kPadDown) step = 1;
   if (step && g_pages > 1) {
-    g_page = (g_page + step + g_pages) % g_pages;
-    if (g_log) std::fprintf(stderr, "[extra_jobs] wheel page %d of %d\n", g_page + 1, g_pages);
-    Refresh(c, c.rcx);
+    if (ListMode()) {
+      // Up/Down walk through every job: turn to its sign, on its page.
+      const int next = NextJob(g_page * kReal + Rd<uint8_t>(wheel + kSign), step);
+      g_page = PageOf(uint8_t(next));
+      Wr<uint8_t>(wheel + kSign, uint8_t(next % kReal));
+      c.r8 &= ~uint64_t(kPadUp | kPadDown);
+      if (g_log) std::fprintf(stderr, "[extra_jobs] job list: job %d (page %d)\n", next, g_page + 1);
+    } else {
+      g_page = (g_page + step + g_pages) % g_pages;
+      if (g_log) std::fprintf(stderr, "[extra_jobs] wheel page %d of %d\n", g_page + 1, g_pages);
+    }
+    Refresh(c, wheel);
   }
   g_input(c);
+  g_cur = g_page * kReal + Rd<uint8_t>(wheel + kSign);
 }
 
 void Preview(Ctx& c) {
@@ -430,6 +491,7 @@ void Preview(Ctx& c) {
 std::vector<uint8_t> g_newline;
 struct About {
   std::vector<uint8_t> hint;
+  std::string suffix;
   uint64_t va = 0;
 };
 std::vector<About> g_about_cache;  // per (page * 12 + sign)
@@ -460,7 +522,9 @@ uint64_t AboutVa(int id, uint64_t original) {
   const size_t slot = size_t(id);
   if (g_about_cache.size() <= slot) g_about_cache.resize(slot + 1);
   About& a = g_about_cache[slot];
-  if (a.va && a.hint == hint) return a.va;
+  const std::string suffix =
+      ListMode() ? "" : "   Up/Down: page " + std::to_string(g_page + 1) + "/" + std::to_string(g_pages);
+  if (a.va && a.hint == hint && a.suffix == suffix) return a.va;
   std::string lines;
   if (Known(id)) {
     for (const std::string& l : J(id).about) lines += (lines.empty() ? "" : "\n") + l;
@@ -469,10 +533,10 @@ uint64_t AboutVa(int id, uint64_t original) {
   std::vector<uint8_t> out = Encode(lines);
   out.insert(out.end(), g_newline.begin(), g_newline.end());
   out.insert(out.end(), hint.begin(), hint.end());
-  const std::vector<uint8_t> page =
-      Encode("   Up/Down: page " + std::to_string(g_page + 1) + "/" + std::to_string(g_pages));
+  const std::vector<uint8_t> page = suffix.empty() ? std::vector<uint8_t>{} : Encode(suffix);
   out.insert(out.end(), page.begin(), page.end());
   a.hint = hint;
+  a.suffix = suffix;
   a.va = Serve(out);
   return a.va;
 }
@@ -491,7 +555,7 @@ void Text(Ctx& c) {
       g_text(c);
       const uint64_t va = AboutVa(g_page * kReal + int(id - kAboutText), c.rax);
       if (g_page > 0 && va) c.rax = va;
-      else if (g_page == 0 && g_pages > 1) {
+      else if (g_page == 0 && g_pages > 1 && !ListMode()) {
         // Page 1 keeps the game's description and gets the page line.
         static std::vector<std::pair<uint64_t, uint64_t>> seen;  // original -> served
         for (auto& [o, s] : seen)
@@ -620,11 +684,40 @@ void Load() {
 
 }  // namespace
 
+int PickerMode() { return g_picker.load(); }
+
+void SetPickerMode(int mode) {
+  g_picker = mode == kPickWheel ? kPickWheel : kPickList;
+  config_rows::SetIniValue("JobPicker", mode == kPickWheel ? "wheel" : "list");
+}
+
+bool HasExtraJobs() { return !g_jobs.empty(); }
+
+bool ListSnapshot(ListView& out) {
+  if (g_jobs.empty() || !ListMode() || NowMs() - g_seen_ms.load() > 300) return false;
+  out.rows.clear();
+  std::bitset<256> taken;
+  {
+    std::lock_guard<std::mutex> lock(g_mu);
+    taken = g_taken;
+  }
+  for (int i = 0; i < kReal; ++i) out.rows.push_back({i, kRealNames[i], taken[size_t(i)]});
+  for (int i = kReal; i <= kMaxId; ++i)
+    if (Known(i)) out.rows.push_back({i, J(i).name, taken[size_t(i)]});
+  out.current = g_cur.load();
+  return true;
+}
+
 void Install() {
   static bool installed = false;
   if (installed) return;
   installed = true;
   g_log = recomp::Env("EXTRA_JOBS_LOG") != nullptr;
+  {
+    const char* e = recomp::Env("JOB_PICKER");
+    const std::string v = e ? e : config_rows::IniValue("JobPicker");
+    g_picker = v == "wheel" ? kPickWheel : kPickList;
+  }
   g_owner.fill(-1);
   g_slot.fill(-1);
   g_stash.fill(0);

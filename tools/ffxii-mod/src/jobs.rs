@@ -59,6 +59,25 @@ fn ids_elsewhere(mods: &Mods, m: &str) -> std::collections::HashSet<u8> {
     out
 }
 
+/// Every added job in the mods folder, for the job wheel picture: game id, name and mod.
+fn wheel_all(mods: &Mods) -> Vec<Value> {
+    let mut out = vec![];
+    for v in mods.list() {
+        let d = std::path::PathBuf::from(v["dir"].as_str().unwrap_or(""));
+        for e in std::fs::read_dir(d.join("jobs").join("extra")).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.extension().is_none_or(|x| x != "txt") {
+                continue;
+            }
+            let Some(n) = p.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse::<u8>().ok()).filter(|n| (EXTRA_FIRST..=EXTRA_LAST).contains(n)) else { continue };
+            let name = std::fs::read_to_string(&p).unwrap_or_default().lines().next().unwrap_or("").trim().to_string();
+            out.push(json!({"game_id": n, "name": name, "mod": v["id"], "page": n / 12 + 1, "sign": n % 12}));
+        }
+    }
+    out.sort_by_key(|v| v["game_id"].as_u64());
+    out
+}
+
 /// The lowest game job id no extra job uses yet.
 fn free_extra(mods: &Mods, m: &str) -> Result<u8, String> {
     let mut used = ids_elsewhere(mods, m);
@@ -296,7 +315,7 @@ pub fn op(g: &mut Game, mods: &Mods, op: &str, a: &Value) -> Result<Value, Strin
                 json!({"slot": n, "original": JOBS[n - 1], "name": c.map(|c| c.name.as_str()).unwrap_or(JOBS[n - 1]), "job": c.map(|c| c.id.clone())})
             })
             .collect();
-        return Ok(json!({"slots": slots, "jobs": jobs.iter().map(Job::info).collect::<Vec<_>>(), "note": "A custom job either takes the place of one of the 12 jobs (replaces 1-12) or is added beside them as a new job (replaces null), shown on later job wheel pages."}));
+        return Ok(json!({"slots": slots, "jobs": jobs.iter().map(Job::info).collect::<Vec<_>>(), "wheel": wheel_all(mods), "note": "A custom job either takes the place of one of the 12 jobs (replaces 1-12) or is added beside them as a new job (replaces null), shown on later job wheel pages."}));
     }
     let m = m.ok_or(format!("{op}: 'mod' is required"))?;
     let mut bumped = None;
@@ -343,6 +362,19 @@ pub fn op(g: &mut Game, mods: &Mods, op: &str, a: &Value) -> Result<Value, Strin
             if a.get("replaces").is_some() {
                 let want = slot(&a["replaces"])?;
                 bumped = place(g, mods, m, &mut j, want)?;
+            }
+            if let Some(n) = a.get("game_id").filter(|v| !v.is_null()) {
+                let n = n.as_u64().filter(|n| (EXTRA_FIRST as u64..=EXTRA_LAST as u64).contains(n)).ok_or(format!("job_set: game_id is {EXTRA_FIRST}-{EXTRA_LAST} (page 2 sign 1 is 12)"))? as u8;
+                if j.slot.is_some() {
+                    return Err("job_set: only an added job (replaces null) has a place on the job wheel".into());
+                }
+                if ids_elsewhere(mods, m).contains(&n) || list(mods, m).iter().any(|o| o.id != j.id && o.extra == Some(n)) {
+                    return Err(format!("job_set: game job {n} is already used by another added job"));
+                }
+                if let Some(old) = j.extra.filter(|&o| o != n) {
+                    drop_extra(mods, m, old)?;
+                }
+                j.extra = Some(n);
             }
             j
         }
