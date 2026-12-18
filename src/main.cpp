@@ -83,6 +83,8 @@ void Usage() {
                "  --dof MODE        depth of field: off, story (story scenes only), subtle or on\n"
                "         [--sharpen S]\n"
                "  --sharpen S       sharpen the finished frame, S from 0 (off) to 1 (overrides the Config choice)\n"
+               "         [--shader-dedupe on|off]\n"
+               "  --shader-dedupe   reuse the driver shader when the game creates the same shader again (default on; ini ShaderDedupe)\n"
                "         [--quick] [--map HEX[:ENT]]\n"
                "  --launcher        show the launcher window (also when started with no arguments)\n"
                "  --play            start at once with the saved settings and game folder\n"
@@ -134,6 +136,7 @@ int main(int argc, char** argv) {
   bool show_launcher = argc == 1 && ffxii::launcher::ShowAtStart();
   bool play_now = false;
   if (const char* e = std::getenv("RECOMP_SSE_EXACT_FLAGS")) exact_flags = *e && *e != '0';
+  std::string shader_dedupe;  // --shader-dedupe on|off
   for (int i = 1; i < argc; i++) {
     std::string arg = argv[i];
     if (arg == "--game-dir" && i + 1 < argc) {
@@ -177,6 +180,14 @@ int main(int argc, char** argv) {
       mods_list = true;
     } else if (arg == "--settings-list") {
       settings_list = true;
+    } else if (arg == "--shader-dedupe" && i + 1 < argc) {
+      // SwARc d3d11.cpp shaderdedupe: one driver shader per distinct blob.
+      const std::string v = argv[++i];
+      if (v != "on" && v != "off") {
+        std::cerr << "--shader-dedupe takes on or off\n";
+        return 2;
+      }
+      shader_dedupe = v;
     } else if (arg == "--render-scale" && i + 1 < argc) {
       // src/render_scale.cpp: scene resolution, 0.5 to 2.0 of the screen.
       const double s = std::atof(argv[++i]);
@@ -375,6 +386,12 @@ int main(int argc, char** argv) {
     if (choice.quick) SetSwitch("FFXII_QUICK", "1");
   }
 #endif
+  // Shader dedupe (analysis/engine-perf-lane.md): on unless the flag or the ini
+  // (ShaderDedupe = 0) turns it off; FFXII_D3D_SHADER_DEDUPE, if set, wins.
+  if (!std::getenv("FFXII_D3D_SHADER_DEDUPE")) {
+    if (shader_dedupe.empty()) shader_dedupe = ffxii::config_rows::IniValue("ShaderDedupe") == "0" ? "off" : "on";
+    if (shader_dedupe == "off") SetSwitch("FFXII_D3D_SHADER_DEDUPE", "0");
+  }
   if (game_dir.empty()) {
     Usage();
     return 2;

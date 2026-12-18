@@ -1,0 +1,163 @@
+From d5babc844e312d9aede873ae70a1e146c7216b5d Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 01:25:36 -0500
+Subject: [PATCH] d3d11: shader create stats (ID_D3D_SHADER_STATS) and shader
+ dedupe (ID_D3D_SHADER_DEDUPE=0 turns it off)
+
+The game creates the same shader blob many times (a Golmore boot and
+five area loads: 3,315 creates of 243 distinct blobs). Later creates of
+the same bytes on the same device now return the kept host shader
+instead of calling the driver again.
+---
+ platforms/win32/src/win32/d3d11.cpp | 121 ++++++++++++++++++++++++++++
+ 1 file changed, 121 insertions(+)
+
+diff --git a/platforms/win32/src/win32/d3d11.cpp b/platforms/win32/src/win32/d3d11.cpp
+index 3c6a4ee..5e5a4bb 100644
+--- a/platforms/win32/src/win32/d3d11.cpp
++++ b/platforms/win32/src/win32/d3d11.cpp
+@@ -1517,6 +1517,114 @@ uint32_t CreateTexture3D(Ctx& c) {
+   return uint32_t(hr);
+ }
+ 
++// <ID>_D3D_SHADER_STATS=1: time every shader create on the host device and
++// log a summary every 64 creates, plus each create slower than
++// <ID>_D3D_SHADER_SLOW_MS (default 2) with the seconds since the first one.
++namespace shaderstats {
++struct Timer {
++  std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
++};
++inline bool On() {
++  static const bool on = [] {
++    const char* e = Env("D3D_SHADER_STATS");
++    return e && *e == '1';
++  }();
++  return on;
++}
++inline void Done(const Timer& t, uint32_t stage, const void* code, SIZE_T size) {
++  static std::mutex mu;
++  static uint64_t n[3], ns_sum[3], ns_max[3], slow;
++  static const auto first = std::chrono::steady_clock::now();
++  static const double slow_ms = [] {
++    const char* e = Env("D3D_SHADER_SLOW_MS");
++    return e ? std::atof(e) : 2.0;
++  }();
++  const auto now = std::chrono::steady_clock::now();
++  const uint64_t ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(now - t.t0).count());
++  const double at = std::chrono::duration<double>(now - first).count();
++  std::lock_guard<std::mutex> lock(mu);
++  ++n[stage];
++  ns_sum[stage] += ns;
++  ns_max[stage] = std::max(ns_max[stage], ns);
++  uint64_t h = 0;
++  if (size >= 12) std::memcpy(&h, static_cast<const uint8_t*>(code) + 4, 8);
++  if (ns >= uint64_t(slow_ms * 1e6)) {
++    ++slow;
++    std::fprintf(stderr, "[d3d11] shader slow: stage %u %016llx %zu bytes %.2f ms at %.2f s\n", stage,
++                 (unsigned long long)h, size_t(size), ns / 1e6, at);
++  }
++  const uint64_t total = n[0] + n[1] + n[2];
++  if (total % 64 == 0)
++    std::fprintf(stderr,
++                 "[d3d11] shaders at %.1f s: vs %llu %.1f ms (max %.2f), gs %llu %.1f ms (max %.2f), "
++                 "ps %llu %.1f ms (max %.2f), slow %llu\n",
++                 at, (unsigned long long)n[0], ns_sum[0] / 1e6, ns_max[0] / 1e6, (unsigned long long)n[1],
++                 ns_sum[1] / 1e6, ns_max[1] / 1e6, (unsigned long long)n[2], ns_sum[2] / 1e6,
++                 ns_max[2] / 1e6, (unsigned long long)slow);
++}
++}  // namespace shaderstats
++
++// Shader dedupe. The game creates the same shader blob many times (one Golmore
++// boot and three area loads: 2,624 creates of 231 distinct blobs), and the
++// driver pays for each create again, up to a few hundred ms during area
++// loads. The first create of a blob on a device keeps its host shader (one
++// extra host reference, so it outlives the guest's wrappers); later creates
++// of the same bytes on the same device return it (WrapDxvkKnown takes a new
++// host reference and gives back the existing wrapper, AddRef'd, or a new one).
++// <ID>_D3D_SHADER_DEDUPE=0 turns it off.
++namespace shaderdedupe {
++struct Entry {
++  ID3D11Device* device;
++  uint32_t stage;
++  std::vector<uint8_t> code;
++  IUnknown* host;
++};
++inline bool On() {
++  static const bool on = [] {
++    const char* e = Env("D3D_SHADER_DEDUPE");
++    return !(e && *e == '0');
++  }();
++  return on;
++}
++std::mutex g_mu;
++std::unordered_multimap<uint64_t, Entry> g_map;
++std::atomic<uint64_t> g_hits{0}, g_misses{0};
++inline uint64_t KeyOf(ID3D11Device* device, uint32_t stage, const void* code, SIZE_T size) {
++  uint64_t h = uint64_t(size) * 0x9E3779B97F4A7C15ull ^ (uint64_t(stage) << 56) ^ uint64_t(uintptr_t(device));
++  if (size >= 20) {
++    uint64_t a, b;
++    std::memcpy(&a, static_cast<const uint8_t*>(code) + 4, 8);
++    std::memcpy(&b, static_cast<const uint8_t*>(code) + 12, 8);
++    h ^= a * 0xC2B2AE3D27D4EB4Full ^ b;
++  }
++  return h;
++}
++// The kept host shader for these bytes, with a new reference, or null.
++IUnknown* Find(ID3D11Device* device, uint32_t stage, const void* code, SIZE_T size) {
++  std::lock_guard<std::mutex> lock(g_mu);
++  auto range = g_map.equal_range(KeyOf(device, stage, code, size));
++  for (auto it = range.first; it != range.second; ++it) {
++    const Entry& e = it->second;
++    if (e.device == device && e.stage == stage && e.code.size() == size &&
++        std::memcmp(e.code.data(), code, size) == 0) {
++      e.host->AddRef();
++      if (++g_hits % 256 == 0 && shaderstats::On())
++        std::fprintf(stderr, "[d3d11] shader dedupe: %llu creates reused, %llu created\n",
++                     (unsigned long long)g_hits.load(), (unsigned long long)g_misses.load());
++      return e.host;
++    }
++  }
++  ++g_misses;
++  return nullptr;
++}
++void Keep(ID3D11Device* device, uint32_t stage, const void* code, SIZE_T size, IUnknown* host) {
++  std::lock_guard<std::mutex> lock(g_mu);
++  host->AddRef();
++  const auto* p = static_cast<const uint8_t*>(code);
++  g_map.emplace(KeyOf(device, stage, code, size), Entry{device, stage, std::vector<uint8_t>(p, p + size), host});
++}
++}  // namespace shaderdedupe
++
+ uint32_t CreateShader(Ctx& c, uint32_t stage) {
+   gaddr out = stage == 0 ? Arg(c, 4) : stage == 1 ? Arg(c, 4) : Arg(c, 4);
+   if (!Arg(c, 1) || !Arg(c, 2) || !out) return kEInvalidArg;
+@@ -1527,6 +1635,17 @@ uint32_t CreateShader(Ctx& c, uint32_t stage) {
+   IUnknown* host = nullptr;
+   GUID iid{};
+   HRESULT hr = E_FAIL;
++  const shaderstats::Timer timer;
++  const GUID kIids[3] = {__uuidof(ID3D11VertexShader), __uuidof(ID3D11GeometryShader),
++                         __uuidof(ID3D11PixelShader)};
++  const bool dedupe = shaderdedupe::On() && !linkage && stage <= 2;
++  if (dedupe) {
++    if (IUnknown* kept = shaderdedupe::Find(device, stage, code, size)) {
++      if (shaderstats::On()) shaderstats::Done(timer, stage, code, size);
++      Wr64(out, WrapDxvkKnown(kept, kIids[stage]));
++      return 0;
++    }
++  }
+   if (stage == 0) {
+     ID3D11VertexShader* shader = nullptr;
+     hr = device->CreateVertexShader(code, size, linkage, &shader);
+@@ -1543,6 +1662,8 @@ uint32_t CreateShader(Ctx& c, uint32_t stage) {
+     host = shader;
+     iid = __uuidof(ID3D11PixelShader);
+   }
++  if (shaderstats::On() && SUCCEEDED(hr)) shaderstats::Done(timer, stage, code, size);
++  if (dedupe && SUCCEEDED(hr) && host) shaderdedupe::Keep(device, stage, code, size, host);
+   if (SUCCEEDED(hr)) passlog::OnShader(host, code, size);
+   if (SUCCEEDED(hr)) letterbox::OnShader(host, code, size);
+   if (SUCCEEDED(hr) && stage == 2) charpbr::OnShader(device, host, code, size);
+-- 
+2.51.0.windows.1
+
