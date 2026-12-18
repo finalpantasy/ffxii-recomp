@@ -316,11 +316,13 @@ void Setter(Ctx& c) {
     }
     Ret(c);
     Sync();
+    g_taken_stale = true;
     return;
   }
   c.rdx = (c.rdx & ~0xFFull) | d;
   (*Orig)(c);
   Sync();
+  g_taken_stale = true;  // the list greys a job as soon as someone takes it
 }
 
 // Routines that take a job id and index the board table: map an extra id to its slot.

@@ -15,7 +15,7 @@
 
 The job picker setting (`JobPicker = list|wheel` in `ffxii_recomp.ini`, `--job-picker list|wheel`, the Mods menu row "Job picker", and the launcher's Mods tab on a mod that adds jobs) chooses how players reach added jobs:
 
-- **List beside the wheel** (default): a panel on the right of the job wheel lists every job, the twelve first and then "Added by mods". D-pad up and down move through the whole list; the wheel turns to that job's sign and page, so its description, board preview and the game's own "Choose this license board?" keep working. Left and right still turn the wheel within its page. The panel is drawn by the Mods menu overlay (`src/mods_menu.cpp`, `JobList`) from `extra_jobs::ListSnapshot`, takes no input, and shows only while the wheel's input handler runs, so it hides under the confirm box and the board preview. Jobs held by party members are marked "taken".
+- **List beside the wheel** (default): a panel on the right of the job wheel lists every job, the twelve first and then "Added by mods". D-pad up and down move through the whole list; the wheel turns to that job's sign and page, so its description, board preview and the game's own "Choose this license board?" keep working. Left and right still turn the wheel within its page. The panel is drawn by the Mods menu overlay (`src/mods_menu.cpp`, `JobList`) from `extra_jobs::ListSnapshot`, takes no input, and shows only while the wheel's input handler runs, so it hides under the confirm box and the board preview. It follows the look of the game's own menu lists: no frame, a dark band fading in from the left with thin light edges, white text with a soft shadow, small spaced capitals for headings ("JOB", "ADDED JOBS") and the count, the white glove cursor bobbing beside the current job, and white arrows when more jobs lie above or below. Jobs held by party members are grey, as the game greys what cannot be chosen, and a job turns grey as soon as it is picked.
 - **Wheel pages**: D-pad up and down change the page; descriptions end with "Up/Down: page X/Y".
 
 The list moves the cursor by writing the wheel's sign byte (+0x358) and refreshing the icons and description box; the wheel then turns to it as it does for left and right.
@@ -51,11 +51,15 @@ A second run (same day, 40 added jobs from two mods, 52 in all):
 3. Choosing Beastmaster (id 33) wrote `21 FF 21` to Vaan's job bytes.
 4. The Mods menu showed the "Job picker" row and each mod's added jobs; switching it to wheel pages saved `JobPicker = wheel`, and D-pad down then changed the wheel page with no list. No fatal.
 
+A third run (2026-12-17, the list redrawn in the game's style):
+
+1. The list showed with the new look; Ninja, set as Ashe's second job through memory, was grey, and so was Runeblade right after Vaan picked it.
+2. Two characters on added jobs at once: Vaan on Runeblade (12) and Ashe on White Mage/Ninja (13). Each borrowed its own slot (6 and 11), the party menu named both, and Ashe's second board was the Ninja board.
+3. Licenses learned before stay learned: they are per-character bits (record +0x19C), not per board, so Ashe's learned licenses showed as learned on the Ninja board, and licenses the new board lacks stay set (their effects were not checked).
+4. Cost: in 600 field frames none of the hooked getters, setters, board users or the text getter was called; opening the main menu made 6-7 getter calls and about 600 text-getter calls (the getter is called for every menu string; it changes only job names). The hooks cost nothing measurable in play.
+5. The launcher's Mods tab showed the "Adds jobs" names and the job picker control (List beside the wheel / Wheel pages).
+
 ## Not checked
 
-- Frame-time cost of the hooks.
-- Licenses learned on a board that a new board does not contain.
-- Several characters holding different extra jobs at once.
-- The Mods menu picker row with a real pad: the dev tool's pad taps did not reach it, the keyboard did.
-- The launcher's picker control was built and compiled but not looked at. The Studio's wheel picture was checked in a screenshot (Geomancer at page 2 sign 6, Dancer at sign 2).
-- The shortened list footer hint (when the full one does not fit) was rebuilt but not looked at again.
+- The Mods menu picker row and its Back + Y shortcut with a real pad. The dev tool's pad does not reach the Mods menu (Back + Y opened the game's main menu instead); the keyboard works.
+- Battle: hook call counts were measured in the field and menus only.
