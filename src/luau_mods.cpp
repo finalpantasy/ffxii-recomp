@@ -2,7 +2,7 @@
 
 #include "luau_mods.h"
 
-#include "hook_registry.h"
+#include "hook_prof.h"
 #include "save_state.h"
 
 #include <algorithm>

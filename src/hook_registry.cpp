@@ -61,41 +61,12 @@ std::string Text() {
   return out;
 }
 
-std::atomic<bool> g_prof_on{std::getenv("FFXII_HOOKPROF") != nullptr && std::getenv("FFXII_HOOKPROF")[0] == '1'};
-thread_local uint64_t tl_orig_ns = 0;
-
-namespace {
-std::mutex g_prof_mu;
-std::map<std::pair<uint64_t, std::string>, std::unique_ptr<Prof>> g_prof;
-}  // namespace
-
-uint64_t ProfNowNs() {
-  return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                      std::chrono::steady_clock::now().time_since_epoch())
-                      .count());
-}
-
-Prof* ProfSlot(uint64_t va, const char* via) {
-  std::lock_guard<std::mutex> lock(g_prof_mu);
-  auto& p = g_prof[{va, via ? via : ""}];
-  if (!p) p = std::make_unique<Prof>();
-  return p.get();
-}
-
-void ProfReset() {
-  std::lock_guard<std::mutex> lock(g_prof_mu);
-  for (auto& [k, p] : g_prof) {
-    p->calls = 0;
-    p->total_ns = 0;
-    p->orig_ns = 0;
-  }
-}
-
 std::string ProfText() {
-  std::lock_guard<std::mutex> lock(g_prof_mu);
+  ProfTable& t = ProfAll();
+  std::lock_guard<std::mutex> lock(t.mu);
   std::string out;
   char line[320];
-  for (auto& [k, p] : g_prof) {
+  for (auto& [k, p] : t.slots) {
     const uint64_t calls = p->calls.load(), tot = p->total_ns.load(), orig = p->orig_ns.load();
     if (!calls) continue;
     // Owner: the latest record for this VA through the same runtime (two mods of one runtime on one VA merge).

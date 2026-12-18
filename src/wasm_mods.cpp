@@ -2,7 +2,7 @@
 // header include/ffxii_wasm.h.
 
 #include "wasm_mods.h"
-#include "hook_registry.h"
+#include "hook_prof.h"
 
 #include <array>
 #include <algorithm>
