@@ -139,13 +139,15 @@ int Choice(bool game_field_60, int running_fps) {
 }
 
 void SetChoice(int fps) {
-  {
-    std::lock_guard lock(g_mu);
-    g_choice = fps;
-    WriteLabel(fps);
-  }
+  ShowChoice(fps);
   SaveRate(fps);
-  std::fprintf(stderr, "[fps_menu] frame rate limit %d (applies at the next start)\n", fps);
+  std::fprintf(stderr, "[fps_menu] frame rate limit %d (applies now, saved)\n", fps);
+}
+
+void ShowChoice(int fps) {
+  std::lock_guard lock(g_mu);
+  g_choice = fps;
+  WriteLabel(fps);
 }
 
 bool IsMenuCommand(const std::string& path) {

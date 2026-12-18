@@ -594,3 +594,23 @@ ResizeBuffers keeps the count and flags. Present adds DXGI_PRESENT_ALLOW_TEARING
 (log `flip model: FLIP_DISCARD, 2 buffers, tearing on`), VSync off with interpolation, sharpening
 and the FPS overlay c6662 (120.1 fps shown, frame correct), Vulkan c6663, `FFXII_FLIP=0` c6664;
 0 FATAL.
+
+## Live rate switch (2026-12-18)
+
+Config > Graphics Settings > Frame Rate Limit now applies at once, and the dev port takes `fps [R]` (`ffxii-dev fps 120`; 30, or 60 to 1000, not saved). `--fps` and the ini still pick the start rate. `ffxii::frame_rate::RequestRate` (`src/frame_rate.h`) stores the request; the frame body 0x22A580 applies it at its start, on a body that is not a catch-up repeat (`kFrameRepeat` 0), so nothing of the game is mid-update. `ApplyRate` then:
+
+1. writes FrameLimit (+0x48) as the game reads it (1 for 60 and up, 0 for 30) and sets the frame globals: flag 0x1F82E38, B4 = round(R/30), B8 = R/30, BC = 30/R (30 fps: 0, 1, 1.0, 1.0);
+2. converts the 30 fps tables when crossing 30 <-> 60+: 0x33F020 (60 path of 0x1EDDC0) rewrites tables in .data in place and cannot be undone by arithmetic, so the first conversion is recorded byte by byte (22,274 bytes between 0x1F20530 and 0x1F264AC) and later switches swap each byte that still holds the other rate's value; bytes the game changed since are kept and counted in the log;
+3. reruns the derived setters of 0x1EDDC0 with the new globals: 0x32AE70 (decay), 0x3333D0 (0x2EC0F90), 0x337A00 (0x2EC0F80/84) and 0x2BDA90 (table 0x209E610). Before this change the boot path ran them with B4 = 2 and only then raised B4, so above 60 fps those values stayed at their 60 fps settings; the boot path now reruns them too;
+4. re-bases the phase helpers (`TickAt`, `StepAt`, `FrameAdvance60`, driver update counters and the 0x22A580 pacing clock) to the switch frame, so the first tick update falls on the first body at the new rate.
+
+The pad hooks (0x35FCA0, 0x35FF90, 0x36FDF0) are now installed at every rate; 0x36FDF0 had been installed only when the start rate was above 60. It is installed XMM-safe.
+
+Not handled: frame counts the scale hooks set before the switch keep their old-rate length until they end (an effect started at 240 fps lasts twice as long after a drop to 120; one started at 60 ends early after a raise), as the 2026-11-29 survey above expected. `--interp` is not turned on or off by a live switch. The retail help line for the row is "Set a frame rate limit." and never mentioned the next start; it is unchanged.
+
+Verified (exe from this branch, hidden and muted, 800x600 low settings, `FFXII_SPEEDLOG=1`, save 029 via `--quick`):
+
+- Save's own field map (0x215), started at 60: 60 -> 120 -> 165 -> 30 -> 60. 60 held 58-60 fps at 60.0 ticks/s; 120 reached 102-115 fps at 59.1-60.1 ticks/s; 165 reached 108-119 fps at 58.8-59.6 ticks/s and then fell to 36-55 fps with 26-35 ticks/s while the GPU was 88% busy with other work; 30 held 28-29 fps at 59.4-60.0 ticks/s (one 14 fps second); back at 60 it held 59.7-59.9 fps at 59.9-60.1 ticks/s. No FATAL (`lanes/live-fps-run/run4-live-215-golmore.log`).
+- Started at 30 in Golmore (0x1BF:2), the first 30 -> 60 switch ran 0x33F020 at run time and held 55-58 fps at 59-60 ticks/s (`run1-live-from30.log`).
+
+Not verified: a battle. Golmore, the map with foes, ran 9-21 fps at every rate (30 included) during the test, and the same map also falls from about 117 to 4-13 fps a few seconds after reaching the field at 120 fps with the unchanged base exe started at `--fps 120` (`run3-boot120-base.log`), so it says nothing about the switch. Below the cap the game slows instead of catching up (ticks/s follow fps), as before.

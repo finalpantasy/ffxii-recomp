@@ -118,6 +118,8 @@ Live game (needs a recomp started with FFXII_DEVPORT):
   find <lo> <hi> <hex> [align] guest addresses holding a byte pattern (64 max)
   key <name> [secs]            SDL key name (Return, Escape, Up, ...)
   shot <out.png> [scale]       next presented frame as PNG (scale 2 = half size)
+  fps [R]                      the running frame rate; with R (30, or 60 and up) switch
+                               live at the next frame body, game speed unchanged (not saved)
   trace <0|1>                    toggle runtime import tracing
   pause | resume | step [n]    hold the game thread at the frame limiter
   trace <path.tsv>            start all-entry tracing after the game is ready
@@ -809,6 +811,8 @@ fn main() {
                     }
                     r => r,
                 },
+
+                "fps" => c.req(&format!("fps {}", args.join(" ")).trim_end().to_string(), None),
                 "tp" => (|| -> Result<String, String> {
                     let n =
                         |i: usize, w: &str| need(i, w).parse::<f64>().map_err(|e| e.to_string());
