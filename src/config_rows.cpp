@@ -1808,6 +1808,7 @@ void ApplyIni() {
   }
   if (!Env("FFXII_QUICK") && IniGet("QuickStart") == "1") put("FFXII_QUICK", "1");
   if (!Env("FFXII_D3D_NO_LETTERBOX") && IniGet("CinemaBars") == "0") put("FFXII_D3D_NO_LETTERBOX", "1");
+  if (!Env("FFXII_D3D_HD_TEXT") && IniGet("HdText") == "1") put("FFXII_D3D_HD_TEXT", "1");
   // Frame interpolation blends 60 Hz game frames; it is not made for the native high rates.
   if (!Env("FFXII_D3D_INTERP") && IniGet("Interpolation") == "1") {
     const char* fps = Env("FFXII_FPS");

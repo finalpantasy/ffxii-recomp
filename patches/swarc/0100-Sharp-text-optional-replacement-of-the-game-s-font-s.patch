@@ -1,0 +1,184 @@
+From 90cc8af783cfc3b146bd3b41c9ab30a1f83b9b45 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 00:00:17 -0500
+Subject: [PATCH] Sharp text: optional replacement of the game's font shader
+ (<ID>_D3D_HD_TEXT)
+
+Catmull-Rom sampling of the A8 font atlas with a coverage gain when glyphs are
+magnified, otherwise identical to the shader it replaces. Off by default.
+---
+ platforms/win32/src/win32/d3d11.cpp | 136 ++++++++++++++++++++++++++++
+ 1 file changed, 136 insertions(+)
+
+diff --git a/platforms/win32/src/win32/d3d11.cpp b/platforms/win32/src/win32/d3d11.cpp
+index 3c6a4ee..cd21c69 100644
+--- a/platforms/win32/src/win32/d3d11.cpp
++++ b/platforms/win32/src/win32/d3d11.cpp
+@@ -929,6 +929,7 @@ void Dump() {
+ // shader also draws the zero-width side strips, which stay.
+ }  // namespace
+ int g_no_letterbox = -1;  // -1: the environment decides
++int g_hd_text = -1;       // -1: the environment decides
+ // <ID>_D3D_HIDE_UI=1, or recomp::hle::g_hide_ui (the model viewer): skip the 2D HUD drawn over the
+ // finished frame (draws with the 2D vertex shader FC8DBDDC3FA2F656, except its two scene-pass uses).
+ int g_hide_ui = -1;  // -1: the environment decides
+@@ -1272,6 +1273,135 @@ bool Draw(gaddr ctx, uint32_t count, uint32_t start, int32_t base) {
+ }
+ }  // namespace subtitles
+ 
++// <ID>_D3D_HD_TEXT=1 (live: recomp::hle::g_hd_text): redraw the game's bitmap
++// glyphs with a sharper reconstruction. The text pixel shaders sample a
++// one-channel font atlas; above 1:1 magnification the replacement resamples it
++// with Catmull-Rom and steepens the coverage edge by the magnification, so
++// glyphs stay crisp at any output size without new font files.
++// <ID>_D3D_TEXTLOG=1 logs each (shader, one- or two-channel texture) pair once.
++namespace hdtext {
++struct Kind { uint64_t hash; const char* entry; };
++// The font shader: vertex colour (TEXCOORD0) times the A8 atlas's alpha at
++// TEXCOORD1, written to two targets.
++constexpr Kind kKinds[] = {{0x6432F4EC7235857Eull, "font"}};
++constexpr char kSrc[] = R"(
++Texture2D t0 : register(t0);
++SamplerState s0 : register(s0);
++struct In { float4 pos : SV_POSITION; float4 col : TEXCOORD0; float2 uv : TEXCOORD1; };
++struct Out { float4 c : SV_TARGET0; float4 a : SV_TARGET1; };
++float coverage(float2 uv) {
++  float2 size;
++  t0.GetDimensions(size.x, size.y);
++  float2 px = uv * size;
++  float mag = 1.0 / max(max(length(ddx(px)), length(ddy(px))), 1e-4);
++  float plain = t0.Sample(s0, uv).a;
++  if (mag < 1.15) return plain;
++  float2 base = floor(px - 0.5) + 0.5, f = px - base;
++  float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
++  float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
++  float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
++  float2 w3 = f * f * (-0.5 + 0.5 * f);
++  float2 w12 = w1 + w2;
++  float2 p0 = (base - 1.0) / size, p3 = (base + 2.0) / size, p12 = (base + w2 / w12) / size;
++  float2 g0 = ddx(uv), g1 = ddy(uv);
++  float c = 0;
++  c += t0.SampleGrad(s0, float2(p0.x, p0.y), g0, g1).a * w0.x * w0.y;
++  c += t0.SampleGrad(s0, float2(p12.x, p0.y), g0, g1).a * w12.x * w0.y;
++  c += t0.SampleGrad(s0, float2(p3.x, p0.y), g0, g1).a * w3.x * w0.y;
++  c += t0.SampleGrad(s0, float2(p0.x, p12.y), g0, g1).a * w0.x * w12.y;
++  c += t0.SampleGrad(s0, float2(p12.x, p12.y), g0, g1).a * w12.x * w12.y;
++  c += t0.SampleGrad(s0, float2(p3.x, p12.y), g0, g1).a * w3.x * w12.y;
++  c += t0.SampleGrad(s0, float2(p0.x, p3.y), g0, g1).a * w0.x * w3.y;
++  c += t0.SampleGrad(s0, float2(p12.x, p3.y), g0, g1).a * w12.x * w3.y;
++  c += t0.SampleGrad(s0, float2(p3.x, p3.y), g0, g1).a * w3.x * w3.y;
++  float gain = clamp(mag * 0.9, 1.0, 2.4);
++  return saturate((c - 0.5) * gain + 0.5);
++}
++Out font(In i) {
++  Out o;
++  float a = saturate(coverage(i.uv) * i.col.a);
++  o.c = float4(saturate(i.col.rgb), a);
++  o.a = a.xxxx;
++  return o;
++}
++)";
++std::mutex g_mu;
++std::unordered_map<const void*, ID3D11PixelShader*> g_replace;  // host text shader -> ours
++std::unordered_map<const void*, uint64_t> g_hashes;             // TEXTLOG only
++bool Logging() {
++  static const bool v = Env("D3D_TEXTLOG") != nullptr;
++  return v;
++}
++bool On() {
++  static const bool env = [] {
++    const char* e = Env("D3D_HD_TEXT");
++    return e && *e && *e != '0';
++  }();
++  const int live = recomp::hle::g_hd_text;
++  return live >= 0 ? live != 0 : env;
++}
++void OnShader(ID3D11Device* device, const void* host, const void* code, size_t size) {
++  if (!host || size < 20) return;
++  uint64_t h;
++  std::memcpy(&h, static_cast<const uint8_t*>(code) + 4, 8);
++  if (Logging()) {
++    std::lock_guard<std::mutex> lock(g_mu);
++    g_hashes[host] = h;
++  }
++  for (const Kind& k : kKinds) {
++    if (k.hash != h) continue;
++    static HMODULE lib = LoadLibraryA("d3dcompiler_47.dll");
++    auto compile = lib ? reinterpret_cast<subtitles::PD3DCompile>(GetProcAddress(lib, "D3DCompile")) : nullptr;
++    if (!compile) return;
++    ID3DBlob *blob = nullptr, *msgs = nullptr;
++    HRESULT hr = compile(kSrc, sizeof kSrc - 1, "hdtext", nullptr, nullptr, k.entry, "ps_5_0", 1u << 15, 0, &blob, &msgs);
++    ID3D11PixelShader* ps = nullptr;
++    if (SUCCEEDED(hr) && blob) device->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &ps);
++    else WarnF("[hdtext] D3DCompile %s failed: %s\n", k.entry, msgs ? static_cast<const char*>(msgs->GetBufferPointer()) : "");
++    if (blob) blob->Release();
++    if (msgs) msgs->Release();
++    std::lock_guard<std::mutex> lock(g_mu);
++    if (ps) g_replace[host] = ps;
++    else g_replace.erase(host);
++  }
++}
++// The shader to draw with instead of `ps` when it is a text draw, else null.
++ID3D11PixelShader* Pick(const void* ps, ID3D11ShaderResourceView* srv) {
++  const bool on = On(), log = Logging();
++  if ((!on && !log) || !srv) return nullptr;
++  ID3D11PixelShader* ours = nullptr;
++  uint64_t hash = 0;
++  {
++    std::lock_guard<std::mutex> lock(g_mu);
++    if (auto it = g_replace.find(ps); it != g_replace.end()) ours = it->second;
++    if (log)
++      if (auto it = g_hashes.find(ps); it != g_hashes.end()) hash = it->second;
++  }
++  if (!ours && !log) return nullptr;
++  ID3D11Resource* res = nullptr;
++  srv->GetResource(&res);
++  if (!res) return nullptr;
++  ID3D11Texture2D* tex = nullptr;
++  D3D11_TEXTURE2D_DESC d{};
++  if (SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&tex))) && tex) {
++    tex->GetDesc(&d);
++    tex->Release();
++  }
++  res->Release();
++  const bool mono = d.Format == DXGI_FORMAT_R8_UNORM || d.Format == DXGI_FORMAT_A8_UNORM ||
++                    d.Format == DXGI_FORMAT_R8_TYPELESS || d.Format == DXGI_FORMAT_R8G8_UNORM;
++  if (log && mono) {
++    static std::set<std::pair<uint64_t, uint64_t>> seen;
++    std::lock_guard<std::mutex> lock(g_mu);
++    if (seen.insert({hash, (uint64_t(d.Width) << 32) | d.Height}).second)
++      WarnF("[hdtext] ps %016llx draws %ux%u format %d%s\n", static_cast<unsigned long long>(hash), d.Width,
++            d.Height, int(d.Format), ours ? " (replaced)" : "");
++  }
++  // Font atlases are wide one-channel textures.
++  return on && ours && mono && d.Width >= 512 && d.Height >= 32 ? ours : nullptr;
++}
++}  // namespace hdtext
++
+ // <ID>_D3D_SHADOW_SCALE=k (0.5-4): render the game's shadow atlas at k times
+ // its size. Matches 2D textures shaped like that atlas (width 3x height,
+ // height 512/768/1024/2048, render-target or depth, one mip, one layer, one
+@@ -1547,6 +1677,7 @@ uint32_t CreateShader(Ctx& c, uint32_t stage) {
+   if (SUCCEEDED(hr)) letterbox::OnShader(host, code, size);
+   if (SUCCEEDED(hr) && stage == 2) charpbr::OnShader(device, host, code, size);
+   if (SUCCEEDED(hr) && stage == 2) subtitles::OnShader(device, host, code, size);
++  if (SUCCEEDED(hr) && stage == 2) hdtext::OnShader(device, host, code, size);
+   // <ID>_D3D_DUMP_SHADERS=1: write each new shader blob to sh-<stage>-<hash>.dxbc.
+   static const bool dump = [] {
+     const char* e = Env("D3D_DUMP_SHADERS");
+@@ -2657,7 +2788,12 @@ void CheckWorkSize(const char* method, const Ctx& c, int nargs, uint64_t limit)
+     if (#method[4] == 'I' && !#method[11] &&                                          \
+         subtitles::Draw(Arg(c, 0), uint32_t(Arg(c, 1)), uint32_t(Arg(c, 2)), int32_t(Arg(c, 3)))) \
+       return 0;                                                                          \
++    ID3D11PixelShader* hd = hdtext::Pick(letterbox::g_ps, subtitles::g_srv0);            \
++    if (hd) Rec(Arg(c, 0), &ID3D11DeviceContext::PSSetShader, hd, nullptr, 0u);          \
+     RecCall(Arg(c, 0), &ID3D11DeviceContext::method) args;                                \
++    if (hd)                                                                              \
++      Rec(Arg(c, 0), &ID3D11DeviceContext::PSSetShader,                                  \
++          static_cast<ID3D11PixelShader*>(const_cast<void*>(letterbox::g_ps)), nullptr, 0u); \
+     return 0;                                                                              \
+   }
+ D3D11_CHECKED_CONTEXT(DrawIndexed, D3dDrawIndexed, 1, 1u << 24,
+-- 
+2.51.0.windows.1
+

@@ -201,6 +201,8 @@ struct Options {
   bool camera_revise = true;
   float render_scale = 1.0f, sharpen = 0.0f, fov = 1.0f;
   bool cinema_bars = true;
+  bool hd_text = false;
+  int battery = 0;  // 0 auto, 1 on, 2 off
   bool interp = false, overlay = false, card = false, quick = false, show_launcher = true;
   int icons = 0;  // ffxii::button_icons::Set
   int keys = 1;  // 1 recommended, 0 original, -1 own
@@ -286,6 +288,8 @@ void Load(Options& o) {
   o.render_scale = IniFloat("RenderScale", 1.0f);
   o.sharpen = IniFloat("Sharpen", 0.0f);
   o.fov = IniFloat("FieldOfView", 1.0f);
+  o.hd_text = config_rows::IniValue("HdText") == "1";
+  { const std::string b = config_rows::IniValue("BatterySaver"); o.battery = b == "on" ? 1 : b == "off" ? 2 : 0; }
   const int ss = std::atoi(config_rows::IniValue("ShadowSharpness").c_str());
   for (int i = 0; i < 4; i++)
     if (kSharpOrder[i] == ss) o.sharp = i;
@@ -336,6 +340,8 @@ void Save(Options& o) {
   SetIniValue("RenderScale", Num(o.render_scale));
   SetIniValue("Sharpen", Num(o.sharpen));
   SetIniValue("FieldOfView", Num(o.fov));
+  SetIniValue("HdText", o.hd_text ? "1" : "0");
+  SetIniValue("BatterySaver", o.battery == 1 ? "on" : o.battery == 2 ? "off" : "auto");
   SetIniValue("Interpolation", o.interp ? "1" : "0");
   SetIniValue("FpsOverlay", o.overlay ? "1" : "0");
   SetIniValue("CinemaBars", o.cinema_bars ? "1" : "0");
@@ -1150,6 +1156,7 @@ void Toast(const std::string& text) {
 constexpr const char* kModeShort[] = {"Borderless", "Fullscreen", "Windowed"};
 constexpr const char* kVsyncNames[] = {"Off", "On", "Adaptive"};
 constexpr const char* kRendererShort[] = {"Direct3D 11", "Vulkan"};
+const char* const kBatteryNames[] = {"Auto", "On", "Off"};
 constexpr const char* kHdaoShort[] = {"Off", "Half", "Full"};
 constexpr const char* kDecideShort[] = {"Circle (Japan)", "Cross (West)"};
 constexpr const char* kPostAaShort[] = {"FXAA", "SMAA"};
@@ -1202,6 +1209,12 @@ void PageDisplay(Options& o) {
   EndRow();
   BeginRow("Story scene black bars", "The bars over the top and bottom of cutscenes.");
   Toggle("##bars", &o.cinema_bars);
+  EndRow();
+  BeginRow("Sharp text", "Crisper letters above 1080p.");
+  Toggle("##hdtext", &o.hd_text);
+  EndRow();
+  BeginRow("Battery saver", "30 fps and low effects on battery.");
+  Segmented("battery", &o.battery, kBatteryNames);
   EndRow(false);
   EndCard();
 

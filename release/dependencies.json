@@ -16,12 +16,12 @@
       "kind": "git-fork",
       "upstream_url": "https://github.com/JTM-rootstorm/SwARc.git",
       "upstream_base": "9170ecc1ebea55ef48a0a7b9c10882711dd3c213",
-      "required_head": "c3f9f14d7e9f2c9758006f40474390c39371edc9",
-      "commits_after_base": 86,
+      "required_head": "72c5fcaf083d25e05e3853ff55eb70ed854acc11",
+      "commits_after_base": 88,
       "patch_directory": "patches/swarc",
-      "patch_count": 86,
-      "last_patch": "0086-xmm-safe-entry-hooks.patch",
-      "patched_tree": "6161a2d4771772a6229b815b2ee3d1b101274443",
+      "patch_count": 88,
+      "last_patch": "0101-D3D-interpolation-FFXII_D3D_INTERP-0-means-off-for-b.patch",
+      "patched_tree": "daccf25b0c9ea29415b52a7a5251ed3647a0667f",
       "publication_required": false
     },
     "wasmtime": {
