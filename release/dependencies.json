@@ -16,12 +16,12 @@
       "kind": "git-fork",
       "upstream_url": "https://github.com/JTM-rootstorm/SwARc.git",
       "upstream_base": "9170ecc1ebea55ef48a0a7b9c10882711dd3c213",
-      "required_head": "c3f9f14d7e9f2c9758006f40474390c39371edc9",
-      "commits_after_base": 86,
+      "required_head": "31a3ffe58fbd3e0a8cea1d4dc393601f9293bdb4",
+      "commits_after_base": 87,
       "patch_directory": "patches/swarc",
-      "patch_count": 86,
-      "last_patch": "0086-xmm-safe-entry-hooks.patch",
-      "patched_tree": "6161a2d4771772a6229b815b2ee3d1b101274443",
+      "patch_count": 87,
+      "last_patch": "0120-guest-clock-hook.patch",
+      "patched_tree": "52f4e64b11ae4283378ae6f674cb799a150f4f08",
       "publication_required": false
     },
     "wasmtime": {

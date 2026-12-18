@@ -1,0 +1,161 @@
+From 31a3ffe58fbd3e0a8cea1d4dc393601f9293bdb4 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 00:45:45 -0500
+Subject: [PATCH] Guest clock hook: x86/guest_clock.h lets a project make the
+ guest's time virtual
+
+---
+ platforms/win32/src/win32/kernel32.cpp  | 24 ++++++++++++++++++++----
+ platforms/win32/src/win32/ucrt_time.cpp |  4 +++-
+ src/x86/dispatch.cpp                    |  5 +++++
+ src/x86/guest_clock.h                   | 11 +++++++++++
+ 4 files changed, 39 insertions(+), 5 deletions(-)
+ create mode 100644 src/x86/guest_clock.h
+
+diff --git a/platforms/win32/src/win32/kernel32.cpp b/platforms/win32/src/win32/kernel32.cpp
+index f8f4079..826efd7 100644
+--- a/platforms/win32/src/win32/kernel32.cpp
++++ b/platforms/win32/src/win32/kernel32.cpp
+@@ -21,6 +21,7 @@
+ #include "win32/srw.h"
+ #include "win32/kernel32_state.h"
+ #include "win32/win32.h"
++#include "x86/guest_clock.h"
+ 
+ namespace recomp {
+ 
+@@ -43,8 +44,21 @@ GuestHeap* NewHeap(uint32_t initial, uint32_t max) {
+ 
+ }  // namespace
+ 
++// Virtual unix time (x86/guest_clock.h), or false for the host clocks.
++static bool VirtualNs(uint64_t* ns) { return g_guest_clock && g_guest_clock(ns); }
++
++static std::chrono::system_clock::time_point SystemNow() {
++  using namespace std::chrono;
++  uint64_t v;
++  if (VirtualNs(&v))
++    return system_clock::time_point(duration_cast<system_clock::duration>(nanoseconds(v)));
++  return system_clock::now();
++}
++
+ uint64_t PerfCounter() {
+   using namespace std::chrono;
++  uint64_t v;
++  if (VirtualNs(&v)) return v / 100;
+   return uint64_t(duration_cast<nanoseconds>(steady_clock::now() - g_start).count() / 100);
+ }
+ 
+@@ -62,6 +76,8 @@ uint64_t HeapSizeProcess(gaddr p) { return g_process_heap->Size(p); }
+ 
+ uint32_t TickCount() {
+   using namespace std::chrono;
++  uint64_t v;
++  if (VirtualNs(&v)) return uint32_t(v / 1000000);
+   return uint32_t(duration_cast<milliseconds>(steady_clock::now() - g_start).count());
+ }
+ 
+@@ -1302,14 +1318,14 @@ HLE64("kernel32.dll", QueryPerformanceCounter, 1) {
+ 
+ HLE64("kernel32.dll", GetSystemTimeAsFileTime, 1) {
+   using namespace std::chrono;
+-  auto ns = duration_cast<nanoseconds>(system_clock::now().time_since_epoch()).count();
++  auto ns = duration_cast<nanoseconds>(SystemNow().time_since_epoch()).count();
+   Wr64(Arg(c, 0), uint64_t(ns / 100) + kFileTimeUnixEpoch);
+   return 0;
+ }
+ 
+ HLE64("kernel32.dll", GetSystemTime, 1) {
+   using namespace std::chrono;
+-  auto now = system_clock::now();
++  auto now = SystemNow();
+   std::time_t tt = system_clock::to_time_t(now);
+   std::tm t{};
+   gmtime_r(&tt, &t);
+@@ -1320,7 +1336,7 @@ HLE64("kernel32.dll", GetSystemTime, 1) {
+ 
+ HLE64("kernel32.dll", GetLocalTime, 1) {
+   using namespace std::chrono;
+-  auto now = system_clock::now();
++  auto now = SystemNow();
+   std::time_t tt = system_clock::to_time_t(now);
+   std::tm t{};
+   localtime_r(&tt, &t);
+@@ -1334,7 +1350,7 @@ HLE64("kernel32.dll", GetLocalTime, 1) {
+ // now, though not across a DST change while it runs.
+ HLE("kernel32.dll", GetTimeZoneInformation, 1) {
+   uint32_t tzi = Arg(c, 0);
+-  std::time_t now = std::time(nullptr);
++  std::time_t now = std::chrono::system_clock::to_time_t(SystemNow());
+   std::tm t{};
+   localtime_r(&now, &t);
+   std::memset(GPtr(tzi), 0, 172);
+diff --git a/platforms/win32/src/win32/ucrt_time.cpp b/platforms/win32/src/win32/ucrt_time.cpp
+index c4b83bf..05878ac 100644
+--- a/platforms/win32/src/win32/ucrt_time.cpp
++++ b/platforms/win32/src/win32/ucrt_time.cpp
+@@ -15,6 +15,7 @@
+ #include "win32/hle.h"
+ #include "win32/kernel32_state.h"
+ #include "win32/ucrt.h"
++#include "x86/guest_clock.h"
+ #include "x86/runtime.h"
+ 
+ namespace recomp::hle {
+@@ -104,7 +105,8 @@ HLE64("ucrtbase.dll", clock, kCdecl) {
+ }
+ 
+ HLE64("ucrtbase.dll", _time64, kCdecl) {
+-  int64_t t = int64_t(std::time(nullptr));
++  uint64_t v;
++  int64_t t = g_guest_clock && g_guest_clock(&v) ? int64_t(v / 1000000000) : int64_t(std::time(nullptr));
+   if (Arg(c, 0)) Wr64(Arg(c, 0), uint64_t(t));
+   return uint64_t(t);
+ }
+diff --git a/src/x86/dispatch.cpp b/src/x86/dispatch.cpp
+index f772232..260550a 100644
+--- a/src/x86/dispatch.cpp
++++ b/src/x86/dispatch.cpp
+@@ -35,6 +35,7 @@
+ #include "x86/hle.h"
+ #include "x86/lifted.h"
+ #include "x86/probe_hook.h"
++#include "x86/guest_clock.h"
+ #include "x86/runtime.h"
+ 
+ namespace recomp {
+@@ -715,10 +716,14 @@ void Cpuid(Ctx& c) {
+ // A 3 GHz TSC. Games time it against QueryPerformanceCounter to measure
+ // the CPU and pick detail settings from tables of the era's machines, so
+ // it must not read slower than the fastest of those.
++bool (*g_guest_clock)(uint64_t* unix_ns) = nullptr;
++
+ uint64_t Rdtsc(Ctx& c) {
+   (void)c;
+   using namespace std::chrono;
+   static_assert(kTscHz == 3000000000);
++  uint64_t v;
++  if (g_guest_clock && g_guest_clock(&v)) return 3 * v;
+   return 3 * uint64_t(
+       duration_cast<nanoseconds>(steady_clock::now().time_since_epoch())
+           .count());
+diff --git a/src/x86/guest_clock.h b/src/x86/guest_clock.h
+new file mode 100644
+index 0000000..140f559
+--- /dev/null
++++ b/src/x86/guest_clock.h
+@@ -0,0 +1,11 @@
++// Optional replacement for every clock the guest can read. A project sets
++// g_guest_clock to make one thread's (usually the simulation thread's) time
++// deterministic; null, or a false return, keeps the host clocks.
++#pragma once
++#include <cstdint>
++
++namespace recomp {
++// Writes nanoseconds since the Unix epoch of the virtual time and returns
++// true when the calling thread's guest time is virtual.
++extern bool (*g_guest_clock)(uint64_t* unix_ns);
++}  // namespace recomp
+-- 
+2.51.0.windows.1
+

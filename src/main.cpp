@@ -15,6 +15,7 @@
 #include "quickstart.h"
 #include "retail_fixes.h"
 #include "button_icons.h"
+#include "determinism.h"
 #include "config_rows.h"
 #include "mods_menu.h"
 #include "launcher.h"
@@ -88,6 +89,10 @@ void Usage() {
                "  --play            start at once with the saved settings and game folder\n"
                "  --retail-fixes on|off  fixes for bugs of the original game (Config > Bug Fixes); --no-retail-fixes = off\n"
                "  --button-icons SET  controller button pictures: xbox, playstation or nintendo (Config > Button Icons)\n"
+               "  --deterministic   60 fps with a virtual game clock and fixed RNG seeds from the sync point\n"
+               "  --record FILE     write the pad input of each simulation tick (implies --deterministic)\n"
+               "  --replay FILE     play a recording back and exit at its end (implies --deterministic)\n"
+               "  --state-log FILE  write party, foe and RNG state per tick (--record-ticks N stops after N)\n"
                "  --quick           skip the boot movies and go straight from the title into the newest save\n"
                "  --map HEX[:ENT]   with --quick, load that save into map HEX at entrance ENT (e.g. 1BF:2)\n"
                "         [--fov K]\n"
@@ -331,6 +336,12 @@ int main(int argc, char** argv) {
       SetSwitch("FFXII_RENDERER", renderer);
     } else if (arg == "--dxvk-dir" && i + 1 < argc) {
       SetSwitch("FFXII_DXVK_DIR", argv[++i]);
+    } else if (arg == "--deterministic") {
+      SetSwitch("FFXII_DETERMINISTIC", "1");
+    } else if ((arg == "--record" || arg == "--replay" || arg == "--state-log" || arg == "--record-ticks") && i + 1 < argc) {
+      // src/determinism.cpp.
+      SetSwitch(arg == "--record" ? "FFXII_RECORD" : arg == "--replay" ? "FFXII_REPLAY"
+                : arg == "--state-log" ? "FFXII_STATE_LOG" : "FFXII_RECORD_TICKS", argv[++i]);
     } else if (arg == "--fps" && i + 1 < argc) {
       // src/frame_rate.cpp reads FFXII_FPS: updates per second.
       const int fps = std::atoi(argv[++i]);
@@ -434,6 +445,7 @@ int main(int argc, char** argv) {
     ffxii::luau::SetSettingsHandlers(&ffxii::settings::Read, &ffxii::settings::Write);
     if (!ffxii::settings::Install()) std::exit(1);
     ffxii::save::Install();
+    ffxii::determinism::Install();
     ffxii::entry_trace::Install();
     ffxii::overrides::Install();
     ffxii::retail_fixes::Install();

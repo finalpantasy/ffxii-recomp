@@ -42,6 +42,14 @@ The recomp side builds with the normal CMake build (`src/dev_server.cpp`).
 The `key` and `shot` requests need the SwARc patch
 `patches/swarc/0048-Win32-dev-keys-and-on-demand-frame-dumps.patch`.
 
+## Replay regression check
+
+Record once (`ffxii_recomp --quick --record session.rec --record-ticks 7200`),
+then `ffxii-dev replay-check --replay session.rec --exe-a <old> --exe-b <new>
+--data <save folder> --game <game dir> --out <dir>` replays it on both builds
+(one exe twice without `--exe-b`) and prints the first differing tick and
+fields. Details: `analysis/determinism.md`.
+
 ## Commands
 
 ```

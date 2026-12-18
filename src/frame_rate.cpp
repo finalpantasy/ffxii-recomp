@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "direct_hooks.h"
+#include "determinism.h"
 #include "quickstart.h"
 #include "guest_globals.h"
 #include "../audio/movie_channel_map.h"
@@ -1687,6 +1688,7 @@ void f_0022A580(::recomp::Ctx& c) {
       g_tick_now = TickAt(frames);
     ++frames;
   }
+  ::ffxii::determinism::BeginBody();
   ++g_frame_no;
   TraceInput("pace", 0);
   InstallPadUpdateHook();
@@ -1758,6 +1760,7 @@ void f_0022B8C0(::recomp::Ctx& c) {
 // log each distinct callback with its count.
 void f_00248030(::recomp::Ctx& c) {
   if (::ffxii::direct::Enter<0x00248030>(c)) return;
+  ::ffxii::determinism::TaskRun(c);
   static const char* e = recomp::Env("TASKS");
   if (e) {
     static std::map<uint64_t, int> calls;

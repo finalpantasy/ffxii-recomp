@@ -24,6 +24,7 @@ mod bench;
 mod sheet;
 mod walk;
 mod viewer;
+mod replaycheck;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -127,6 +128,10 @@ Process:
                                --secs; forces low settings at 800x600 unless keep
   stop                         kill the recomp this port's launch started (by PID)
   mcp                          MCP server on stdio (tools game_*)
+
+Replays:
+  replay-check ... | replay-diff <a.state> <b.state> [--strict]
+                               see analysis/determinism.md
 
 Launch defaults come from FFXII_DEV_EXE, FFXII_GAME_DIR, FFXII_DEV_GHOST
 (default ~/.claude/skills/ghost-godot/ghost_launch.py), FFXII_DEV_PATH (prepended
@@ -684,6 +689,8 @@ fn main() {
 
     let result: Result<String, String> = match cmd.as_str() {
         "bars" => analysis::bars(&args),
+        "replay-check" => replaycheck::run(&args),
+        "replay-diff" if args.len() == 2 || (args.len() == 3 && args[2] == "--strict") => replaycheck::report(args[0].as_ref(), args[1].as_ref(), args.len() == 3),
         "texpack" => texpack::run(&args),
         "pbrmaps" => pbrmaps::run(&args),
         "texmap" => texmap::run_p(port, &args),
