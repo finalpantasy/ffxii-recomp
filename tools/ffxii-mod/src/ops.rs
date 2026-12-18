@@ -24,24 +24,24 @@ impl Ctx {
     pub fn game_mut(&mut self) -> Result<&mut Game, String> {
         self.game()
     }
-    fn data(&mut self) -> Result<&crate::gamedata::Data, String> {
+    pub(crate) fn data(&mut self) -> Result<&crate::gamedata::Data, String> {
         if self.data.is_none() {
             let d = crate::gamedata::Data::load(self.game()?)?;
             self.data = Some(d);
         }
         Ok(self.data.as_ref().unwrap())
     }
-    fn game_data(&mut self) -> Result<(&mut Game, &crate::gamedata::Data), String> {
+    pub(crate) fn game_data(&mut self) -> Result<(&mut Game, &crate::gamedata::Data), String> {
         self.data()?;
         Ok((self.game.as_mut().unwrap(), self.data.as_ref().unwrap()))
     }
-    fn game(&mut self) -> Result<&mut Game, String> {
+    pub(crate) fn game(&mut self) -> Result<&mut Game, String> {
         if self.game.is_none() {
             self.game = Some(Game::open(&self.vbf_path)?);
         }
         Ok(self.game.as_mut().unwrap())
     }
-    fn mods(&self) -> Result<Mods, String> {
+    pub(crate) fn mods(&self) -> Result<Mods, String> {
         Mods::locate(self.mods_arg.as_deref(), &self.vbf_path)
     }
 }
@@ -73,7 +73,11 @@ pub fn catalog() -> Vec<(&'static str, &'static str, Value)> {
         ("equip_optimize", "Equip characters from their inventory and licenses for a goal (damage, balanced, defense, magick, evade, hp, speed), meeting needs {immune:[statuses], resist:[elements], boost:[elements]} first. Damage uses the game's formula per weapon type against foe_defense/foe_magick_resist. Preview unless write=true (backs the save up first).", s(json!({"save": str_("save path"), "goal": str_("damage, balanced, defense, magick, evade, hp or speed"), "characters": arr("characters (default: the party)"), "needs": json!({"type": "object"}), "foe_defense": json!({"type": "number"}), "foe_magick_resist": json!({"type": "number"}), "write": json!({"type": "boolean"})}), &["save"])),
         ("boards_list", "The twelve license boards (one per job) with how many licenses each holds.", s(json!({"mod": str_("mod id (optional: show its edited boards)")}), &[])),
         ("board_show", "One license board as cells {x, y, license, name, cost} on a 24x24 grid, from the mod if it edits the board, else from the game.", s(json!({"board": json!({"type": "integer", "description": "1-12 or a job name"}), "mod": str_("mod id (optional)")}), &["board"])),
-        ("board_edit", "Edit a license board in a mod: moves [{from:[x,y], to:[x,y]}] swap two cells (an empty target is a move), set [{x, y, license}] places a license (id, name or null to clear). Writes the whole board file; reports licenses cut off from the rest.", s(json!({"mod": str_("mod id"), "board": json!({"type": "integer"}), "moves": json!({"type": "array"}), "set": json!({"type": "array"})}), &["mod", "board"])),
+        ("board_edit", "Edit a license board in a mod: moves [{from:[x,y], to:[x,y]}] swap two cells (an empty target is a move), set [{x, y, license}] places a license (id, name or null to clear). Writes the whole board file; reports licenses cut off from the rest.", s(json!({"mod": str_("mod id"), "board": json!({"type": "integer"}), "job": str_("custom job id, instead of board"), "moves": json!({"type": "array"}), "set": json!({"type": "array"})}), &["mod"])),
+        ("jobs_list", "The 12 job slots, the custom jobs in a mod, and every added job on the job wheel (wheel: game_id, name, mod, page, sign). A custom job either takes a slot or is added beside the 12 as game job 12-119.", s(json!({"mod": str_("mod id")}), &[])),
+        ("job_new", "Make a custom job in a mod: a name (up to 20 characters), a start board (from: blank, one of the 12 jobs, or another custom job) and the job it replaces (1-12, a job name, or none to add it beside the 12 as a new job on a later job wheel page). Edit its board with board_edit job=<id>.", s(json!({"mod": str_("mod id (created if missing)"), "name": str_("job name"), "description": str_("up to two lines for the job wheel; default the start job's"), "from": str_("blank, a job name or 1-12; default the replaced job"), "replaces": str_("job it replaces, or none")}), &["mod", "name"])),
+        ("job_set", "Rename a custom job, change its job wheel description, change which of the 12 jobs it replaces (none adds it beside them as a new job and restores the original), or move an added job on the job wheel (game_id 12-119: page = id / 12 + 1, sign = id % 12).", s(json!({"mod": str_("mod id"), "job": str_("job id or name"), "name": str_("new name"), "description": str_("up to two lines; empty for the start job's"), "replaces": str_("job to replace, or none"), "game_id": json!({"type": "integer", "description": "added jobs: place on the job wheel, 12-119"})}), &["mod", "job"])),
+        ("job_delete", "Delete a custom job from a mod; the job it replaced comes back.", s(json!({"mod": str_("mod id"), "job": str_("job id or name")}), &["mod", "job"])),
         ("license_cost", "Set the LP cost of licenses in a mod: costs [{license, cost}] (license id or name, cost 0-255). Operation patches, so they merge with other mods.", s(json!({"mod": str_("mod id"), "costs": json!({"type": "array"})}), &["mod", "costs"])),
         ("equip_set", "Equip one character by hand: weapon, offhand, head, body, accessory (name, hex id, or \"none\"; omitted slots stay). Checks stock, licenses, shields and ammunition, then writes (backs the save up first).", s(json!({"save": str_("save path"), "character": str_("0-5 or a name"), "weapon": str_("item"), "offhand": str_("item"), "head": str_("item"), "body": str_("item"), "accessory": str_("item")}), &["save", "character"])),
         ("chest_maps", "Maps that have treasure chests, with how many each has and how many the mod changes.", s(json!({"mod": str_("mod id (optional)")}), &[])),
@@ -93,6 +97,9 @@ pub fn catalog() -> Vec<(&'static str, &'static str, Value)> {
         ("balance", "Global balance multipliers in a mod, as percentages (100 = unchanged): enemy_hp, enemy_strength, xp, lp (a runtime Luau script, also adjustable in the launcher and in-game Mods menu) and prices (operation patches on shop prices). Omitted values keep the mod's current ones; show: true only reads them.", s(json!({"mod": str_("mod id"), "show": json!({"type": "boolean"}), "enemy_hp": json!({"type": "integer"}), "enemy_strength": json!({"type": "integer"}), "xp": json!({"type": "integer"}), "lp": json!({"type": "integer"}), "prices": json!({"type": "integer"})}), &["mod"])),
         ("archive_find", "Search the archive for a byte pattern (research: where does the game keep this data?). Returns file and offset of each hit.", s(json!({"hex": str_("bytes as hex, spaces allowed"), "glob": str_("archive path glob (default ps2data/image/ff12/*)"), "limit": json!({"type": "integer"})}), &["hex"])),
     ]
+    .into_iter()
+    .chain(crate::tools::catalog())
+    .collect()
 }
 
 pub fn call(ctx: &mut Ctx, op: &str, a: &Value) -> Result<Value, String> {
@@ -442,6 +449,10 @@ pub fn call(ctx: &mut Ctx, op: &str, a: &Value) -> Result<Value, String> {
             Ok(r)
         }
         "boards_list" | "board_show" | "board_edit" | "license_cost" => board_op(ctx, op, a),
+        "jobs_list" | "job_new" | "job_set" | "job_delete" => {
+            let mods = ctx.mods()?;
+            crate::jobs::op(ctx.game_mut()?, &mods, op, a)
+        }
         "balance" => balance_op(ctx, a),
         "pack_records" | "tables" | "snapshot" | "restore"| "table" | "formula" | "table_export" | "table_import" | "layers" | "mod_set" | "diff" => layer_op(ctx, op, a),
         "chest_maps" | "map_chests" | "chest_place" => placement_op(ctx, op, a),
@@ -561,7 +572,7 @@ pub fn call(ctx: &mut Ctx, op: &str, a: &Value) -> Result<Value, String> {
             }
             Ok(json!({"pattern": hex, "glob": glob, "files_searched": names.len(), "hits": hits}))
         }
-        _ => Err(format!("unknown operation '{op}' (see `ffxii-mod ops`)")),
+        _ => crate::tools::call(ctx, op, a).unwrap_or_else(|| Err(format!("unknown operation '{op}' (see `ffxii-mod ops`)"))),
     }
 }
 
@@ -708,6 +719,16 @@ fn load_board(ctx: &mut Ctx, m: Option<&str>, n: usize) -> Result<(crate::board:
     Ok((crate::board::Board::parse(&orig)?, orig, false))
 }
 
+/// The custom job a board call means: the one named by `job`, or the one that took the slot `board`.
+fn custom_job(ctx: &mut Ctx, m: Option<&str>, a: &Value) -> Result<Option<crate::jobs::Job>, String> {
+    let Some(m) = m else { return Ok(None) };
+    let mods = ctx.mods()?;
+    match a.get("job").and_then(Value::as_str).filter(|x| !x.is_empty()) {
+        Some(k) => crate::jobs::find(&mods, m, k).map(Some),
+        None => Ok(crate::jobs::in_slot(&mods, m, board_number(a.get("board"))?)),
+    }
+}
+
 fn board_op(ctx: &mut Ctx, op: &str, a: &Value) -> Result<Value, String> {
     use crate::board::{self, EMPTY, H, W};
     let lic = ctx.data()?.licenses.clone();
@@ -740,15 +761,30 @@ fn board_op(ctx: &mut Ctx, op: &str, a: &Value) -> Result<Value, String> {
             Ok(Value::Array(v))
         }
         "board_show" => {
-            let n = board_number(a.get("board"))?;
-            let (b, _, edited) = load_board(ctx, m.as_deref(), n)?;
+            let j = custom_job(ctx, m.as_deref(), a)?;
+            let (n, b, edited) = match &j {
+                Some(j) => (j.slot.unwrap_or(0), j.board.clone(), true),
+                None => {
+                    let n = board_number(a.get("board"))?;
+                    let (b, _, e) = load_board(ctx, m.as_deref(), n)?;
+                    (n, b, e)
+                }
+            };
+            let name = j.as_ref().map(|j| j.name.as_str()).unwrap_or_else(|| board::JOBS[n - 1]);
             let isl: Vec<Value> = b.islands().into_iter().map(|(x, y)| json!([x, y])).collect();
-            Ok(json!({"board": n, "job": board::JOBS[n - 1], "width": W, "height": H, "edited": edited, "cells": board::cells_json(&lic, &b, &costs), "cut_off": isl}))
+            Ok(json!({"board": n, "job": name, "custom": j.as_ref().map(|j| j.info()), "width": W, "height": H, "edited": edited, "cells": board::cells_json(&lic, &b, &costs), "cut_off": isl}))
         }
         "board_edit" => {
             let m = m.ok_or("board_edit: 'mod' is required")?;
-            let n = board_number(a.get("board"))?;
-            let (mut b, orig, _) = load_board(ctx, Some(&m), n)?;
+            let mut j = custom_job(ctx, Some(&m), a)?;
+            let n = match &j {
+                Some(j) => j.slot.unwrap_or(0),
+                None => board_number(a.get("board"))?,
+            };
+            let (mut b, orig) = match &j {
+                Some(j) => (j.board.clone(), vec![]),
+                None => load_board(ctx, Some(&m), n).map(|(b, o, _)| (b, o))?,
+            };
             let before = b.clone();
             for mv in a.get("moves").and_then(Value::as_array).cloned().unwrap_or_default() {
                 let (f, t) = (pos(&mv["from"], "moves.from")?, pos(&mv["to"], "moves.to")?);
@@ -763,14 +799,17 @@ fn board_op(ctx: &mut Ctx, op: &str, a: &Value) -> Result<Value, String> {
             let mods = ctx.mods()?;
             mods.ensure(&m, None, Some("gameplay"), None)?;
             let mut files = vec![];
-            if b != before {
+            if let Some(j) = j.as_mut().filter(|_| b != before) {
+                j.board = b.clone();
+                files = crate::jobs::save(ctx.game()?, &mods, &m, j)?;
+            } else if b != before {
                 let bytes = b.bytes(&orig);
                 for lang in board::LANGS {
                     files.push(mods.write_game_file(&m, &board::path(lang, n), &bytes)?.display().to_string());
                 }
             }
             let isl: Vec<Value> = b.islands().into_iter().map(|(x, y)| json!({"x": x, "y": y, "name": lic.get(b.get(x, y) as usize).map(|l| l.name.clone()).unwrap_or_default()})).collect();
-            Ok(json!({"mod": m, "board": n, "job": board::JOBS[n - 1], "changed": b != before, "files": files, "cut_off": isl,
+            Ok(json!({"mod": m, "board": n, "job": j.as_ref().map(|j| j.name.clone()).unwrap_or_else(|| board::JOBS[n - 1].to_string()), "changed": b != before, "files": files, "cut_off": isl,
                 "note": "Licenses cut off from the rest of the board cannot be reached. Characters keep licenses they already hold."}))
         }
         _ => {

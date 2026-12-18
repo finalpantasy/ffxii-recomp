@@ -46,10 +46,10 @@ Text edits go through `ff12text.py dump/build` (see text.md, modding-quickstart.
   (1,152 bytes), each cell a license id or 0xFFFF for empty. Real ids seen: 0x1D, 0xCC, 0xCB, 0xC5, 0xC4, 0x06, 0xB3,
   0xB5 ... [seen; mapping of board_N.bin to this format is a guess]
 - Per-character job state (party record, code offsets are record+8 as used by the dev CLI; add 8 for save-record
-  offsets): +0x1C3 u8 job 1, +0x1C4 u8 job 2 (0xFF none), +0x1C5 u8 (follows last pick). Job ids: 0 White Mage,
-  1 Shikari, 2 Foebreaker, 3 Red Battlemage, 4 Knight, 5 Monk, 6 Time Battlemage, 7 Machinist, 8 Archer,
-  9 Black Mage, 0xA Bushi, 0xB Uhlan. A "Second Board" license cell opens the job ring. [doc jobs.md]
-- Job-to-board_N mapping is not documented; the Archer board listed Second Board at 30 LP.
+  offsets): +0x1C3 u8 job 1, +0x1C4 u8 job 2 (0xFF none), +0x1C5 u8 (follows last pick). Job id = board number - 1
+  (checked 2026-12-17): 0 White Mage, 1 Uhlan, 2 Machinist, 3 Red Battlemage, 4 Knight, 5 Monk, 6 Time Battlemage,
+  7 Foebreaker, 8 Archer, 9 Black Mage, 0xA Bushi, 0xB Shikari (0, 2, 4, 6, 8 and 0xA read in game; the rest follow
+  the board files and the name strings). A "Second Board" license cell opens the job ring.
 
 ## License table (section 12)
 

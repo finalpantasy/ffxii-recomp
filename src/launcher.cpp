@@ -31,6 +31,7 @@
 #include "audio_options.h"
 #include "button_icons.h"
 #include "config_rows.h"
+#include "extra_jobs.h"
 #include "imgui.h"
 #include "imgui_impl_dx11.h"
 #include "imgui_impl_win32.h"
@@ -1803,6 +1804,19 @@ void PageMods(Options& o, HWND hwnd) {
     fact("Scripts", join(m.scripts));
     fact("WebAssembly", join(m.wasm));
     fact("Native code", m.native.empty() ? "" : join(m.native) + "  (runs with full access: trusted mods only)");
+    const auto added = extra_jobs::JobsIn(m.root);
+    if (!added.empty()) {
+      std::string names;
+      for (const auto& [id, name] : added) names += (names.empty() ? "" : ", ") + name;
+      fact("Adds jobs", names);
+      ImGui::Dummy({0, 6 * s});
+      ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(Muted()));
+      ImGui::TextUnformatted("Job picker (for every mod's added jobs)");
+      ImGui::PopStyleColor();
+      static const char* const kPick[] = {"List beside the wheel", "Wheel pages"};
+      static int pick = config_rows::IniValue("JobPicker") == "wheel" ? 1 : 0;
+      if (Segmented("##jobpicker", &pick, kPick)) config_rows::SetIniValue("JobPicker", pick ? "wheel" : "list");
+    }
     ImGui::Dummy({0, 10 * s});
     if (GlassButton("Open folder")) ShellExecuteW(nullptr, L"open", Wide(m.root.empty() ? o.mods_root : m.root).c_str(),
                                                   nullptr, nullptr, SW_SHOWNORMAL);

@@ -5,10 +5,12 @@
 // C ABI (ffxii_api::hooks_list) can hand out pointers. The static catalog of
 // possible hook points is analysis/maps/hookpoints.tsv (ffxii-dev hooks).
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <vector>
 
+#include "hook_prof.h"
 #include "x86/lifted.h"
 
 namespace recomp {

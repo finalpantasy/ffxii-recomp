@@ -93,6 +93,17 @@ impl Mods {
         Ok(p)
     }
 
+    /// Remove patch lines by key (see `line_key`); the file goes when nothing is left.
+    pub fn drop_patch_lines(&self, id: &str, archive: &str, keys: &[String]) -> Result<(), String> {
+        let p = self.dir(id)?.join("patch").join(format!("{archive}.txt"));
+        let Ok(t) = std::fs::read_to_string(&p) else { return Ok(()) };
+        let keep: Vec<&str> = t.lines().filter(|l| l.trim_start().starts_with('#') || !keys.contains(&line_key(l))).collect();
+        if keep.iter().all(|l| l.trim().is_empty()) {
+            return std::fs::remove_file(&p).map_err(|e| format!("{}: {e}", p.display()));
+        }
+        write_file(&p, (keep.join("\n") + "\n").as_bytes())
+    }
+
     pub fn read_patch_lines(&self, id: &str, archive: &str) -> Vec<String> {
         self.dir(id)
             .ok()

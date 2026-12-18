@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cfloat>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -28,6 +29,7 @@
 #include "config_rows.h"
 #include "guest_globals.h"
 #include "hud.h"
+#include "extra_jobs.h"
 #include "imgui.h"
 #include "imgui_impl_dx11.h"
 #include "luau_mods.h"
@@ -171,12 +173,22 @@ struct View {
   std::string off;  // ModsDisabled as saved
   std::string note;
   bool restart = false;
+  std::map<std::string, std::string> jobs;  // mod id -> "Adds jobs: ..."
 };
 View g_view;
 
 void Refresh() {
   g_view.ix = mods::LiveIndex(&g_view.root);
   g_view.off = config_rows::IniValue(mods::DisabledKey(mods::Profile()));
+  g_view.jobs.clear();
+  for (const auto& m : g_view.ix.mods) {
+    const auto added = extra_jobs::JobsIn(m.root);
+    if (added.empty()) continue;
+    std::string line;
+    for (size_t i = 0; i < added.size() && i < 6; ++i) line += (i ? ", " : "") + added[i].second;
+    if (added.size() > 6) line += " and " + std::to_string(added.size() - 6) + " more";
+    g_view.jobs[m.id] = "Adds " + std::to_string(added.size()) + (added.size() == 1 ? " job: " : " jobs: ") + line;
+  }
   std::sort(g_view.ix.mods.begin(), g_view.ix.mods.end(),
             [](const mods::ModInfo& a, const mods::ModInfo& b) { return a.rank < b.rank; });
   LoadMods();
@@ -458,6 +470,16 @@ void Panel(UINT w, UINT h) {
       ImGui::PopStyleVar();
       return;
     }
+    if (extra_jobs::HasExtraJobs()) {
+      static const std::string kPickHelp =
+          "How to reach the jobs mods add: a list beside the job wheel, where Up/Down walk through every job, "
+          "or wheel pages of twelve, where Up/Down change the page.";
+      const bool list = extra_jobs::PickerMode() == extra_jobs::kPickList;
+      if (Row("##jobpicker", "Job picker", list ? "List beside the wheel" : "Wheel pages", GoldLight(), kPickHelp, 0)) {
+        extra_jobs::SetPickerMode(list ? extra_jobs::kPickWheel : extra_jobs::kPickList);
+        g_view.note = std::string("Job picker: ") + (list ? "wheel pages" : "list beside the wheel");
+      }
+    }
     ImGui::Dummy(ImVec2(0, 6));
   }
   for (size_t i = 0; i < g_view.ix.mods.size(); ++i) {
@@ -478,6 +500,14 @@ void Panel(UINT w, UINT h) {
       ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetFontSize() * 2.0f);
       ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(ImColor(Ember(0.85f))));
       ImGui::TextWrapped("%s", m.off_reason.c_str());
+      ImGui::PopStyleColor();
+      ImGui::PopFont();
+    }
+    if (const auto jl = g_view.jobs.find(m.id); jl != g_view.jobs.end() && m.enabled) {
+      ImGui::PushFont(g_gpu.small);
+      ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetFontSize() * 2.0f);
+      ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(ImColor(Jade(0.85f))));
+      ImGui::TextWrapped("%s", jl->second.c_str());
       ImGui::PopStyleColor();
       ImGui::PopFont();
     }
@@ -588,6 +618,138 @@ void DrawHud(UINT w, UINT h) {
     d->AddText(font, size, ImVec2(x + o, y + o), IM_COL32(0, 0, 0, int(a * 220)), i.text.c_str());
     d->AddText(font, size, ImVec2(x, y), col, i.text.c_str());
   }
+// The job list beside the job wheel (extra_jobs.cpp): every job, the one under
+// the wheel cursor highlighted. It takes no input: Up/Down reach the wheel,
+// which walks the list, so the game's own confirm and preview keep working.
+extra_jobs::ListView g_jobs_view;
+float g_jobs_scroll = -1.0f;
+
+// Text the way the game's menus draw it: white with a soft dark shadow.
+void ShadowText(ImDrawList* d, ImFont* f, float size, ImVec2 p, ImU32 col, const char* s) {
+  const float a = float((col >> IM_COL32_A_SHIFT) & 0xFF) / 255.0f;
+  const float o = std::max(1.0f, size * 0.07f);
+  d->AddText(f, size, ImVec2(p.x + o, p.y + o), Col(0, 0, 0, 0.75f * a), s);
+  d->AddText(f, size, ImVec2(p.x + o * 0.5f, p.y + o * 1.5f), Col(0, 0, 0, 0.35f * a), s);
+  d->AddText(f, size, p, col, s);
+}
+
+// The game's white glove cursor, pointing right with its index finger at tip.
+void HandCursor(ImDrawList* d, ImVec2 tip, float s) {
+  const ImU32 line = Col(70, 74, 82), fill = Col(250, 250, 250), shade = Col(196, 200, 208);
+  const ImVec2 sh(s * 0.06f, s * 0.08f);
+  auto box = [&](ImVec2 a, ImVec2 b, float r, ImU32 c) { d->AddRectFilled(a, b, c, r); };
+  auto glove = [&](ImVec2 o, ImU32 c, ImU32 cs, bool outline) {
+    const ImVec2 f0(tip.x - s * 0.62f + o.x, tip.y - s * 0.11f + o.y), f1(tip.x + o.x, tip.y + s * 0.11f + o.y);
+    const ImVec2 p0(tip.x - s * 1.05f + o.x, tip.y - s * 0.16f + o.y), p1(tip.x - s * 0.52f + o.x, tip.y + s * 0.42f + o.y);
+    if (outline) {
+      const float w = std::max(1.0f, s * 0.07f);
+      box(ImVec2(f0.x - w, f0.y - w), ImVec2(f1.x + w, f1.y + w), s * 0.13f, c);
+      box(ImVec2(p0.x - w, p0.y - w), ImVec2(p1.x + w, p1.y + w), s * 0.16f, c);
+      return;
+    }
+    box(f0, f1, s * 0.11f, c);
+    box(p0, p1, s * 0.14f, c);
+    // Folded fingers and the cuff.
+    for (int k = 0; k < 3; ++k) {
+      const float y = p0.y + s * (0.17f + 0.13f * k);
+      d->AddLine(ImVec2(p1.x - s * 0.2f, y), ImVec2(p1.x - s * 0.02f, y), cs, std::max(1.0f, s * 0.04f));
+    }
+    box(ImVec2(p0.x - s * 0.16f, p0.y + s * 0.02f), ImVec2(p0.x + s * 0.02f, p1.y - s * 0.02f), s * 0.05f, cs);
+  };
+  glove(sh, Col(0, 0, 0, 0.45f), 0, true);
+  glove(ImVec2(0, 0), line, 0, true);
+  glove(ImVec2(0, 0), fill, shade, false);
+}
+
+void JobList(UINT w, UINT h, float dt) {
+  const extra_jobs::ListView& v = g_jobs_view;
+  ImDrawList* d = ImGui::GetForegroundDrawList();
+  ImFont* body = g_gpu.body;
+  ImFont* small = g_gpu.small;
+  // A little larger than the overlay body text, near the game's own menu text.
+  const float fs = body->FontSize * 1.12f, ss = small->FontSize;
+  // The wheel screen's art fills the 16:9 middle; the list sits on its right edge
+  // between the portrait row and the description band, like the game's own lists.
+  const float W = float(w), H = float(h);
+  const float x_band = W * 0.70f, top_y = H * 0.135f, bot_y = H * 0.705f;
+  // A dark band fading in from the left, as behind the game's menu lists.
+  d->AddRectFilledMultiColor(ImVec2(x_band, top_y), ImVec2(W, bot_y), Col(0, 0, 0, 0), Col(4, 8, 14, 0.62f),
+                             Col(4, 8, 14, 0.62f), Col(0, 0, 0, 0));
+  d->AddRectFilledMultiColor(ImVec2(x_band, top_y), ImVec2(W, top_y + 1.5f), Col(255, 255, 255, 0),
+                             Col(255, 255, 255, 0.22f), Col(255, 255, 255, 0.22f), Col(255, 255, 255, 0));
+  d->AddRectFilledMultiColor(ImVec2(x_band, bot_y - 1.5f), ImVec2(W, bot_y), Col(255, 255, 255, 0),
+                             Col(255, 255, 255, 0.22f), Col(255, 255, 255, 0.22f), Col(255, 255, 255, 0));
+
+  int at = 0;
+  for (size_t i = 0; i < v.rows.size(); ++i)
+    if (v.rows[i].id == v.current) at = int(i);
+  const float x_text = W * 0.785f, x_right = W * 0.965f;
+  // Small spaced capitals for headings, like LEVEL and HP/MAX in the party menu.
+  char count[32];
+  std::snprintf(count, sizeof count, "%d/%zu", at + 1, v.rows.size());
+  ShadowText(d, small, ss, ImVec2(x_text, top_y + ss * 0.45f), Col(200, 204, 212, 0.9f), "J O B");
+  const ImVec2 cs = small->CalcTextSizeA(ss, FLT_MAX, 0, count);
+  ShadowText(d, small, ss, ImVec2(x_right - cs.x, top_y + ss * 0.45f), Col(200, 204, 212, 0.9f), count);
+
+  const float top = top_y + ss * 2.0f, bottom = bot_y - ss * 0.6f;
+  const float row = fs * 1.32f, head = fs * 1.4f;
+  std::vector<float> ys(v.rows.size());
+  float y = 0;
+  for (size_t i = 0; i < v.rows.size(); ++i) {
+    if (i == 12) y += head;
+    ys[i] = y;
+    y += row;
+  }
+  const float total = y, area = bottom - top;
+  const float want = std::clamp(ys.empty() ? 0.0f : ys[size_t(at)] - (area - row) * 0.5f, 0.0f,
+                                std::max(0.0f, total - area));
+  if (g_jobs_scroll < 0) g_jobs_scroll = want;
+  g_jobs_scroll += (want - g_jobs_scroll) * std::min(1.0f, dt * 14.0f);
+  // Rows fade out near the clipped edges instead of a scroll bar.
+  const float fade = row * 1.2f;
+  auto edge = [&](float ry) {
+    const float a = std::min((ry + row - top) / fade, (bottom - ry) / fade);
+    return std::clamp(a, 0.0f, 1.0f);
+  };
+  d->PushClipRect(ImVec2(x_band, top), ImVec2(W, bottom), true);
+  if (v.rows.size() > 12) {
+    const float hy = top + ys[12] - head - g_jobs_scroll;
+    const float a = edge(hy);
+    if (a > 0) {
+      ShadowText(d, small, ss, ImVec2(x_text, hy + head * 0.38f), Col(200, 204, 212, 0.9f * a), "A D D E D   J O B S");
+      d->AddRectFilledMultiColor(ImVec2(x_text, hy + head * 0.92f), ImVec2(x_right, hy + head * 0.92f + 1.0f),
+                                 Col(255, 255, 255, 0.3f * a), Col(255, 255, 255, 0), Col(255, 255, 255, 0),
+                                 Col(255, 255, 255, 0.3f * a));
+    }
+  }
+  for (size_t i = 0; i < v.rows.size(); ++i) {
+    const float ry = top + ys[i] - g_jobs_scroll;
+    const float a = edge(ry);
+    if (a <= 0) continue;
+    const auto& j = v.rows[i];
+    const bool cur = int(i) == at;
+    const float ty = ry + (row - fs) * 0.5f;
+    // Taken jobs are grey, as the game greys out what cannot be chosen.
+    const ImU32 tc = j.taken ? Col(128, 132, 140, 0.95f * a) : Col(255, 255, 255, a);
+    ShadowText(d, body, fs, ImVec2(x_text, ty), tc, j.name.c_str());
+  }
+  d->PopClipRect();
+  // The glove points at the current job, bobbing like the game's cursor.
+  if (!v.rows.empty()) {
+    const float ry = top + ys[size_t(at)] - g_jobs_scroll;
+    if (ry + row > top && ry < bottom) {
+      const float bob = std::sin(float(ImGui::GetTime()) * 7.0f) * fs * 0.08f;
+      HandCursor(d, ImVec2(x_text - fs * 0.35f + bob, ry + row * 0.5f), fs * 1.05f);
+    }
+  }
+  // More above or below: small white chevrons, as on the game's long lists.
+  const float cx = (x_text + x_right) * 0.5f, cw = fs * 0.35f;
+  if (g_jobs_scroll > 1.0f)
+    d->AddTriangleFilled(ImVec2(cx - cw, top + cw * 0.2f), ImVec2(cx + cw, top + cw * 0.2f), ImVec2(cx, top - cw * 0.6f),
+                         Col(255, 255, 255, 0.8f));
+  if (g_jobs_scroll < total - area - 1.0f)
+    d->AddTriangleFilled(ImVec2(cx - cw, bottom - cw * 0.2f), ImVec2(cx, bottom + cw * 0.6f),
+                         ImVec2(cx + cw, bottom - cw * 0.2f), Col(255, 255, 255, 0.8f));
 }
 
 void Draw(IDXGISwapChain* swap) {
@@ -617,7 +779,9 @@ void Draw(IDXGISwapChain* swap) {
     }
   }
   const bool open = g_open.load();
-  if (!open && notice.empty() && hud::Empty()) return;
+  const bool jobs = !open && extra_jobs::ListSnapshot(g_jobs_view);
+  if (!jobs) g_jobs_scroll = -1.0f;
+  if (!open && notice.empty() && !jobs && hud::Empty()) return;
   if (!Init(swap)) return;
   ID3D11Texture2D* back = nullptr;
   if (FAILED(swap->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back))) || !back) return;
@@ -641,6 +805,7 @@ void Draw(IDXGISwapChain* swap) {
   ImGui::NewFrame();
   DrawHud(desc.Width, desc.Height);
   if (open) Panel(desc.Width, desc.Height);
+  if (jobs) JobList(desc.Width, desc.Height, io.DeltaTime);
   if (!notice.empty()) Toast(notice, notice_a, desc.Width, desc.Height);
   ImGui::Render();
 

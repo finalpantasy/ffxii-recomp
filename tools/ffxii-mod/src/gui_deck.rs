@@ -102,7 +102,7 @@ pub fn toggle_record(s: &mut Studio) {
 // ---------------- Outliners for the other rails
 
 pub fn row(ui: &mut egui::Ui, on: bool, label: &str, right: &str) -> egui::Response {
-    let r = ui.add(egui::Button::selectable(on, RichText::new(label).color(if on { th::TEXT } else { th::TEXT_DIM })).truncate().min_size(Vec2::new(ui.available_width(), 20.0)));
+    let r = ui.add(egui::Button::selectable(on, RichText::new(label).color(if on { th::TEXT } else { th::TEXT_DIM })).truncate().min_size(Vec2::new(ui.available_width(), 18.0)));
     if !right.is_empty() {
         ui.painter().text(r.rect.right_center() - Vec2::new(6.0, 0.0), egui::Align2::RIGHT_CENTER, right, egui::FontId::proportional(10.5), th::TEXT_FAINT);
     }
@@ -253,6 +253,9 @@ pub fn outline_ai(s: &mut Studio, ui: &mut egui::Ui, q: &str) {
     ui.add_space(4.0);
     if row(ui, s.surface == Surface::Actions, "Manage actions", "").clicked() {
         s.go(Surface::Actions);
+    }
+    if row(ui, s.surface == Surface::Tools, "Modding tools", "").clicked() {
+        s.go(Surface::Tools);
     }
     th::section(ui, "Command palette");
     if row(ui, false, "Every op (Ctrl+K)", "").clicked() {
@@ -1324,7 +1327,7 @@ fn commands(s: &Studio) -> Vec<(String, String, Cmd)> {
     for t in crate::layers::TABLES {
         v.push((format!("Open table: {}", t.1), "table".into(), Cmd::Go(Surface::Table(t.0.to_string()))));
     }
-    for sf in [Surface::Shops, Surface::Find, Surface::Randomizer, Surface::Gambits, Surface::Equipment, Surface::Board, Surface::Balancer, Surface::Placement, Surface::Diff, Surface::Viewport, Surface::Actions] {
+    for sf in [Surface::Shops, Surface::Find, Surface::Randomizer, Surface::Gambits, Surface::Equipment, Surface::Board, Surface::Balancer, Surface::Placement, Surface::Diff, Surface::Viewport, Surface::Actions, Surface::Tools] {
         v.push((format!("Go to: {}", sf.label()), sf.op().into(), Cmd::Go(sf)));
     }
     v.push(("Mode: Play".into(), "F5".into(), Cmd::Mode(0)));
@@ -1364,26 +1367,7 @@ fn run_cmd(s: &mut Studio, c: Cmd) {
         Cmd::Checkpoint => s.checkpoint(),
         Cmd::Action(i) => s.play_action(i),
         Cmd::Op(op) => {
-            let cat = crate::ops::catalog();
-            let Some((_, _, schema)) = cat.iter().find(|c| c.0 == op) else { return };
-            let req: Vec<String> = schema["required"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
-            let mut fields = vec![];
-            if let Some(p) = schema["properties"].as_object() {
-                for (k, d) in p {
-                    let pre = match k.as_str() {
-                        "mod" => s.mod_id.clone(),
-                        "save" => s.gam.path.clone(),
-                        "table" => s.grid.key.clone(),
-                        "map" => s.pl.map.clone(),
-                        _ => String::new(),
-                    };
-                    let desc = d["description"].as_str().map(str::to_string).unwrap_or_else(|| d["type"].as_str().unwrap_or("").to_string());
-                    fields.push((k.clone(), pre, desc, req.contains(k)));
-                }
-            }
-            fields.sort_by_key(|f| !f.3);
-            s.deck.form = Some((op, fields));
-            s.deck.palette_out = None;
+            open_op(s, op);
             return;
         }
     }
@@ -1514,4 +1498,29 @@ pub fn overlays(s: &mut Studio, ctx: &egui::Context) {
             });
         });
     }
+}
+
+/// Opens the command palette on one op's form, with the active mod, save, table and map filled in.
+pub fn open_op(s: &mut Studio, op: String) {
+            let cat = crate::ops::catalog();
+            let Some((_, _, schema)) = cat.iter().find(|c| c.0 == op) else { return };
+            let req: Vec<String> = schema["required"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            let mut fields = vec![];
+            if let Some(p) = schema["properties"].as_object() {
+                for (k, d) in p {
+                    let pre = match k.as_str() {
+                        "mod" => s.mod_id.clone(),
+                        "save" => s.gam.path.clone(),
+                        "table" => s.grid.key.clone(),
+                        "map" => s.pl.map.clone(),
+                        _ => String::new(),
+                    };
+                    let desc = d["description"].as_str().map(str::to_string).unwrap_or_else(|| d["type"].as_str().unwrap_or("").to_string());
+                    fields.push((k.clone(), pre, desc, req.contains(k)));
+                }
+            }
+            fields.sort_by_key(|f| !f.3);
+            s.deck.form = Some((op, fields));
+            s.deck.palette_out = None;
+    s.deck.palette = true;
 }

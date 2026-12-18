@@ -44,6 +44,7 @@ pub enum Surface {
     Diff,
     Viewport,
     Actions,
+    Tools,
 }
 
 impl Surface {
@@ -55,12 +56,13 @@ impl Surface {
             Surface::Randomizer => "Treasure randomizer".into(),
             Surface::Gambits => "Gambits".into(),
             Surface::Equipment => "Equipment".into(),
-            Surface::Board => "License board".into(),
+            Surface::Board => "Jobs".into(),
             Surface::Balancer => "Enemies and rewards".into(),
             Surface::Placement => "Chests".into(),
             Surface::Diff => "Changes and conflicts".into(),
             Surface::Viewport => "Live game".into(),
             Surface::Actions => "Actions and presets".into(),
+            Surface::Tools => "Modding tools".into(),
         }
     }
     pub fn rail(&self) -> Rail {
@@ -72,6 +74,7 @@ impl Surface {
             Surface::Randomizer | Surface::Balancer | Surface::Placement | Surface::Viewport => Rail::World,
             Surface::Diff => Rail::Mods,
             Surface::Actions => Rail::Ai,
+            Surface::Tools => Rail::Ai,
         }
     }
     /// The op behind the surface, for tooltips.
@@ -89,6 +92,7 @@ impl Surface {
             Surface::Diff => "diff",
             Surface::Viewport => "ffxii-dev shot",
             Surface::Actions => "(replays ops)",
+            Surface::Tools => "(every tool op)",
         }
     }
 }
@@ -149,6 +153,7 @@ pub struct Studio {
     pub actions: Vec<Action>,
     pub deck: crate::gui_deck::Deck,
     pub boards: Vec<Value>,
+    pub prefs: crate::toolbar::Prefs,
     // Items (all fields of one item, in the inspector)
     pub item_sel: Option<Value>,
     pub item_edit: Vec<(String, String)>,
@@ -226,7 +231,7 @@ pub fn snap_target(op: &str, a: &Value) -> Option<Value> {
     let save = a.get("save").and_then(Value::as_str);
     let write = a.get("write").and_then(Value::as_bool).unwrap_or(false);
     match op {
-        "item_set" | "shop_edit" | "randomize" | "formula" | "table_import" | "mod_set" | "chest_place" | "board_edit" | "license_cost" | "mod_new" => {
+        "item_set" | "shop_edit" | "randomize" | "formula" | "table_import" | "mod_set" | "chest_place" | "board_edit" | "license_cost" | "mod_new" | "job_new" | "job_set" | "job_delete" => {
             m.map(|m| json!({"mod": m}))
         }
         "balance" if !a.get("show").and_then(Value::as_bool).unwrap_or(false) => m.map(|m| json!({"mod": m})),
@@ -259,6 +264,9 @@ fn label_for(op: &str, a: &Value) -> String {
         "chest_place" => format!("Chest {} #{}", a["map"].as_str().unwrap_or(""), a["slot"]),
         "board_edit" => "License board".into(),
         "license_cost" => "License costs".into(),
+        "job_new" => format!("New job {}", a["name"].as_str().unwrap_or("")),
+        "job_set" => format!("Job {}", a["job"].as_str().unwrap_or("")),
+        "job_delete" => format!("Delete job {}", a["job"].as_str().unwrap_or("")),
         "gambit_set" | "gambit_auto" => "Gambits".into(),
         "equip_set" | "equip_optimize" => "Equipment".into(),
         "table_import" => format!("Import {}", a["table"].as_str().unwrap_or("")),
@@ -284,6 +292,7 @@ impl Studio {
             "placement" => Surface::Placement,
             "diff" => Surface::Diff,
             "find" => Surface::Find,
+            "tools" => Surface::Tools,
             "actions" => Surface::Actions,
             "viewport" => Surface::Viewport,
             "" if env("FFXII_MOD_MODE") == "review" => Surface::Diff,
@@ -301,7 +310,7 @@ impl Studio {
             mods: vec![],
             mods_root: String::new(),
             ask_queue: vec![],
-            mod_id: std::env::var("FFXII_MOD_ID").unwrap_or_else(|_| "my-mod".into()),
+            mod_id: std::env::var("FFXII_MOD_ID").unwrap_or_else(|_| crate::toolbar::Prefs::load().mod_id),
             new_mod: String::new(),
             mode: match env("FFXII_MOD_MODE").as_str() {
                 "play" => 0,
@@ -328,6 +337,7 @@ impl Studio {
             actions: vec![],
             deck: crate::gui_deck::Deck::default(),
             boards: vec![],
+            prefs: crate::toolbar::Prefs::load(),
             item_sel: None,
             item_edit: vec![],
             shop_list: vec![],
@@ -363,9 +373,6 @@ impl Studio {
         s.deck.palette_q = env("FFXII_MOD_PALETTE_Q");
         s.actions = crate::gui_deck::builtin_actions();
         s.open.insert("tables".into());
-        if let Surface::Table(k) = &surface {
-            s.open.insert(format!("t:{k}"));
-        }
         s
     }
 
@@ -475,6 +482,7 @@ impl Studio {
 
     /// Re-read everything a change can affect: layers, the merged tables, the diff.
     pub fn reload_views(&mut self) {
+        crate::gui_board::reset(self);
         self.run_op("mods", "mods_list", json!({}));
         self.run_op("layers", "layers", json!({}));
         self.reload_tables();
@@ -579,6 +587,9 @@ impl Studio {
             Ok(v) => v,
             Err(e) => {
                 self.hist_goal = None;
+                if tag == "board_show" && crate::gui_board::job_gone(self) {
+                    return;
+                }
                 self.set_status(e, true);
                 return;
             }
@@ -693,7 +704,7 @@ impl Studio {
             }
             "ask" => crate::gui_deck::ask_done(self, v),
             "palette" => crate::gui_deck::palette_done(self, v),
-            "board_show" | "board_edit" | "license_cost" => crate::gui_board::finish(self, &tag, v),
+            "board_show" | "board_edit" | "license_cost" | "jobs_list" | "job_new" | "job_set" | "job_delete" => crate::gui_board::finish(self, &tag, v),
             "balance_show" | "balance_save" => crate::gui_balance::finish(self, &tag, v),
             "chest_maps" | "map_chests" | "chest_place" => crate::gui_place::finish(self, &tag, v),
             t if t.starts_with("save_eq") => crate::gui_equip::finish(self, t, v),
@@ -729,7 +740,7 @@ impl Studio {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
             // Mark: a small save-crystal badge.
-            let (r, _) = ui.allocate_exact_size(Vec2::new(26.0, 26.0), egui::Sense::hover());
+            let (r, _) = ui.allocate_exact_size(Vec2::new(20.0, 20.0), egui::Sense::hover());
             ui.painter().rect_filled(r, 6.0, Color32::from_rgb(40, 72, 150));
             th::icon(ui.painter(), r.shrink(3.0), Icon::Saves, th::TEXT);
             ui.label(RichText::new("Mod Studio").strong().color(th::TEXT));
@@ -767,12 +778,12 @@ impl Studio {
                 if th::primary(ui, "Save").on_hover_text(save_tip).clicked() {
                     self.checkpoint();
                 }
-                if th::icon_button(ui, Icon::Compare, self.compare, 26.0, "Compare: vanilla next to modded (C)").clicked() {
+                if th::icon_button(ui, Icon::Compare, self.compare, 20.0, "Compare: vanilla next to modded (C)").clicked() {
                     self.compare = !self.compare;
                 }
                 let can_redo = self.hist_pos < self.hist.len() && self.hist[self.hist_pos].redo.is_some();
                 ui.add_enabled_ui(can_redo, |ui| {
-                    if th::icon_button(ui, Icon::Redo, false, 26.0, "Redo (Ctrl+Y)").clicked() {
+                    if th::icon_button(ui, Icon::Redo, false, 20.0, "Redo (Ctrl+Y)").clicked() {
                         self.redo();
                     }
                 });
@@ -781,7 +792,7 @@ impl Studio {
                         0 => "Undo (Ctrl+Z)".to_string(),
                         p => format!("Undo: {} (Ctrl+Z)", self.hist[p - 1].label),
                     };
-                    if th::icon_button(ui, Icon::Undo, false, 26.0, &tip).clicked() {
+                    if th::icon_button(ui, Icon::Undo, false, 20.0, &tip).clicked() {
                         self.undo();
                     }
                 });
@@ -795,30 +806,30 @@ impl Studio {
 
     /// Tools for the current surface (right to left).
     fn tool_strip(&mut self, ui: &mut egui::Ui) {
-        if th::icon_button(ui, Icon::Command, self.deck.palette, 26.0, "Command palette: every op (Ctrl+K)").clicked() {
+        if th::icon_button(ui, Icon::Command, self.deck.palette, 20.0, "Command palette: every op (Ctrl+K)").clicked() {
             self.deck.palette = true;
         }
         let rec = self.recording.is_some();
-        if th::icon_button(ui, Icon::Record, rec, 26.0, if rec { "Stop recording the action (Ctrl+R)" } else { "Record an action (Ctrl+R)" }).clicked() {
+        if th::icon_button(ui, Icon::Record, rec, 20.0, if rec { "Stop recording the action (Ctrl+R)" } else { "Record an action (Ctrl+R)" }).clicked() {
             crate::gui_deck::toggle_record(self);
         }
         if let Surface::Table(k) = self.surface.clone() {
             let a = json!({"table": k, "format": "csv"});
-            if th::icon_button(ui, Icon::Import, self.grid.import_open, 26.0, &format!("Import CSV or JSON into the mod\n{}", cli("table_import", &json!({"mod": self.mod_id, "table": k, "path": "<file>"})))).clicked() {
+            if th::icon_button(ui, Icon::Import, self.grid.import_open, 20.0, &format!("Import CSV or JSON into the mod\n{}", cli("table_import", &json!({"mod": self.mod_id, "table": k, "path": "<file>"})))).clicked() {
                 self.grid.import_open = !self.grid.import_open;
             }
-            if th::icon_button(ui, Icon::Export, false, 26.0, &format!("Export the merged table as CSV (Ctrl+E; Shift for JSON)\n{}", cli("table_export", &a))).clicked() {
+            if th::icon_button(ui, Icon::Export, false, 20.0, &format!("Export the merged table as CSV (Ctrl+E; Shift for JSON)\n{}", cli("table_export", &a))).clicked() {
                 let json = ui.input(|i| i.modifiers.shift);
                 self.run_op("export", "table_export", json!({"table": k, "format": if json { "json" } else { "csv" }}));
             }
-            if th::icon_button(ui, Icon::Formula, self.grid.formula_focus, 26.0, &format!("Column formula (F2), e.g. price *= 1.5 where attack > 40\n{}", cli("formula", &json!({"mod": self.mod_id, "table": k, "expr": "<formula>"})))).clicked() {
+            if th::icon_button(ui, Icon::Formula, self.grid.formula_focus, 20.0, &format!("Column formula (F2), e.g. price *= 1.5 where attack > 40\n{}", cli("formula", &json!({"mod": self.mod_id, "table": k, "expr": "<formula>"})))).clicked() {
                 self.grid.formula_focus = true;
             }
         }
-        if th::icon_button(ui, Icon::Find, self.surface == Surface::Find, 26.0, "Find and replace across all data (Ctrl+H)").clicked() {
+        if th::icon_button(ui, Icon::Find, self.surface == Surface::Find, 20.0, "Find and replace across all data (Ctrl+H)").clicked() {
             self.go(Surface::Find);
         }
-        if th::icon_button(ui, Icon::Select, matches!(self.surface, Surface::Table(_)), 26.0, "Select rows: click, Ctrl+click, Shift+click, Ctrl+A").clicked() {
+        if th::icon_button(ui, Icon::Select, matches!(self.surface, Surface::Table(_)), 20.0, "Select rows: click, Ctrl+click, Shift+click, Ctrl+A").clicked() {
             if !matches!(self.surface, Surface::Table(_)) {
                 let k = if self.grid.key.is_empty() { "weapons".to_string() } else { self.grid.key.clone() };
                 self.go(Surface::Table(k));
@@ -852,16 +863,19 @@ impl Studio {
     // ---------------- Rail and outliner
 
     fn rail_panel(&mut self, ui: &mut egui::Ui) {
-        ui.vertical_centered(|ui| {
-            ui.add_space(4.0);
-            for (r, ic, tip) in RAILS {
-                if th::icon_button(ui, *ic, self.rail == *r, 32.0, tip).clicked() {
-                    self.rail = *r;
-                    self.open_rail(*r);
-                }
-                ui.add_space(2.0);
+        if let Some(t) = crate::toolbar::show(ui, &mut self.prefs, &self.surface) {
+            let to = t.surface();
+            if to == self.surface {
+                self.toggle_list();
+            } else {
+                self.go(to);
             }
-        });
+        }
+    }
+
+    pub fn toggle_list(&mut self) {
+        self.prefs.list = !self.prefs.list;
+        self.prefs.save();
     }
 
     fn open_rail(&mut self, r: Rail) {
@@ -877,9 +891,17 @@ impl Studio {
     }
 
     fn outliner(&mut self, ui: &mut egui::Ui) {
-        let name = RAILS.iter().find(|x| x.0 == self.rail).map(|x| format!("{:?}", x.0)).unwrap_or_default();
-        th::section(ui, &format!("Outliner: {name}"));
-        let r = ui.add(egui::TextEdit::singleline(&mut self.outline_find).hint_text("Search everything (Ctrl+F)").desired_width(f32::INFINITY));
+        let r = ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let w = ui.available_width() - 20.0;
+                let r = ui.add(egui::TextEdit::singleline(&mut self.outline_find).hint_text("Search").desired_width(w));
+                if ui.add(egui::Button::new(RichText::new("<").color(th::TEXT_FAINT)).frame(false)).on_hover_text("Hide this list (Ctrl+B, or click the tool again)").clicked() {
+                    self.toggle_list();
+                }
+                r
+            })
+            .inner;
         if self.focus_find {
             r.request_focus();
             self.focus_find = false;
@@ -894,7 +916,7 @@ impl Studio {
             }
             Rail::Saves => crate::gui_deck::outline_saves(self, ui, &q),
             Rail::Board => {
-                th::section(ui, "Job boards");
+                th::section(ui, "Jobs");
                 crate::gui_board::outline(self, ui, &q);
                 th::section(ui, "Data");
                 self.outline_tables(ui, &q, &["licenses"]);
@@ -907,7 +929,7 @@ impl Studio {
 
     pub fn leaf(&mut self, ui: &mut egui::Ui, label: &str, sub: &str, s: Surface) {
         let on = self.surface == s;
-        let r = ui.add(egui::Button::selectable(on, RichText::new(label).color(if on { th::TEXT } else { th::TEXT_DIM })).min_size(Vec2::new(ui.available_width(), 22.0)));
+        let r = ui.add(egui::Button::selectable(on, RichText::new(label).color(if on { th::TEXT } else { th::TEXT_DIM })).min_size(Vec2::new(ui.available_width(), 18.0)));
         let r = r.on_hover_text(format!("{sub}\nop: {}", s.op()));
         if r.clicked() {
             self.go(s);
@@ -1150,6 +1172,7 @@ impl Studio {
             Surface::Diff => crate::gui_deck::diff_surface(self, ui),
             Surface::Viewport => crate::gui_deck::viewport_surface(self, ui),
             Surface::Actions => crate::gui_deck::actions_surface(self, ui),
+            Surface::Tools => crate::gui_tools::tools_surface(self, ui),
         }
     }
 
@@ -1184,6 +1207,9 @@ impl Studio {
         }
         if cmd && pressed(Key::F) {
             self.focus_find = true;
+        }
+        if cmd && pressed(Key::B) {
+            self.toggle_list();
         }
         if cmd && pressed(Key::H) {
             self.go(Surface::Find);
@@ -1294,6 +1320,7 @@ impl eframe::App for Studio {
             if let Ok(q) = std::env::var("FFXII_MOD_ASK") {
                 self.ask_queue = q.split(";;").map(str::to_string).collect();
             }
+            ctx.set_zoom_factor(self.prefs.zoom);
             crate::gui_deck::start_devport(self);
             self.started = true;
         }
@@ -1311,20 +1338,31 @@ impl eframe::App for Studio {
         } else {
             ctx.request_repaint_after(std::time::Duration::from_millis(1000));
         }
+        let z = ctx.zoom_factor();
+        if self.started && self.prefs.mod_id != self.mod_id && !ctx.input(|i| i.pointer.any_down()) {
+            self.prefs.mod_id = self.mod_id.clone();
+            self.prefs.save();
+        }
+        if self.started && (z - self.prefs.zoom).abs() > 0.01 && ctx.input(|i| i.modifiers.command) {
+            self.prefs.zoom = z;
+            self.prefs.save();
+        }
         self.keys(ctx);
         self.shoot(ctx);
 
         let bar = |fill: Color32, m: egui::Margin| egui::Frame::new().fill(fill).inner_margin(m).stroke(egui::Stroke::new(1.0, th::LINE_SOFT));
-        egui::Panel::top("top").exact_size(40.0).frame(bar(th::TOP_BG, egui::Margin::symmetric(10, 4))).show(ui, |ui| self.top_bar(ui));
-        egui::Panel::bottom("status").exact_size(24.0).frame(bar(th::TOP_BG, egui::Margin::symmetric(10, 2))).show(ui, |ui| crate::gui_deck::status_strip(self, ui));
+        egui::Panel::top("top").exact_size(30.0).frame(bar(th::TOP_BG, egui::Margin::symmetric(6, 2))).show(ui, |ui| self.top_bar(ui));
+        egui::Panel::bottom("status").exact_size(20.0).frame(bar(th::TOP_BG, egui::Margin::symmetric(6, 1))).show(ui, |ui| crate::gui_deck::status_strip(self, ui));
         if !self.pro {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(th::BG).inner_margin(egui::Margin::same(12))).show(ui, |ui| th::pinned(ui, |ui| crate::gui_deck::simple(self, ui)));
         } else {
-            egui::Panel::bottom("deck").resizable(true).default_size(160.0).min_size(120.0).max_size(460.0).frame(bar(th::PANEL_BG, egui::Margin::symmetric(8, 6))).show(ui, |ui| th::pinned(ui, |ui| crate::gui_deck::deck(self, ui)));
-            egui::Panel::left("rail").exact_size(46.0).resizable(false).frame(bar(th::TOP_BG, egui::Margin::symmetric(4, 4))).show(ui, |ui| self.rail_panel(ui));
-            egui::Panel::left("outliner").resizable(true).default_size(250.0).min_size(180.0).frame(bar(th::PANEL_BG, egui::Margin::same(8))).show(ui, |ui| th::pinned(ui, |ui| self.outliner(ui)));
-            egui::Panel::right("inspector").resizable(true).default_size(330.0).min_size(260.0).frame(bar(th::PANEL_BG, egui::Margin::same(8))).show(ui, |ui| th::pinned(ui, |ui| crate::gui_grid::inspector(self, ui)));
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(th::BG).inner_margin(egui::Margin::same(8))).show(ui, |ui| th::pinned(ui, |ui| self.center(ui)));
+            egui::Panel::bottom("deck").resizable(true).default_size(104.0).min_size(60.0).max_size(460.0).frame(bar(th::PANEL_BG, egui::Margin::symmetric(6, 4))).show(ui, |ui| th::pinned(ui, |ui| crate::gui_deck::deck(self, ui)));
+            egui::Panel::left("tools").resizable(true).default_size(self.prefs.size + 6.0).min_size(22.0).max_size(150.0).frame(bar(th::TOP_BG, egui::Margin::symmetric(2, 3))).show(ui, |ui| th::pinned(ui, |ui| self.rail_panel(ui)));
+            if self.prefs.list {
+                egui::Panel::left("list").resizable(true).default_size(146.0).min_size(90.0).max_size(400.0).frame(bar(th::PANEL_BG, egui::Margin::same(4))).show(ui, |ui| th::pinned(ui, |ui| self.outliner(ui)));
+            }
+            egui::Panel::right("inspector").resizable(true).default_size(250.0).min_size(160.0).frame(bar(th::PANEL_BG, egui::Margin::same(6))).show(ui, |ui| th::pinned(ui, |ui| crate::gui_grid::inspector(self, ui)));
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(th::BG).inner_margin(egui::Margin::same(5))).show(ui, |ui| th::pinned(ui, |ui| self.center(ui)));
         }
         crate::gui_deck::overlays(self, ctx);
     }

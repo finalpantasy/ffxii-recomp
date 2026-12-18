@@ -4,6 +4,7 @@
 
 #include "hud.h"
 
+#include "hook_prof.h"
 #include "save_state.h"
 
 #include <algorithm>
@@ -100,6 +101,7 @@ struct Slot {
   std::atomic<Mod*> mod{nullptr};
   int fn_idx = 0;  // the hook function's slot on Mod::H
   ffxii_fn original = nullptr;
+  ffxii::hooks::Prof* prof = nullptr;  // hook profiler counter
 };
 std::array<Slot, kSlots> g_slots;
 std::mutex g_slots_mu;
@@ -129,6 +131,7 @@ CpuUd* CheckCpu(lua_State* L, int idx) {
 // One hook call: runs the script function with (cpu, original).
 void Invoke(size_t i, ffxii_cpu* raw) {
   Slot& s = g_slots[i];
+  ffxii::hooks::ProfScope prof(s.prof);
   Mod* m = s.mod.load(std::memory_order_acquire);
   std::lock_guard<std::recursive_mutex> lock(m->mu);
   CpuUd* u = m->cpu;
@@ -155,7 +158,10 @@ void Invoke(size_t i, ffxii_cpu* raw) {
   }
   const bool finished = u->finished;
   *u = saved;
-  if (!finished) s.original(raw);
+  if (!finished) {
+    ffxii::hooks::OrigScope os;
+    s.original(raw);
+  }
 }
 
 template <size_t... I>
@@ -195,6 +201,7 @@ int Original(lua_State* L) {
   u->finished = true;
   ffxii_fn fn = u->original;
   ffxii_cpu* raw = u->cpu;
+  ffxii::hooks::OrigScope os;
   fn(raw);
   return 0;
 }
@@ -229,6 +236,7 @@ int Hook(lua_State* L) {
   }
   lua_xpush(L, m->L, 2);
   s.fn_idx = ++m->fixed;
+  s.prof = ffxii::hooks::ProfSlot(va, "luau");
   const ffxii_api* api = m->api;
   const int rc = api->hook_from ? api->hook_from(api, "luau", va, kThunks[i], &s.original)
                                 : api->hook(va, kThunks[i], &s.original);

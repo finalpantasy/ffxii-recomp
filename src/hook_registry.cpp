@@ -1,6 +1,10 @@
 #include "hook_registry.h"
 
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 
@@ -61,6 +65,28 @@ std::string Text() {
     out += line;
   }
   return out;
+}
+
+std::string ProfText() {
+  ProfTable& t = ProfAll();
+  std::lock_guard<std::mutex> lock(t.mu);
+  std::string out;
+  char line[320];
+  for (auto& [k, p] : t.slots) {
+    const uint64_t calls = p->calls.load(), tot = p->total_ns.load(), orig = p->orig_ns.load();
+    if (!calls) continue;
+    // Owner: the latest record for this VA through the same runtime (two mods of one runtime on one VA merge).
+    std::string owner = "?";
+    for (const Record& r : At(k.first))
+      if (k.second == r.via) owner = r.owner;
+    for (char& ch : owner)
+      if (ch == ' ') ch = '_';
+    std::snprintf(line, sizeof line, "%08llX %s %s %llu %llu %llu\n", static_cast<unsigned long long>(k.first),
+                  owner.c_str(), k.second.c_str(), static_cast<unsigned long long>(calls),
+                  static_cast<unsigned long long>(tot), static_cast<unsigned long long>(tot > orig ? tot - orig : 0));
+    out += line;
+  }
+  return out.empty() ? "no hook calls counted\n" : out;
 }
 
 }  // namespace ffxii::hooks

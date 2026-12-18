@@ -14,6 +14,7 @@ mod board;
 mod gui_deck;
 mod gui_grid;
 mod theme;
+mod toolbar;
 mod layers;
 mod chests;
 mod gamedata;
@@ -25,14 +26,17 @@ mod gui_board;
 mod gui_place;
 mod gui_equip;
 mod gui_save;
+mod gui_tools;
 mod save;
 mod faces;
 mod game;
 mod items;
+mod jobs;
 mod modfs;
 mod ops;
 mod rando;
 mod shops;
+mod tools;
 #[cfg(test)]
 mod tests;
 
