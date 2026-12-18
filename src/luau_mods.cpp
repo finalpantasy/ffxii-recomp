@@ -2,6 +2,8 @@
 
 #include "luau_mods.h"
 
+#include "hud.h"
+
 #include "save_state.h"
 
 #include <algorithm>
@@ -111,6 +113,7 @@ SettingRead g_setting_read;
 ModSettingRead g_mod_setting_read;
 ModSettingWrite g_mod_setting_write;
 NoticeFn g_notice;
+HostUi g_ui;
 SettingWrite g_setting_write;
 
 Mod* ModOf(lua_State* L) { return static_cast<Mod*>(lua_callbacks(L)->userdata); }
@@ -647,6 +650,121 @@ int NoticeLua(lua_State* L) {
   return 0;
 }
 
+float Num(lua_State* L, int t, const char* k, float d) {
+  lua_getfield(L, t, k);
+  const float v = lua_isnumber(L, -1) ? float(lua_tonumber(L, -1)) : d;
+  lua_pop(L, 1);
+  return v;
+}
+
+std::string Str(lua_State* L, int t, const char* k) {
+  lua_getfield(L, t, k);
+  std::string v = lua_isstring(L, -1) ? lua_tostring(L, -1) : "";
+  lua_pop(L, 1);
+  return v;
+}
+
+bool Flag(lua_State* L, int t, const char* k) {
+  lua_getfield(L, t, k);
+  const bool v = lua_toboolean(L, -1) != 0;
+  lua_pop(L, 1);
+  return v;
+}
+
+// One HUD item from the table at index t: text or rect, at x/y (fractions of
+// the picture) or at world wx/wy/wz.
+ffxii::hud::Item HudItem(lua_State* L, int t) {
+  luaL_checktype(L, t, LUA_TTABLE);
+  t = lua_absindex(L, t);
+  ffxii::hud::Item i;
+  i.text = Str(L, t, "text");
+  i.w = Num(L, t, "w", 0);
+  i.h = Num(L, t, "h", 0);
+  if (i.text.empty() && i.w > 0 && i.h > 0) i.kind = ffxii::hud::Kind::kRect;
+  if (i.text.size() > 2000) i.text.resize(2000);
+  i.x = Num(L, t, "x", 0.5f);
+  i.y = Num(L, t, "y", 0.5f);
+  lua_getfield(L, t, "wx");
+  i.world = lua_isnumber(L, -1) != 0;
+  lua_pop(L, 1);
+  i.wx = Num(L, t, "wx", 0);
+  i.wy = Num(L, t, "wy", 0);
+  i.wz = Num(L, t, "wz", 0);
+  i.dx = Num(L, t, "dx", 0);
+  i.dy = Num(L, t, "dy", 0);
+  i.size = Num(L, t, "size", 1);
+  i.rise = Num(L, t, "rise", 0);
+  i.ttl = Num(L, t, "ttl", 0);
+  i.box = Flag(L, t, "box");
+  lua_getfield(L, t, "color");
+  if (lua_isnumber(L, -1)) i.color = uint32_t(lua_tonumber(L, -1));
+  lua_pop(L, 1);
+  const std::string a = Str(L, t, "align");
+  if (a == "left") i.align = ffxii::hud::Align::kLeft;
+  else if (a == "right") i.align = ffxii::hud::Align::kRight;
+  return i;
+}
+
+// ffxii.hud.layer(name, items): replaces this mod's layer of HUD items.
+int HudLayer(lua_State* L) {
+  const std::string name = luaL_checkstring(L, 1);
+  std::vector<ffxii::hud::Item> items;
+  if (!lua_isnoneornil(L, 2)) {
+    luaL_checktype(L, 2, LUA_TTABLE);
+    const int n = lua_objlen(L, 2);
+    for (int k = 1; k <= n && k <= 256; ++k) {
+      lua_rawgeti(L, 2, k);
+      items.push_back(HudItem(L, -1));
+      lua_pop(L, 1);
+    }
+  }
+  const char* id = ModOf(L)->api->mod_id;
+  ffxii::hud::SetLayer(std::string(id ? id : "") + "/" + name, std::move(items));
+  return 0;
+}
+
+// ffxii.hud.add(item): a transient item (ttl seconds, default 1).
+int HudAdd(lua_State* L) {
+  ffxii::hud::Add(HudItem(L, 1));
+  return 0;
+}
+
+int InputCapture(lua_State* L) {
+  if (g_ui.capture) g_ui.capture(lua_toboolean(L, 1) != 0);
+  return 0;
+}
+
+// ffxii.input.pad() -> buttons (XInput bits), lx, ly, rx, ry, lt, rt
+int InputPad(lua_State* L) {
+  int16_t p[7] = {};
+  if (g_ui.pad) g_ui.pad(p);
+  lua_pushnumber(L, uint16_t(p[0]));
+  for (int k = 1; k < 7; ++k) lua_pushnumber(L, p[k]);
+  return 7;
+}
+
+int InputKey(lua_State* L) {
+  const int vk = int(luaL_checknumber(L, 1));
+  lua_pushboolean(L, g_ui.key && vk >= 0 && vk < 256 && g_ui.key(vk));
+  return 1;
+}
+
+// ffxii.camera(command): the model viewer's camera (viewer.h), from a hook on
+// the game thread. Returns ok, reply.
+int CameraFn(lua_State* L) {
+  const std::string cmd = luaL_checkstring(L, 1);
+  bool ok = false;
+  const std::string out = g_ui.camera ? g_ui.camera(cmd, ok) : "no camera here";
+  lua_pushboolean(L, ok);
+  lua_pushlstring(L, out.data(), out.size());
+  return 2;
+}
+
+int Backups(lua_State* L) {
+  if (g_ui.backups) g_ui.backups(int(luaL_checknumber(L, 1)));
+  return 0;
+}
+
 int ModOnChange(lua_State* L) {
   Mod* m = ModOf(L);
   luaL_checktype(L, 1, LUA_TFUNCTION);
@@ -705,6 +823,26 @@ void OpenApi(lua_State* L, Mod* m) {
   lua_pushcfunction(L, ModSetSettingFn, "mod.set_setting");
   lua_setfield(L, -2, "set_setting");
   lua_setfield(L, -2, "mod");
+  lua_newtable(L);
+  lua_pushcfunction(L, HudLayer, "hud.layer");
+  lua_setfield(L, -2, "layer");
+  lua_pushcfunction(L, HudAdd, "hud.add");
+  lua_setfield(L, -2, "add");
+  lua_setfield(L, -2, "hud");
+
+  lua_newtable(L);
+  lua_pushcfunction(L, InputCapture, "input.capture");
+  lua_setfield(L, -2, "capture");
+  lua_pushcfunction(L, InputPad, "input.pad");
+  lua_setfield(L, -2, "pad");
+  lua_pushcfunction(L, InputKey, "input.key");
+  lua_setfield(L, -2, "key");
+  lua_setfield(L, -2, "input");
+  lua_pushcfunction(L, CameraFn, "camera");
+  lua_setfield(L, -2, "camera");
+  lua_pushcfunction(L, Backups, "backups");
+  lua_setfield(L, -2, "backups");
+
   lua_newtable(L);
   lua_pushcfunction(L, NoticeLua, "ui.notice");
   lua_setfield(L, -2, "notice");
@@ -805,6 +943,8 @@ void SetSettingsHandlers(SettingRead read, SettingWrite write) {
 
 void SetModSettingReader(ModSettingRead read) { g_mod_setting_read = std::move(read); }
 void SetModSettingWriter(ModSettingWrite write) { g_mod_setting_write = std::move(write); }
+void SetHostUi(HostUi ui) { g_ui = std::move(ui); }
+
 void SetNoticeHandler(NoticeFn fn) { g_notice = std::move(fn); }
 
 void EmitModSettingChange(const std::string& mod_id, const std::string& key) {

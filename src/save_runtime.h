@@ -12,6 +12,11 @@ namespace ffxii::save {
 void Install();
 void FileClosed(const std::string& host_path, bool write_intent);
 
+// Rolling copies of save slots in <save folder>/autosave-backups, newest `keep`
+// per slot (0, the default: none). Every slot in the folder is copied before the
+// session's first write, then each slot again after it is written.
+void SetBackupKeep(int keep);
+
 void RegisterMod(const std::string& id, const std::string& version,
                  std::uint32_t save_version, bool required);
 

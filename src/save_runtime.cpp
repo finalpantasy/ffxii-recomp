@@ -6,6 +6,8 @@
 #include "stable_ids.h"
 
 #include <algorithm>
+#include <atomic>
+#include <ctime>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -38,6 +40,9 @@ State g_state;
 std::map<std::string, ModState> g_registered;
 int g_slot = -1;
 int g_pending_load = -1;
+std::atomic<int> g_backup_keep{0};
+std::mutex g_backup_mu;
+bool g_backup_swept = false;
 recomp::GuestFn g_load_original = nullptr;
 recomp::GuestFn g_new_game_original = nullptr;
 
@@ -191,6 +196,62 @@ void NewGameHook(recomp::Ctx& c) {
   EmitRuntimeSaveEvents("new_game", nullptr, 0);
 }
 
+std::string Utf8(const fs::path& p) {
+  const auto u = p.u8string();
+  return std::string(u.begin(), u.end());
+}
+
+// Copies one slot file into the backup folder unless the newest copy already
+// matches, then drops the oldest copies beyond `keep`.
+void BackupSlot(const fs::path& file, int keep) {
+  std::vector<std::uint8_t> bytes;
+  if (!ReadFile(Utf8(file), bytes) || !ValidVanilla(bytes)) return;
+  std::error_code ec;
+  const fs::path dir = file.parent_path() / "autosave-backups";
+  fs::create_directories(dir, ec);
+  const std::string prefix = file.filename().string() + ".";
+  std::vector<fs::path> old;
+  for (const auto& e : fs::directory_iterator(dir, ec))
+    if (e.path().filename().string().rfind(prefix, 0) == 0) old.push_back(e.path());
+  std::sort(old.begin(), old.end());
+  if (!old.empty()) {
+    std::vector<std::uint8_t> last;
+    if (ReadFile(Utf8(old.back()), last) && last == bytes) return;
+  }
+  // UTC time, then a counter, so names sort by age.
+  const std::time_t now = std::time(nullptr);
+  char stamp[32];
+  std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", std::gmtime(&now));
+  fs::path out;
+  for (int n = 0; n < 100; ++n) {
+    char tail[8];
+    std::snprintf(tail, sizeof tail, "-%02d", n);
+    out = dir / (prefix + stamp + tail);
+    if (!fs::exists(out, ec)) break;
+  }
+  if (!fs::copy_file(file, out, ec)) {
+    std::fprintf(stderr, "[save] backup of %s failed\n", file.filename().string().c_str());
+    return;
+  }
+  std::fprintf(stderr, "[save] backup %s\n", out.filename().string().c_str());
+  old.push_back(out);
+  for (std::size_t i = 0; i + std::size_t(keep) < old.size(); ++i) fs::remove(old[i], ec);
+}
+
+void Backup(const std::string& host_path, bool write_intent) {
+  const int keep = g_backup_keep.load();
+  if (keep <= 0) return;
+  std::lock_guard<std::mutex> lock(g_backup_mu);
+  const fs::path file = fs::u8path(host_path);
+  if (!g_backup_swept) {
+    g_backup_swept = true;
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(file.parent_path(), ec))
+      if (e.is_regular_file(ec) && FileSlot(Utf8(e.path())) >= 0) BackupSlot(e.path(), keep);
+  }
+  if (write_intent) BackupSlot(file, keep);
+}
+
 }  // namespace
 
 void Install() {
@@ -247,6 +308,8 @@ bool WriteMod(const std::string& id, std::span<const std::uint8_t> data,
   return true;
 }
 
+void SetBackupKeep(int keep) { g_backup_keep = std::clamp(keep, 0, 100); }
+
 void FileClosed(const std::string& host_path, bool write_intent) {
   const int slot = FileSlot(host_path);
   if (slot < 0) {
@@ -256,6 +319,7 @@ void FileClosed(const std::string& host_path, bool write_intent) {
     return;
   }
   std::fprintf(stderr, "[save] close slot %d, write_intent %d\n", slot, int(write_intent));
+  Backup(host_path, write_intent);
   if (!write_intent) {
     std::vector<std::uint8_t> vanilla;
     if (!ReadFile(host_path, vanilla) || !ValidVanilla(vanilla)) return;

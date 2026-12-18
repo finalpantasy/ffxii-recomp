@@ -26,17 +26,22 @@
 #include <vector>
 
 #include "config_rows.h"
+#include "guest_globals.h"
+#include "hud.h"
 #include "imgui.h"
 #include "imgui_impl_dx11.h"
 #include "luau_mods.h"
 #include "mod_index.h"
 #include "mods_live.h"
+#include "save_runtime.h"
 #include "settings.h"
+#include "viewer.h"
 
 namespace recomp {
 extern std::atomic<uint8_t> g_key_down[256];
 }
 namespace recomp::hle {
+extern int g_hide_ui;
 extern void (*g_present_overlay)(IDXGISwapChain*);
 extern bool (*g_input_capture)();
 extern void (*g_pad_observer)(const uint8_t* gamepad);
@@ -47,6 +52,9 @@ namespace {
 
 std::atomic<bool> g_open{false};
 std::atomic<uint16_t> g_pad{0};
+// What scripts read (ffxii.input): the raw XInput state and their own capture.
+std::atomic<int16_t> g_raw_pad[7];
+std::atomic<bool> g_script_capture{false};
 uint16_t g_pad_prev = 0;
 bool g_f5_prev = false;
 std::atomic<bool> g_refresh_pending{false};
@@ -512,6 +520,76 @@ void Toast(const std::string& text, float a, UINT w, UINT h) {
   d->AddText(nullptr, 0, ImVec2(p0.x + fs * 1.2f, p0.y + fs * 0.6f), TextCol(a), text.c_str(), nullptr, float(w) * 0.5f);
 }
 
+// The HUD items scripts asked for (hud.h), under the menu. Positions are on the
+// game's picture, which is letterboxed to the camera's aspect.
+void DrawHud(UINT w, UINT h) {
+  const std::vector<hud::Item> items = hud::Snapshot();
+  if (items.empty()) return;
+  const uint64_t cam = guest::Global<uint64_t>{0x1F7F598}.Get();
+  float m00 = 0, m11 = 0, aspect = 0;
+  if (cam) {
+    std::memcpy(&m00, recomp::g_guest_base + cam + 0x6C8, 4);
+    std::memcpy(&m11, recomp::g_guest_base + cam + 0x6DC, 4);
+    std::memcpy(&aspect, recomp::g_guest_base + cam + 0x758, 4);
+  }
+  float pw = float(w), ph = float(h);
+  if (aspect > 0.5f && aspect < 5.0f) {
+    if (pw / ph > aspect) pw = ph * aspect;
+    else ph = pw / aspect;
+  }
+  const float px = (float(w) - pw) * 0.5f, py = (float(h) - ph) * 0.5f;
+  const float k = ph / 720.0f;
+  const guest::Mat4 view = guest::kRenderView.Get();
+  ImDrawList* d = ImGui::GetBackgroundDrawList();
+  ImFont* font = g_gpu.body;
+  const auto now = std::chrono::steady_clock::now();
+  // World labels also hide while the camera hides the game HUD (photo mode)
+  // and in the main menu (0x100000) or events (0x10000): the OR of the
+  // flag words game function 0x2E0FA0 returns.
+  uint32_t flags = 0;
+  for (uint32_t va = 0x215F1C0; va <= 0x215F200; va += 4) flags |= guest::Global<uint32_t>{va}.Get();
+  const bool world_hidden = recomp::hle::g_hide_ui == 1 || (flags & 0x110000) != 0;
+  for (const hud::Item& i : items) {
+    if (i.world && world_hidden) continue;
+    const float age = std::chrono::duration<float>(now - i.born).count();
+    const float fade = i.ttl > 0 ? std::clamp((i.ttl - age) / 0.3f, 0.0f, 1.0f) : 1.0f;
+    float x, y;
+    if (i.world) {
+      if (!cam) continue;
+      float e[3];
+      for (int c = 0; c < 3; ++c)
+        e[c] = i.wx * view.m[0][c] + i.wy * view.m[1][c] + i.wz * view.m[2][c] + view.m[3][c];
+      if (!(e[2] < -0.1f)) continue;  // behind the camera
+      const float nx = e[0] * m00 / -e[2], ny = e[1] * m11 / -e[2];
+      if (!(std::fabs(nx) < 1.2f && std::fabs(ny) < 1.2f)) continue;
+      x = px + (nx * 0.5f + 0.5f) * pw;
+      y = py + (0.5f - ny * 0.5f) * ph;
+    } else {
+      x = px + i.x * pw;
+      y = py + i.y * ph;
+    }
+    x += i.dx * k;
+    y += (i.dy - i.rise * age) * k;
+    const uint32_t c = i.color;
+    const float a = float(c & 0xFF) / 255.0f * fade;
+    const ImU32 col = IM_COL32(c >> 24, (c >> 16) & 0xFF, (c >> 8) & 0xFF, int(a * 255));
+    if (i.kind == hud::Kind::kRect) {
+      d->AddRectFilled(ImVec2(x, y), ImVec2(x + i.w * pw, y + i.h * ph), col);
+      continue;
+    }
+    const float size = std::clamp(22.0f * k * i.size, 8.0f, 200.0f);
+    const ImVec2 ts = font->CalcTextSizeA(size, FLT_MAX, 0, i.text.c_str());
+    if (i.align == hud::Align::kCenter) x -= ts.x * 0.5f;
+    else if (i.align == hud::Align::kRight) x -= ts.x;
+    if (i.box)
+      d->AddRectFilled(ImVec2(x - size * 0.4f, y - size * 0.2f), ImVec2(x + ts.x + size * 0.4f, y + ts.y + size * 0.2f),
+                       Col(6, 10, 18, 0.78f * a), size * 0.25f);
+    const float o = std::max(1.0f, size / 14.0f);
+    d->AddText(font, size, ImVec2(x + o, y + o), IM_COL32(0, 0, 0, int(a * 220)), i.text.c_str());
+    d->AddText(font, size, ImVec2(x, y), col, i.text.c_str());
+  }
+}
+
 void Draw(IDXGISwapChain* swap) {
   // F5, or Back (0x20) held with Y (0x8000), opens and closes the menu.
   const bool f5 = recomp::g_key_down[0x74].load() != 0;
@@ -539,7 +617,7 @@ void Draw(IDXGISwapChain* swap) {
     }
   }
   const bool open = g_open.load();
-  if (!open && notice.empty()) return;
+  if (!open && notice.empty() && hud::Empty()) return;
   if (!Init(swap)) return;
   ID3D11Texture2D* back = nullptr;
   if (FAILED(swap->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back))) || !back) return;
@@ -561,6 +639,7 @@ void Draw(IDXGISwapChain* swap) {
   FeedInput();
   ImGui_ImplDX11_NewFrame();
   ImGui::NewFrame();
+  DrawHud(desc.Width, desc.Height);
   if (open) Panel(desc.Width, desc.Height);
   if (!notice.empty()) Toast(notice, notice_a, desc.Width, desc.Height);
   ImGui::Render();
@@ -577,10 +656,19 @@ void Draw(IDXGISwapChain* swap) {
   ImGui::SetCurrentContext(prev);
 }
 
-bool Capture() { return g_open.load(); }
+bool Capture() { return g_open.load() || g_script_capture.load(); }
 void ObservePad(const uint8_t* g) {
   uint16_t b;
   std::memcpy(&b, g, 2);
+  // XINPUT_GAMEPAD: buttons u16, two trigger bytes, four stick words.
+  g_raw_pad[0] = int16_t(b);
+  for (int k = 0; k < 4; ++k) {
+    int16_t v;
+    std::memcpy(&v, g + 4 + k * 2, 2);
+    g_raw_pad[1 + k] = v;
+  }
+  g_raw_pad[5] = g[2];
+  g_raw_pad[6] = g[3];
   // The left stick also moves the cursor.
   int16_t ly;
   std::memcpy(&ly, g + 6, 2);
@@ -602,6 +690,15 @@ void Install() {
   luau::SetModSettingReader(&ReadSetting);
   luau::SetModSettingWriter(&WriteSettingQuiet);
   luau::SetNoticeHandler(&Notice);
+  luau::HostUi ui;
+  ui.capture = [](bool on) { g_script_capture = on; };
+  ui.pad = [](int16_t out[7]) {
+    for (int k = 0; k < 7; ++k) out[k] = g_raw_pad[k].load();
+  };
+  ui.key = [](int vk) { return recomp::g_key_down[vk].load() != 0; };
+  ui.camera = [](const std::string& cmd, bool& ok) { return viewer::Command(cmd, ok); };
+  ui.backups = [](int keep) { save::SetBackupKeep(keep); };
+  luau::SetHostUi(std::move(ui));
 }
 
 bool IsOpen() { return g_open.load(); }

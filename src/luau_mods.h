@@ -80,6 +80,17 @@ void SetModSettingWriter(ModSettingWrite write);
 using NoticeFn = std::function<void(const std::string& text)>;
 void SetNoticeHandler(NoticeFn fn);
 
+// Host services for ffxii.input, ffxii.camera and ffxii.backups. Unset in
+// tools without a window; the calls then do nothing and return zero.
+struct HostUi {
+  std::function<void(bool)> capture;         // hold the game's pad and keys
+  std::function<void(int16_t out[7])> pad;   // buttons, lx, ly, rx, ry, lt, rt (XInput)
+  std::function<bool(int)> key;              // virtual-key down
+  std::function<std::string(const std::string&, bool&)> camera;  // viewer commands
+  std::function<void(int)> backups;          // copies of each save slot to keep
+};
+void SetHostUi(HostUi ui);
+
 // Runs a registered save callback. mod_id is null for all mods; load supplies
 // that mod's stored save_version. Calls and logs on the current game thread.
 void EmitSaveEvent(const char* event, const char* mod_id, std::uint32_t stored_version);

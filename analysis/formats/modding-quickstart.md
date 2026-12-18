@@ -231,3 +231,27 @@ Entering a Luau hook costs about 60 ns on a loaded machine, almost all of it Lua
 WebAssembly (`examples/modlab/lab-wasm`, C built to wasm32 by CMake when Wasmtime is configured) runs the same tests through Wasmtime's unchecked call path. With checked calls each hook cost about 440 ns; unchecked calls and host functions brought it to 115-123 ns for the filter and table read and 358 ns for the 32-read loop, against 731 ns (Luau native) and 1,105 ns (Luau interpreter) in the same run (99% machine load, `modlab-wasm2.json`). All results matched. With the time limit on, the same tests took 131-137 ns and 415 ns (`modlab-wasm3.json`, 100% load).
 
 First results (Ryzen 9 9950X3D2, machine at 100% CPU from other work, 1,000,000 calls, median of 5): game function alone about 2 ns; C and C++ add 3-4 ns for the filter and table read and about 56-59 ns for the loop; Luau adds about 105-136 ns for the filter and table read (native code and interpreter about the same, so the boundary dominates) and 796 ns (native) or 1,190 ns (interpreter) for the loop. All 15 language-test pairs returned correct results.
+
+## HUD, input, camera and backups (Luau)
+
+| Function | Does |
+|---|---|
+| `ffxii.hud.layer(name, items)` | replace this mod's named layer of on-screen items; `{}` or nil clears it |
+| `ffxii.hud.add(item)` | a short-lived item (`ttl` seconds, default 1) |
+| `ffxii.input.pad()` | returns XInput buttons, lx, ly, rx, ry, left trigger, right trigger |
+| `ffxii.input.key(vk)` | is a Windows virtual key down |
+| `ffxii.input.capture(on)` | keep the pad and keys away from the game |
+| `ffxii.camera(command)` | the free orbit camera: `on`, `off`, `set yaw= pitch= dist= height=`, `target player`, `hud on`, `hud off`; call from a hook. Returns ok, reply |
+| `ffxii.backups(keep)` | keep this many dated copies of each save slot in `autosave-backups` (0 turns it off) |
+
+An item is a table. `text` draws text; `w` and `h` without text draw a filled rectangle. `x`, `y`, `w`, `h` are fractions of the game picture. `wx`, `wy`, `wz` place it at a point in the world instead. `dx`, `dy` and `rise` (upward, per second) are pixels at 720p. `color` is `0xRRGGBBAA`. Also `size` (1 is normal), `align` (`center`, `left`, `right`), `box` (dark background) and `ttl`.
+
+```lua
+ffxii.hud.add({ text = "128", color = 0xFFD23CFF, wx = x, wy = y, wz = z, rise = 40, ttl = 1.2 })
+```
+
+`examples/luau-damage-numbers`, `luau-steal-odds`, `luau-bestiary`, `luau-photo-mode` and `luau-autosave-backups` use these.
+
+## Retranslation and text packs
+
+`ffxii-dev textpack init <mod dir>` writes a patch file for every English text file, one commented line per string. Uncomment a line and replace its text. `ffxii-dev textpack check <mod dir>` reports bad keys, bad characters and lines left unchanged. The scaffold holds the game's text, so publish only the lines you wrote. `--filter '*battle_pack.bin'` limits it to some files.

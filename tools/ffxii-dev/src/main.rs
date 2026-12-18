@@ -18,6 +18,7 @@ mod textfmt;
 mod vbf;
 mod pbrmaps;
 mod texpack;
+mod textpack;
 mod recap;
 mod scenario;
 mod bench;
@@ -73,6 +74,7 @@ Frame capture (offline, no game needed):
   nexus import <mod .zip or folder> <mods dir> [--vbf P] [--all] [--force]  turn a downloaded External File Loader mod into mod folders (Lua kept under legacy-lua/, not run)
   texdiff <name> --mods DIR [scenario flags]  run a scenario without and with a mods folder, diff the shots
   texpack <png> <orig.dds.phyre> --mod DIR | --masters DIR --orig DIR --mod DIR  pack a texture mod (texpack --help)
+  textpack init|check <mod dir>   scaffold and check a retranslation text mod (textpack without args for help)
   regress <baseline dir> <new dir> [--max-changed 1.0] [--min-psnr 35] [--out r.png] [--bless]
                                compare two shot series by file name; PASS or FAIL, failing pairs as a sheet
   strip <dir|img...> [--match s] [--cols 4] [--cell 480] [--out f.png]
@@ -685,6 +687,7 @@ fn main() {
     let result: Result<String, String> = match cmd.as_str() {
         "bars" => analysis::bars(&args),
         "texpack" => texpack::run(&args),
+        "textpack" => textpack::run(&args),
         "pbrmaps" => pbrmaps::run(&args),
         "texmap" => texmap::run_p(port, &args),
         "texcheck" => texcheck::run(&args),
