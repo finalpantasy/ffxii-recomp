@@ -16,12 +16,12 @@
       "kind": "git-fork",
       "upstream_url": "https://github.com/JTM-rootstorm/SwARc.git",
       "upstream_base": "9170ecc1ebea55ef48a0a7b9c10882711dd3c213",
-      "required_head": "197ceb7aa872fb266c8f46efd33eb0f663869509",
-      "commits_after_base": 93,
+      "required_head": "4a2230da3d32ab095ebfc974d7c53771b2fa5519",
+      "commits_after_base": 95,
       "patch_directory": "patches/swarc",
-      "patch_count": 93,
+      "patch_count": 95,
       "last_patch": "0130-d3d11-shader-create-stats-ID_D3D_SHADER_STATS-and-sh.patch",
-      "patched_tree": "cbe7d240322600b6216166ae949a000509fd920a",
+      "patched_tree": "ccf2fcac626b13eee6152f87e24c51ee3afdb5ee",
       "publication_required": false
     },
     "wasmtime": {
