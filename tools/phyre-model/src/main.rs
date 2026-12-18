@@ -273,7 +273,8 @@ fn decode(m: &Model, s: &Seg) -> Result<Verts, String> {
                 }
                 f12 += 1;
             }
-            8 => v.uv = (0..b.elems).map(|i| core::array::from_fn(|k| f32at(d, base + i * 8 + 4 * k))).collect(),
+            // Only per-vertex UV blocks: a later block with another count must not replace them.
+            8 if v.pos.is_empty() || b.elems == v.pos.len() => v.uv = (0..b.elems).map(|i| core::array::from_fn(|k| f32at(d, base + i * 8 + 4 * k))).collect(),
             16 => {
                 if f16 == 1 {
                     v.wgt = (0..b.elems).map(|i| core::array::from_fn(|k| f32at(d, base + i * 16 + 4 * k))).collect();
@@ -982,6 +983,17 @@ fn import(m: &Model, glb: &[u8]) -> Result<(Vec<u8>, ImportReport), String> {
         };
         for (bk, blk) in s.blocks.iter().enumerate() {
             let w = blk.stride;
+            // A block whose element count is not the vertex count (srb0102 has UV blocks of 3 per vertex)
+            // is not edited per vertex: it keeps its bytes and its count.
+            if blk.elems != on {
+                if n != on {
+                    return Err(format!("segment {si}: a stride {w} block holds {} entries for {on} vertices, so the vertex count cannot change", blk.elems));
+                }
+                let o = m.vb_start + blk.off;
+                let b = dbo + (bi + bk) * dbs;
+                vb_items.push(Item { orig_off: blk.off, orig_size: blk.size, bytes: m.d[o..o + blk.size].to_vec(), off_at: b + 19, size_at: b + 23 });
+                continue;
+            }
             let mut bytes: Vec<u8> = Vec::with_capacity(n * w);
             for k in 0..n {
                 let raw = rawf(blk, k, w);

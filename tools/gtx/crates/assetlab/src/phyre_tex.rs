@@ -38,7 +38,7 @@ fn mip_dims(m: &Meta) -> Vec<(usize, usize)> {
 fn level_bytes(fmt: &str, w: usize, h: usize) -> Option<usize> {
     match fmt {
         "ARGB8" => Some(w * h * 4),
-        "BC5" => Some(w.div_ceil(4).max(1) * h.div_ceil(4).max(1) * 16),
+        "BC5" | "DXT5" => Some(w.div_ceil(4).max(1) * h.div_ceil(4).max(1) * 16),
         _ => None,
     }
 }
@@ -86,6 +86,39 @@ fn bc4_encode(v: &[u8; 16]) -> [u8; 8] {
     o
 }
 
+/// RGB565 endpoints and the four colors of a BC3 color block (always four-color mode).
+fn bc1_palette(c0: u16, c1: u16) -> [[u8; 3]; 4] {
+    let rgb = |c: u16| {
+        let (r, g, b) = ((c >> 11) as u32, ((c >> 5) & 63) as u32, (c & 31) as u32);
+        [(r << 3 | r >> 2) as u8, (g << 2 | g >> 4) as u8, (b << 3 | b >> 2) as u8]
+    };
+    let (a, b) = (rgb(c0), rgb(c1));
+    let mix = |wa: u32, wb: u32| -> [u8; 3] { std::array::from_fn(|k| ((wa * a[k] as u32 + wb * b[k] as u32) / 3) as u8) };
+    [a, b, mix(2, 1), mix(1, 2)]
+}
+
+/// Simple range-fit color block: endpoints from the per-channel bounds.
+fn bc1_encode(px: &[[u8; 3]; 16]) -> [u8; 8] {
+    let pack = |c: [u8; 3]| {
+        let q = |v: u8, max: u32| (v as u32 * max + 127) / 255;
+        ((q(c[0], 31) << 11) | (q(c[1], 63) << 5) | q(c[2], 31)) as u16
+    };
+    let hi: [u8; 3] = std::array::from_fn(|k| px.iter().map(|p| p[k]).max().unwrap());
+    let lo: [u8; 3] = std::array::from_fn(|k| px.iter().map(|p| p[k]).min().unwrap());
+    let (c0, c1) = (pack(hi), pack(lo));
+    let pal = bc1_palette(c0, c1);
+    let mut bits = 0u32;
+    for (i, p) in px.iter().enumerate() {
+        let best = (0..4).min_by_key(|&j| (0..3).map(|k| (p[k] as i32 - pal[j][k] as i32).pow(2)).sum::<i32>()).unwrap();
+        bits |= (best as u32) << (2 * i);
+    }
+    let mut o = [0u8; 8];
+    o[..2].copy_from_slice(&c0.to_le_bytes());
+    o[2..4].copy_from_slice(&c1.to_le_bytes());
+    o[4..].copy_from_slice(&bits.to_le_bytes());
+    o
+}
+
 /// Decodes mip 0 to RGBA8. BC5 gives X, Y and a reconstructed Z in blue, alpha 255.
 pub(crate) fn decode0(m: &Meta, d: &[u8]) -> Result<Vec<u8>, String> {
     let (w, h) = (m.w, m.h);
@@ -99,6 +132,23 @@ pub(crate) fn decode0(m: &Meta, d: &[u8]) -> Result<Vec<u8>, String> {
                 o[i * 4 + 1] = px[i * 4 + 1];
                 o[i * 4 + 2] = px[i * 4];
                 o[i * 4 + 3] = px[i * 4 + 3];
+            }
+        }
+        "DXT5" => {
+            let bw = w.div_ceil(4);
+            for (bi, blk) in px.chunks(16).enumerate() {
+                let (bx, by) = (bi % bw, bi / bw);
+                let mut al = [0u8; 16];
+                bc4_decode(&blk[..8], &mut al);
+                let pal = bc1_palette(u16::from_le_bytes([blk[8], blk[9]]), u16::from_le_bytes([blk[10], blk[11]]));
+                let bits = u32::from_le_bytes([blk[12], blk[13], blk[14], blk[15]]);
+                for k in 0..16 {
+                    let (x, y) = (bx * 4 + k % 4, by * 4 + k / 4);
+                    if x < w && y < h {
+                        let c = pal[((bits >> (2 * k)) & 3) as usize];
+                        o[(y * w + x) * 4..(y * w + x) * 4 + 4].copy_from_slice(&[c[0], c[1], c[2], al[k]]);
+                    }
+                }
             }
         }
         _ => {
@@ -171,6 +221,22 @@ pub(crate) fn encode_chain(m: &Meta, rgba: &[u8]) -> Result<Vec<u8>, String> {
                     }
                 }
             }
+            "DXT5" => {
+                let (bw, bh) = (w.div_ceil(4), h.div_ceil(4));
+                for by in 0..bh {
+                    for bx in 0..bw {
+                        let (mut al, mut rgb) = ([0u8; 16], [[0u8; 3]; 16]);
+                        for k in 0..16 {
+                            let (x, y) = ((bx * 4 + k % 4).min(w - 1), (by * 4 + k / 4).min(h - 1));
+                            let p = &cur[(y * w + x) * 4..(y * w + x) * 4 + 4];
+                            al[k] = p[3];
+                            rgb[k] = [p[0], p[1], p[2]];
+                        }
+                        out.extend_from_slice(&bc4_encode(&al));
+                        out.extend_from_slice(&bc1_encode(&rgb));
+                    }
+                }
+            }
             f => return Err(format!("unsupported format {f}")),
         }
     }
@@ -232,7 +298,7 @@ pub fn pack_bytes(template: &[u8], w: usize, h: usize, rgba: &[u8]) -> Result<(V
     }
     // Unchanged image: keep every original byte.
     let orig0 = decode0(&m, template)?;
-    let cmp_alpha = m.fmt == "ARGB8";
+    let cmp_alpha = m.fmt != "BC5";
     let same = orig0.chunks(4).zip(rgba.chunks(4)).all(|(a, b)| a[..3] == b[..3] && (!cmp_alpha || a[3] == b[3]));
     if same {
         return Ok((template.to_vec(), true));

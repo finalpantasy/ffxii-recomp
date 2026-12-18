@@ -18,56 +18,103 @@ identical (or with `--keep`). Exit 0 when nothing differs, 1 when something does
 `unsupported` and `no_converter` are gaps, not failures.
 
 `replace-test` writes the converted-back file to `<mods-out>/<id>/files/<archive path>` with a
-`mod.ini`, ready for `--mods-dir`. `--edit invert` (textures only) inverts RGB so the change is
+`mod.ini`, ready for `--mods-dir`. `--edit invert` (2D textures only) inverts RGB so the change is
 visible in game. With `--recomp EXE` it runs `EXE --mods-list` (which exits without starting the
 game) and reports whether the recomp resolves the mod. The tool never launches the game.
 
 ## Converters
 
-Registered in the adapter (`--game FILE.json`, key `assetlab.converters`); with no adapter only the
-builtin texture converter is known.
+Registered in the adapter (`--game FILE.json`, key `assetlab.converters`); with no adapter the
+builtins below are used.
 
-- `{"ext": ".dds.phyre", "builtin": "phyre-tex"}`: PhyreEngine ARGB8/BC5 textures to PNG and back
-  (code copied from `tools/ffxii-dev/src/phyre.rs`; VBF reader from `vbf.rs`).
+| builtin | files | open form |
+|---|---|---|
+| `phyre-tex` | `.dds.phyre` | PNG for ARGB8, BC5 and DXT5; DDS (DX10, R16G16B16A16_FLOAT) for RGBA16F cube maps |
+| `ff12-text` | `.ebp`, `.bin` | JSON: EBP2 script text, st2e tables, word tables, packs such as `battle_pack.bin` |
+| `plain-text` | `.txt`, `.json` | UTF-8 text (BOM and UTF-16 byte order kept) |
+
+- `phyre-tex` is copied from `tools/ffxii-dev/src/phyre.rs` (plus DXT5 and `cubemap.rs`), the VBF
+  reader from `vbf.rs`, and `textfmt.rs` is a copy of `tools/ffxii-dev/src/textfmt.rs`. Changes to
+  the originals must be copied over by hand.
 - External: `{"ext", "name", "to": [argv], "to_ext", "from": [argv]}`. `{in}`, `{out}` and
   `{template}` are replaced; the child gets 120 s, output goes to a log file, and only that child
   is ever killed. `games/ffxii-assetlab.json` wires `tools/phyre-model` (`export` / `import`);
   `games/spira-assetlab.example.json` and `games/gaw-assetlab.example.json` show the shape for
   Spira (glTF/KTX2) and GAW (FF9 workbench), with placeholder commands.
 
-What "identical" means for textures: the builtin path returns the template's bytes when the decoded
-pixels match, so it proves decode and PNG I/O are lossless, not that the encoder reproduces the
-file. The extra column `mip_chain_regenerates_exactly` is the stronger check (the original mip chain
-equals a regeneration from mip 0, ARGB8 only). Models go through the real `import`, so identical
-there means the importer rewrote every byte.
+What "identical" proves differs by type:
 
-## Evidence (2026-12-17, real files of the owner's install, nothing in git)
+- 2D textures: the builtin returns the template's bytes when the decoded pixels match, so it proves
+  decode and PNG I/O are lossless, not that the encoder reproduces the file. The column
+  `mip_chain_regenerates_exactly` is the stronger check (ARGB8 only).
+- Cube maps: the pixel bytes are copied into the DDS and back. Six faces each with their mip chain
+  is also the DDS order (checked on three files: each face's box-filtered mip 0 matches the data
+  where mip 1 would be, mean error 0.0001 to 0.012, against 0.08 to 0.42 for a mip-major layout).
+- Text: every string is encoded again from the JSON text and the file is rebuilt
+  (`strings_decoded_as_text` counts strings that did not need a hex fallback). Data records stay
+  hex. A file with no strings is `unsupported`.
+- Plain text: a decode and re-encode of the same characters; a weak check by nature.
+- Models go through the real `import`, so identical means the importer rewrote every byte.
 
-Runs under `A:/AI/ffxii-win/lab-text/assetlab/`: `run-mixed2` (400 files spread over the whole
-archive, 27 types), `run-phyre` (300 textures and models), `run-mixed` (first run, 300 files).
+## Coverage (2026-12-17, real files of the owner's install, nothing in git)
 
-| run | files | identical | differs | unsupported | no converter |
-|---|---:|---:|---:|---:|---:|
-| run-phyre | 300 | 208 | 1 | 91 | 0 |
-| run-mixed2 | 400 | 102 | 1 | 58 | 239 |
+Runs under `A:/AI/ffxii-win/lab-text/assetlab/`. Same sample sizes before (`run-phyre`,
+`run-mixed2`) and after (`run-phyre-v2`, `run-mixed2-v2`). "Before" and "after" are identical
+counts out of the files sampled.
 
-- `dds.phyre`: 282 sampled, 191 identical, 91 unsupported (58 DXT5 textures, 33 cubemaps with no
-  `PTexture2D` marker). Mip chain regenerates exactly for 103 of 113 ARGB8 files.
-- `dae.phyre` (models, phyre-model export then import): 17 of 18 identical. One differs:
-  `srb0102.dae.phyre` comes back 21,504 bytes smaller (11,503,078 to 11,481,574, first difference at
-  0x4d); a real importer gap to look at.
-- 25 other types (txt, ebp, win.sab, mot, dat, efx, ca, ah, vpc, snd, cm, mpk, webm, ...): no
-  converter in this tool yet (`ebp`/`txt` text has converters in `ffxii-dev textfmt` and the C++
-  `text_formats`, not wired here).
-- `replace-test` of one texture: `replace-mods/assetlab-roundtrip` is a valid mod; the recomp's
-  `--mods-list` reports `mods: 1, files served: 1, conflicts: 0` (`replace-test.json`). The game
-  was not run.
-- Tests: `cargo test -p gtx-assetlab`, 10 pass (synthetic texture, glob, diff reasons, builtin and
-  external converters incl. failure exit, folder coverage, replace-test).
+| run | type | files | before | after | left over |
+|---|---|---:|---:|---:|---|
+| phyre (300) | `dds.phyre` | 282 | 191 | 282 | |
+| phyre (300) | `dae.phyre` | 18 | 17 | 18 | |
+| mixed (400) | `dds.phyre` | 151 | 93 | 151 | |
+| mixed (400) | `dae.phyre` | 10 | 9 | 10 | |
+| mixed (400) | `txt` | 44 | 0 | 44 | |
+| mixed (400) | `ebp` | 43 | 0 | 35 | 8 scripts with no text |
+| mixed (400) | `json` | 4 | 0 | 4 | |
+| mixed (400) | `bin` | 4 | 0 | 2 | 2 hold no strings |
+| mixed (400) | 22 other types | 144 | 0 | 0 | no converter |
 
-Build: `CARGO_TARGET_DIR=A:/AI/ffxii-win/cargo-target-gtx-assetlab cargo build --release` in `tools/gtx`.
-phyre-model must be built from this tree (an older binary lacks `import`).
+Totals: phyre 208 to 300 of 300; mixed 102 to 246 of 400; no `differs` in either.
+
+Text only:
+
+- `run-text-v2` (`*.{ebp,bin}`, 600 files): 404 identical, 0 differs, 13,316 of 13,316 strings
+  readable. Unsupported: 135 EBP2 scripts whose text slot is 0, 61 `bin` files without strings
+  (other binary formats, and data or empty st2e tables).
+- `run-tables-v2`: US `battle_pack.bin`, `word.bin`, `menu_command.bin`, `help_menu.bin` and
+  `battle_message.bin` are all identical (8,832 of 8,832 strings).
+
+### `srb0102.dae.phyre` (was 21,504 bytes short): fixed in `tools/phyre-model`
+
+16 of its segments have four UV blocks with 63 entries for 21 vertices (three streams each). The
+importer wrote one entry per vertex, cutting 64 blocks by 42 entries of 8 bytes (21,504). Such
+blocks now keep their bytes and count, and a vertex-count change on a segment that has one is
+refused. The exporter also let those blocks replace the segment's real UV block, so these 16
+segments had no `TEXCOORD_0` in the glb (617 of 633 primitives, now 633). What the 63-entry blocks
+mean is not known; they are not exposed for editing.
+
+## Not converted yet
+
+Whole-archive file counts (89,414 files), largest first:
+
+`win.sab` 4,477, `mot` 4,392, `efx` 3,288, `ca` 3,164, `dat` 2,948, `ah` 2,564, `snd` 2,304,
+`vpc` 1,809, `vpcjp` 1,809, `cm` 1,066, `mpk` 550, `tm2` 447, `efb` 410, `ard` 332, `nmb` 332,
+`seb` 248, `orb.sab` 132, `mrp` 116, `win.mab` 116, `ta` 45, `mh` 43, `webm` 40, `adm` 39,
+`ker` 34, `cl2` 20, `as7` 18, `csv` 17, `sav` 16, then 9 types with 14 or fewer.
+
+`webm` is already an open format, and `csv`, `lst`, `h` are probably plain text (not checked).
+The audio banks (`win.sab`, `win.mab`, `orb.sab`) and `mot` are the largest groups to study next;
+the tool has no layout for any of them.
+
+## Build and test
+
+In `tools/gtx`: `CARGO_TARGET_DIR=A:/AI/ffxii-win/cargo-target-gtx-assetconv cargo build --release`,
+and `cargo test --release -p gtx-assetlab` (16 tests, synthetic data only). Build `phyre-model`
+from this tree into the same target directory, which is where the adapter looks.
+
+`replace-test` of one texture (first run) wrote a valid mod: the recomp's `--mods-list` reported
+`mods: 1, files served: 1, conflicts: 0`. The game was not run.
 
 ## Proposed INDEX.md row
 
-`| gtx assetlab | Round trip game assets (extract, convert to open format, convert back, compare bytes) and show coverage by file type; replace-test writes a test mod. Converters from adapter files (builtin Phyre textures, phyre-model glb, external commands for Spira/GAW). | tools/gtx/crates/assetlab |`
+`| gtx assetlab | Round trip game assets (extract, convert to open format, convert back, compare bytes) and show coverage by file type; replace-test writes a test mod. Builtins for Phyre textures and FFXII text; external converters (phyre-model glb, Spira/GAW) from adapter files. | tools/gtx/crates/assetlab |`
