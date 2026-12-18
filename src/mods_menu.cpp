@@ -634,6 +634,8 @@ void DrawHud(UINT w, UINT h) {
     d->AddText(font, size, ImVec2(x + o, y + o), IM_COL32(0, 0, 0, int(a * 220)), i.text.c_str());
     d->AddText(font, size, ImVec2(x, y), col, i.text.c_str());
   }
+}
+
 // The job list beside the job wheel (extra_jobs.cpp): every job, the one under
 // the wheel cursor highlighted. It takes no input: Up/Down reach the wheel,
 // which walks the list, so the game's own confirm and preview keep working.
