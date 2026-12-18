@@ -75,7 +75,9 @@ using Sock = int;
 #include "entry_trace.h"
 #include "fps_menu.h"
 #include "frame_rate.h"
+#include "audio_options.h"
 #include "hook_registry.h"
+#include "mods_live.h"
 #include "luau_mods.h"
 #include "config_rows.h"
 #include "display_opts.h"
@@ -593,6 +595,42 @@ bool Handle(Reader& r, const std::string& line) {
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
     const int now = ::ffxii::frame_rate::CurrentRate();
     return Reply(s, now == want, std::to_string(now) + (now == want ? "\n" : " (not switched in 15 s)\n"));
+  }
+  if (c == "audio") {
+    // audio [speakers auto|stereo|5.1|7.1|headphones] [night on|off]: live sound options.
+    // With no arguments, the state: layout, night mode, the game's mix and the device stream.
+    char a[32] = {}, b[32] = {};
+    const int n = std::sscanf(args, "%31s %31s", a, b);
+    std::string out;
+    if (n == 2 && std::string(a) == "speakers") {
+      const int v = audio_options::FromName(b);
+      if (v < 0) return Reply(s, false, "speakers: auto, stereo, 5.1, 7.1 or headphones\n");
+      audio_options::SetSpeakers(audio_options::Speakers(v));
+    } else if (n == 2 && std::string(a) == "night") {
+      const std::string v = b;
+      if (v != "on" && v != "off" && v != "1" && v != "0") return Reply(s, false, "night: on or off\n");
+      audio_options::SetNightMode(v == "on" || v == "1");
+    } else if (n != 0) {
+      return Reply(s, false, "usage: audio [speakers <layout>] [night on|off]\n");
+    }
+    return Reply(s, true, audio_options::Describe() + "\n");
+  }
+  if (c == "mod") {
+    // mod list | mod reload <id> | mod sync: Luau and WebAssembly mods while the game runs.
+    // Turning one on or off is the mods menu's job; reload runs its scripts again.
+    char w[16] = {}, id[128] = {};
+    std::sscanf(args, "%15s %127s", w, id);
+    const std::string what = w;
+    if (what == "list" || what.empty()) return Reply(s, true, mods::ScriptModList());
+    if (what == "reload" && *id) {
+      const std::string r = mods::SyncScriptMods(id, true);
+      return Reply(s, true, r.empty() ? "nothing to reload\n" : r);
+    }
+    if (what == "sync") {
+      const std::string r = mods::SyncScriptMods();
+      return Reply(s, true, r.empty() ? "no changes\n" : r);
+    }
+    return Reply(s, false, "usage: mod list | mod reload <id> | mod sync\n");
   }
   if (c == "shot") {
     if (!*args) return Reply(s, false, "usage: shot <path>\n");

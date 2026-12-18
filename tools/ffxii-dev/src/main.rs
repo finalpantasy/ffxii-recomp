@@ -811,8 +811,8 @@ fn main() {
                     }
                     r => r,
                 },
-
                 "fps" => c.req(&format!("fps {}", args.join(" ")).trim_end().to_string(), None),
+                "audio" | "mod" => c.req(&format!("{} {}", cmd, args.join(" ")).trim_end().to_string(), None),
                 "tp" => (|| -> Result<String, String> {
                     let n =
                         |i: usize, w: &str| need(i, w).parse::<f64>().map_err(|e| e.to_string());

@@ -116,6 +116,7 @@ class Mod {
   // mod entered from there must use that host function's caller context.
   wasmtime_context_t* active = nullptr;
   bool warned = false;
+  std::atomic<bool> dead{false};  // Unload ran: hook calls pass straight to the original
 
   void Renew(wasmtime_context_t* ctx) const { wasmtime_context_set_epoch_deadline(ctx, Ticks(opt.time_limit_ms)); }
   std::string LimitNote(const std::string& text) const {
@@ -134,17 +135,32 @@ struct Slot {
   wasmtime_func_t func{};
   ffxii_fn original = nullptr;
   ffxii::hooks::Prof* prof = nullptr;  // hook profiler counter
+  // After the owner unloads the hook stays in its chain and passes calls on; the next load of the
+  // same mod id reuses the slot for the same VA (hook chains cannot shrink).
+  bool retired = false;
+  std::string owner;
+  uint64_t va = 0;
 };
 std::array<Slot, kSlots> g_slots;
 std::mutex g_slots_mu;
 std::vector<std::shared_ptr<Mod>> g_alive;
 std::mutex g_alive_mu;
+std::vector<std::shared_ptr<Mod>> g_graveyard;  // unloaded: a hook call that raced may still hold one
 
 void Invoke(size_t i, ffxii_cpu* raw) {
   Slot& s = g_slots[i];
   ffxii::hooks::ProfScope prof(s.prof);
   Mod* m = s.mod.load(std::memory_order_acquire);
-  std::lock_guard<std::recursive_mutex> lock(m->mu);
+  if (!m) {
+    s.original(raw);
+    return;
+  }
+  std::unique_lock<std::recursive_mutex> lock(m->mu);
+  if (m->dead) {
+    lock.unlock();
+    s.original(raw);
+    return;
+  }
   Call c{raw, s.original, false};
   Call* prev = m->cur;
   m->cur = &c;
@@ -230,24 +246,40 @@ HOST(HostHook) {
     m->Log(line);
     return nullptr;
   }
+  const std::string owner = m->api->mod_id ? m->api->mod_id : "";
   size_t i = kSlots;
+  bool reused = false;
   {
     std::lock_guard<std::mutex> lock(g_slots_mu);
-    for (size_t k = 0; k < kSlots; k++)
-      if (!g_slots[k].mod.load()) {
+    for (size_t k = 0; k < kSlots && i == kSlots; k++)
+      if (!g_slots[k].mod.load() && g_slots[k].retired && g_slots[k].va == va && g_slots[k].owner == owner) {
         i = k;
-        g_slots[k].func = item.of.func;
-        g_slots[k].mod.store(m);
-        break;
+        reused = true;
       }
+    for (size_t k = 0; k < kSlots && i == kSlots; k++)
+      if (!g_slots[k].mod.load() && !g_slots[k].retired) i = k;
+    if (i != kSlots) {
+      g_slots[i].func = item.of.func;
+      g_slots[i].mod.store(m);
+    }
   }
   if (i == kSlots) return Trap("too many wasm hooks");
+  if (reused) {
+    g_slots[i].retired = false;
+    ffxii::hooks::Revive(va, owner, "wasm");
+    v[0].i32 = 0;
+    return nullptr;
+  }
+  g_slots[i].owner = owner;
+  g_slots[i].va = va;
   g_slots[i].prof = ffxii::hooks::ProfSlot(va, "wasm");
   const ffxii_api* api = m->api;
   const int rc = api->hook_from ? api->hook_from(api, "wasm", va, kThunks[i], &g_slots[i].original)
                                 : api->hook(va, kThunks[i], &g_slots[i].original);
   if (rc != 0) {
     g_slots[i].mod.store(nullptr);
+    g_slots[i].owner.clear();
+    g_slots[i].va = 0;
     std::snprintf(line, sizeof line, "hook %08llX refused (not a lifted function entry)", (unsigned long long)va);
     m->Log(line);
     return nullptr;
@@ -614,22 +646,28 @@ void EmitSaveEvent(const char* event, const char* mod_id, std::uint32_t stored_v
 
 void Unload(std::shared_ptr<Mod>& mod) {
   if (!mod) return;
+  std::unique_lock<std::recursive_mutex> run(mod->mu);  // waits for a hook call in flight
+  mod->dead = true;
   {
     std::lock_guard<std::mutex> lock(g_slots_mu);
     for (Slot& s : g_slots)
       if (s.mod.load() == mod.get()) {
-        s.original = nullptr;
         s.mod.store(nullptr);
+        s.retired = true;
+        ffxii::hooks::Retire(s.va, s.owner, "wasm");
       }
   }
   {
     std::lock_guard<std::mutex> lock(g_alive_mu);
     g_alive.erase(std::remove(g_alive.begin(), g_alive.end(), mod), g_alive.end());
+    g_graveyard.push_back(mod);
   }
   if (mod->linker) wasmtime_linker_delete(mod->linker);
   if (mod->store) wasmtime_store_delete(mod->store);
   mod->linker = nullptr;
   mod->store = nullptr;
+  mod->instances.clear();
+  run.unlock();
   mod.reset();
 }
 
@@ -653,7 +691,8 @@ std::shared_ptr<Mod> Load(const ffxii_api* api, const std::vector<std::string>& 
     wasm_functype_delete(ft);
     if (e) {
       err = std::string("defining ffxii.") + h.name + ": " + ErrText(e, nullptr);
-      return nullptr;
+      Unload(m);
+return nullptr;
     }
   }
   std::lock_guard<std::recursive_mutex> lock(m->mu);
@@ -665,7 +704,8 @@ std::shared_ptr<Mod> Load(const ffxii_api* api, const std::vector<std::string>& 
     std::vector<uint8_t> bytes;
     if (!ReadFile(path, bytes)) {
       err = "cannot read " + path;
-      return nullptr;
+      Unload(m);
+return nullptr;
     }
     wasm_byte_vec_t wat_out{};
     const uint8_t* code = bytes.data();
@@ -673,7 +713,8 @@ std::shared_ptr<Mod> Load(const ffxii_api* api, const std::vector<std::string>& 
     if (EndsWith(path, ".wat")) {
       if (wasmtime_error_t* e = wasmtime_wat2wasm(reinterpret_cast<const char*>(code), len, &wat_out)) {
         err = path + ": " + ErrText(e, nullptr);
-        return nullptr;
+        Unload(m);
+return nullptr;
       }
       code = reinterpret_cast<const uint8_t*>(wat_out.data);
       len = wat_out.size;
@@ -683,7 +724,8 @@ std::shared_ptr<Mod> Load(const ffxii_api* api, const std::vector<std::string>& 
     if (wat_out.data) wasm_byte_vec_delete(&wat_out);
     if (e) {
       err = path + ": " + ErrText(e, nullptr);
-      return nullptr;
+      Unload(m);
+return nullptr;
     }
     wasmtime_instance_t inst;
     wasm_trap_t* trap = nullptr;
@@ -691,7 +733,8 @@ std::shared_ptr<Mod> Load(const ffxii_api* api, const std::vector<std::string>& 
     wasmtime_module_delete(module);
     if (e || trap) {
       err = path + ": " + ErrText(e, trap);
-      return nullptr;
+      Unload(m);
+return nullptr;
     }
     m->instances.push_back(inst);
     int32_t rc = 0;
@@ -700,11 +743,13 @@ std::shared_ptr<Mod> Load(const ffxii_api* api, const std::vector<std::string>& 
     // A reactor module (clang -mexec-model=reactor) runs its constructors here.
     if (!CallInit(ctx, &inst, "_initialize", rc, err) || !CallInit(ctx, &inst, "ffxii_init", rc, err)) {
       err = path + ": " + err;
-      return nullptr;
+      Unload(m);
+return nullptr;
     }
     if (rc != 0) {
       err = path + ": ffxii_init returned " + std::to_string(rc);
-      return nullptr;
+      Unload(m);
+return nullptr;
     }
   }
   return m;

@@ -201,9 +201,14 @@ void WatchLoop() {
     std::fprintf(stderr, "[mods] change in %s; reloading\n", g_root.c_str());
     ffxii::text::ModTextMerges text;
     ffxii::mods::Index index = BuildIndex(text);
-    std::lock_guard lock(g_mu);
-    g_index = std::move(index);
-    g_text = std::move(text);
+    {
+      std::lock_guard lock(g_mu);
+      g_index = std::move(index);
+      g_text = std::move(text);
+    }
+    // An edited, added or removed script or WebAssembly mod reloads by itself.
+    const std::string changes = ffxii::mods::SyncScriptMods();
+    if (!changes.empty()) std::fprintf(stderr, "[mods] scripts:\n%s", changes.c_str());
   }
 }
 

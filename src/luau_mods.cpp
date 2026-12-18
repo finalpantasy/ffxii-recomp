@@ -2,6 +2,7 @@
 
 #include "luau_mods.h"
 
+#include "hook_prof.h"
 #include "hud.h"
 
 #include "hook_prof.h"
@@ -76,6 +77,7 @@ class Mod {
   std::vector<size_t> slots;
   bool warned = false;
   bool loading = false;
+  std::atomic<bool> dead{false};  // Unload ran: hook calls pass straight to the original
   // Eval: E is the sandboxed thread whose globals every eval chunk shares
   // (0 until the first Eval); capture collects print/ffxii.log lines while
   // an Eval runs.
@@ -100,6 +102,11 @@ namespace {
 struct Slot {
   std::atomic<Mod*> mod{nullptr};
   int fn_idx = 0;  // the hook function's slot on Mod::H
+  // After the owner unloads: the hook stays in its chain and passes calls on, and the next load
+  // of the same mod id reuses the slot for the same VA (hook chains cannot shrink).
+  bool retired = false;
+  std::string owner;
+  uint64_t va = 0;
   ffxii_fn original = nullptr;
   ffxii::hooks::Prof* prof = nullptr;  // hook profiler counter
 };
@@ -109,6 +116,8 @@ std::mutex g_slots_mu;
 // even when a later script of the same mod failed.
 std::vector<std::shared_ptr<Mod>> g_alive;
 std::mutex g_alive_mu;
+// Unloaded mods: a hook call that raced the unload may still hold the pointer.
+std::vector<std::shared_ptr<Mod>> g_graveyard;
 SaveRead g_save_read;
 SaveWrite g_save_write;
 SettingRead g_setting_read;
@@ -133,7 +142,16 @@ void Invoke(size_t i, ffxii_cpu* raw) {
   Slot& s = g_slots[i];
   ffxii::hooks::ProfScope prof(s.prof);
   Mod* m = s.mod.load(std::memory_order_acquire);
-  std::lock_guard<std::recursive_mutex> lock(m->mu);
+  if (!m) {
+    s.original(raw);
+    return;
+  }
+  std::unique_lock<std::recursive_mutex> lock(m->mu);
+  if (m->dead) {
+    lock.unlock();
+    s.original(raw);
+    return;
+  }
   CpuUd* u = m->cpu;
   const CpuUd saved = *u;
   u->cpu = raw;
@@ -218,15 +236,19 @@ int Hook(lua_State* L) {
   Mod* m = ModOf(L);
   const uint64_t va = ToU64(luaL_checknumber(L, 1));
   luaL_checktype(L, 2, LUA_TFUNCTION);
+  const std::string owner = m->api->mod_id ? m->api->mod_id : "";
   size_t i = kSlots;
+  bool reused = false;
   {
     std::lock_guard<std::mutex> lock(g_slots_mu);
-    for (size_t k = 0; k < kSlots; k++)
-      if (!g_slots[k].mod.load()) {
+    for (size_t k = 0; k < kSlots && i == kSlots; k++)
+      if (!g_slots[k].mod.load() && g_slots[k].retired && g_slots[k].va == va && g_slots[k].owner == owner) {
         i = k;
-        g_slots[k].mod.store(m);
-        break;
+        reused = true;
       }
+    for (size_t k = 0; k < kSlots && i == kSlots; k++)
+      if (!g_slots[k].mod.load() && !g_slots[k].retired) i = k;
+    if (i != kSlots) g_slots[i].mod.store(m);
   }
   if (i == kSlots) luaL_error(L, "too many script hooks (%d)", int(kSlots));
   Slot& s = g_slots[i];
@@ -236,6 +258,15 @@ int Hook(lua_State* L) {
   }
   lua_xpush(L, m->L, 2);
   s.fn_idx = ++m->fixed;
+  if (reused) {
+    s.retired = false;
+    ffxii::hooks::Revive(va, owner, "luau");
+    m->slots.push_back(i);
+    lua_pushboolean(L, 1);
+    return 1;
+  }
+  s.owner = owner;
+  s.va = va;
   s.prof = ffxii::hooks::ProfSlot(va, "luau");
   const ffxii_api* api = m->api;
   const int rc = api->hook_from ? api->hook_from(api, "luau", va, kThunks[i], &s.original)
@@ -244,6 +275,8 @@ int Hook(lua_State* L) {
     lua_pop(m->L, 1);
     m->fixed--;
     s.mod.store(nullptr);
+    s.owner.clear();
+    s.va = 0;
     char line[96];
     std::snprintf(line, sizeof line, "hook %08llX refused (not a lifted function entry)",
                   static_cast<unsigned long long>(va));
@@ -1064,23 +1097,38 @@ std::shared_ptr<Mod> Load(const ffxii_api* api, const std::vector<std::string>& 
     std::ifstream in(f, std::ios::binary);
     if (!in) {
       err = "cannot read " + f;
+      Unload(m);
       return nullptr;
     }
     const std::string src((std::istreambuf_iterator<char>(in)), {});
     const size_t slash = f.find_last_of("/\\");
-    if (!RunChunk(m.get(), slash == std::string::npos ? f : f.substr(slash + 1), src, opt, err)) return nullptr;
+    if (!RunChunk(m.get(), slash == std::string::npos ? f : f.substr(slash + 1), src, opt, err)) {
+      Unload(m);  // hooks it installed pass through, and a reload reuses them
+      return nullptr;
+    }
   }
   return m;
 }
 
 void Unload(std::shared_ptr<Mod>& mod) {
   if (!mod) return;
+  std::unique_lock<std::recursive_mutex> run(mod->mu);  // waits for a hook call in flight
+  mod->dead = true;
   {
     std::lock_guard<std::mutex> lock(g_slots_mu);
-    for (size_t i : mod->slots) g_slots[i].mod.store(nullptr);
+    for (size_t i : mod->slots) {
+      g_slots[i].mod.store(nullptr);
+      g_slots[i].retired = true;
+      ffxii::hooks::Retire(g_slots[i].va, g_slots[i].owner, "luau");
+    }
   }
+  if (mod->api && mod->api->mod_id) ffxii::hud::ClearPrefix(std::string(mod->api->mod_id) + "/");
   lua_close(mod->L);
   mod->L = nullptr;
+  mod->H = nullptr;
+  mod->E = nullptr;
+  mod->new_game_ref = mod->load_ref = mod->save_ref = mod->setting_ref = -1;
+  run.unlock();
   {
     std::lock_guard<std::mutex> lock(g_alive_mu);
     for (auto it = g_alive.begin(); it != g_alive.end(); ++it)
@@ -1088,6 +1136,7 @@ void Unload(std::shared_ptr<Mod>& mod) {
         g_alive.erase(it);
         break;
       }
+    g_graveyard.push_back(mod);
   }
   mod.reset();
 }

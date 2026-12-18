@@ -65,6 +65,16 @@ at the next start. No in-game Config row: the Graphics page is full.
 Code: SwARc patch 0110 (`win32/audio_output.h`: mix channel count, post-processing hook, mix dump),
 `src/audio_options.cpp`, host test `output_dsp_test`.
 
+## Live changes (2026-12-18)
+
+Speakers and night mode apply while the game runs: launcher/Mods menu rows, the dev port (`ffxii-dev audio`, `audio speakers stereo|5.1|7.1|headphones|auto`, `audio night on|off`) and `audio_options::SetSpeakers/SetNightMode`. SwARc 0160 turns the output options into atomics that the pump reads every tick.
+
+- Night mode, and any layout with fewer channels than the game mixes (downmix, headphones), switch at the next mix buffer. The device stream is reopened when the channel count it needs changes (log: `device stream 2 -> 8 channels`).
+- The game reads the mix format once at init. When it must mix more or fewer channels than it opened with, `AudioReopenClients` makes the client return `AUDCLNT_E_DEVICE_INVALIDATED`; the game's sound driver then releases the client and opens a new one with `GetMixFormat` (measured: `client opened: 2 channel mix` -> `8 channel mix` -> `6 channel mix`). The sound stops for a moment while it reopens. The exe has no `IMMNotificationClient`, so this is the only way to change the game's own channel count live.
+- Downmix coefficients: centre and rear/side 0.7071 and 0.5, LFE 0.35 (8 to 6, 8 to 2, 6 to 2). Headphones use the HRTF path only when the game mixes 8 channels and the device gets 2.
+- Measured (map 0x2FA, hidden, muted, `RECOMP_AUDIO_DUMP`; `<file>.out` is the processed output, the reopen restarts the dump): night mode on raised the output RMS from 0.0187 to 0.0307 within one second (+4.4 dB on that quiet music) and off brought it back to 0.0218; speakers 7.1 to 5.1 reopened the device stream from 8 to 6 channels and the game client from an 8 to a 6 channel mix; stereo gave a 2 channel stream. No fatal.
+- Not tested: a real device with a changing channel count, Spatial Sound/Atmos devices, audio drivers other than disk and dummy.
+
 ## Limits
 
 - The headphone mode places sounds through eight virtual speakers, not one filter per source, has no

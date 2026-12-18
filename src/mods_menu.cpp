@@ -26,6 +26,7 @@
 #include <string>
 #include <vector>
 
+#include "audio_options.h"
 #include "config_rows.h"
 #include "guest_globals.h"
 #include "hud.h"
@@ -216,6 +217,7 @@ void SwitchProfile(int step) {
   mods::SetProfile(next);
   config_rows::SetIniValue("Profile", next);
   mods::SetDisabled(config_rows::IniValue(mods::DisabledKey(next)));
+  mods::SyncScriptMods();
   Refresh();
   g_view.note = "Profile: " + ProfileLabel(next);
   g_view.restart = true;
@@ -237,7 +239,8 @@ void SetOff(const mods::ModInfo& m, bool off) {
   for (const auto& s : sorted) list += (list.empty() ? "" : ",") + s;
   config_rows::SetIniValue(mods::DisabledKey(mods::Profile()), list);
   mods::SetDisabled(list);
-  if (!m.scripts.empty() || !m.wasm.empty() || !m.native.empty()) g_view.restart = true;
+  mods::SyncScriptMods(m.id);  // Luau and WebAssembly mods load or unload at once
+  if (!m.native.empty()) g_view.restart = true;
   g_view.note = m.name + (off ? " turned off" : " turned on");
   const std::string keep_note = g_view.note;
   const bool keep_restart = g_view.restart;
@@ -497,6 +500,28 @@ void Panel(UINT w, UINT h) {
     render_fx::Set(i, ((v + (r == 2 ? 1 : r)) % n + n) % n);
     if (!e.live) g_view.note = std::string(e.label) + " applies at the next start.";
   }
+  {
+    static const char* const kSpeakerLabels[] = {"Auto", "Stereo", "5.1", "7.1", "Headphones"};
+    static const std::string kSpeakerHelp =
+        "Sound layout, applied at once. Auto follows your sound device. Headphones places sounds around you.";
+    static const std::string kNightHelp = "Quiets loud sounds and lifts quiet ones, applied at once.";
+    const int cur = int(audio_options::CurrentSpeakers());
+    const int r = Row("##speakers", "Speakers", kSpeakerLabels[cur], cur ? Jade() : Muted(), kSpeakerHelp,
+                      ImGui::GetFontSize() * 0.8f);
+    if (r) {
+      const int next = (cur + (r < 0 ? -1 : 1) + 5) % 5;
+      audio_options::SetSpeakers(audio_options::Speakers(next));
+      config_rows::SetIniValue("Speakers", audio_options::kSpeakerNames[next]);
+      g_view.note = std::string("Speakers: ") + kSpeakerLabels[next];
+    }
+    const bool night = audio_options::NightModeOn();
+    if (Row("##night", "Night mode", night ? "On" : "Off", night ? Jade() : Muted(), kNightHelp,
+            ImGui::GetFontSize() * 0.8f)) {
+      audio_options::SetNightMode(!night);
+      config_rows::SetIniValue("NightMode", night ? "0" : "1");
+      g_view.note = std::string("Night mode: ") + (night ? "off" : "on");
+    }
+  }
   ImGui::Dummy(ImVec2(0, 6));
   for (size_t i = 0; i < g_view.ix.mods.size(); ++i) {
     const mods::ModInfo& m = g_view.ix.mods[i];
@@ -544,7 +569,7 @@ void Panel(UINT w, UINT h) {
   ImGui::GetWindowDrawList()->AddLine(fp, ImVec2(fp.x + ImGui::GetContentRegionAvail().x, fp.y), Gold(0.3f));
   ImGui::Dummy(ImVec2(0, 4));
   std::string line = !g_view.note.empty() ? g_view.note : help ? *help : "";
-  if (g_view.restart) line += (line.empty() ? "" : ".   ") + std::string("Scripts and code mods change at the next start.");
+  if (g_view.restart) line += (line.empty() ? "" : ".   ") + std::string("Native code mods (DLLs) change at the next start.");
   ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(ImColor(g_view.note.empty() ? Muted() : GoldLight())));
   ImGui::TextWrapped("%s", line.c_str());
   ImGui::PopStyleColor();
