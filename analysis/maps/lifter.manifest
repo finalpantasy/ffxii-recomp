@@ -482,3 +482,10 @@ patch 002405B0 83f92f
 # game thread could see the result, start the next load and set the pointer, and the late clear then
 # dropped that load's result: the boot loop 0x32E520 waited forever on 0x215EFF4 = -1.
 patch 001D6D70 488b0549bfda014885c0740d48c70539bfda01000000008908c3
+# Steal on a target that is not a foe (a gambit pairing the menu refuses, such as "Ally: any ->
+# Steal", which mods can set): 0x390390 set rdi = 0 and read [rdi+0x32], a null read in retail too.
+# Now rdi points at an empty steal list (three 0xFFFF words at +0x32, written by
+# src/retail_fixes.cpp at 0x2F97F00), so the action takes the "nothing to steal" path 0x39048A.
+# Same 13 bytes: jmp +5; mov edi, 0x2F97F00; mov eax, [rdi+0x32]; or ebp, -1 (bp is only used
+# as 16 bits).
+patch 003903D7 eb05bf007ff9028b473283cdff

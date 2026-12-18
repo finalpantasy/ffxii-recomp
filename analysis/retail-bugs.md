@@ -27,7 +27,8 @@ All on by default. Config > Bug Fixes turns all of them on or off while playing 
 - Repro: Vaan on the data-029 save, preview 0x116A: Evade 63 in the preview, 74 once worn.
 - Recomp: **proven**. A probe (`A:/AI/ffxii-win/lanes/eqprev/probe.luau`, `inplace2`) previews every gear id 0x1000-0x11A3 in each of the five slots and compares with the full recompute 0x30FED0 on the record wearing it (record restored after each). Before: 5 differences per character, all 0x116A, all Evade. After: 0 for characters 0-3, 0 with 0x116A worn (removing the augment), 0 with all licenses learned.
 - Fix: the preview path of the evade hook works out each augment from the previewed accessories, the class masks ([0x2EBF130] row +0x50/+0x54) and learned licenses ([0x2EBF038] rows of type 2, ids at +0x8..+0x16), as 0x30FED0 does. Not tested: a license and the worn accessory granting the same augment (none did on this save).
-- Why not the mod's way: 0x30FED0 on a copy of the record elsewhere gives wrong stats (it depends on the record's address), and recomputing the real record in place changes it, because a loaded save's cached stats differ from a fresh recompute.
+- Why not the mod's way: 0x30FED0 on a copy of the record elsewhere gives wrong stats (it depends on the record's address). (An early probe also saw a loaded save's cached stats move under a fresh recompute; on 2026-12-17, with the fixes on, a recompute of all six members of save 029 changed 0 bytes, so that was the unfixed Evade byte.)
+- "Stale cached stats in menus" (Accurate Menu Stats) is this same preview path, 0x30A69B inside 0x30A4E0, and is covered by this fix.
 - Cost: S (done).
 
 ### hp-bar: overhead HP bar is empty while the character is still alive
@@ -71,14 +72,18 @@ All on by default. Config > Bug Fixes turns all of them on or off while playing 
 - Fix: a `patch 001D6D70` line in `analysis/maps/lifter.manifest` rewrites the callback in the same 26 bytes to clear the global before writing the result, so the next load can only start after the clear.
 - Recomp: proven by the stuck process's memory and the disassembly. Before the fix 2 of about 50 starts (6 at a time) hung; with it 72 of 72 starts (12 rounds of 6) reached the field.
 
+
+### steal: Steal on a non-foe reads a null pointer
+
+- Bug: 0x390390 takes the target's steal list from `[battle actor + 0xE60]` only for foes and sets rdi = 0 otherwise, then reads `[rdi+0x32]`: a crash in retail and the recomp. The menu never allows it, but a gambit can ("Ally: any -> Steal", coverage c27), and mods can set gambits.
+- Fix: manifest `patch 003903D7` (same 13 bytes) points rdi at an empty steal list at 0x2F97F00 (three 0xFFFF words, written by `retail_fixes::Install`), so the action takes the game's own "nothing to steal" path 0x39048A.
+- Checked: all six members on "Ally: any -> Steal" (forced past the gambit check) in the save-029 field: 7 Steal calls on party members, the game ran on, 0 FATAL.
 ## Confirmed, not fixed
 
 | Bug | Source | Repro | Recomp | Location | Cost |
 |---|---|---|---|---|---|
-| Stale cached stats in menus after equipment or license changes until a refresh | Accurate Menu Stats | change gear, compare menu with combat | likely; load-time recompute exists (`examples/luau-recompute-stats`) | 0x30A69B, 0x30FED0 | S |
 | Turn-ramp time divided by the time scale twice | own code reading (`analysis/frame-timing.md`) | turn ramps 4x longer than intended at 120 fps | proven in code; corrected above 60 fps by `par_turn_2690d0`; at 60 fps it is retail behavior | 0x2690D0, sites 0x2692C4/0x2692FC | S (decide whether 60 fps keeps retail feel) |
 | Save write is not atomic: CopyFileW over the slot, fclose result ignored, slot removed with `_wremove` on failure | own code reading | disk full or crash during save | no: SwARc CopyFile is atomic with `.bak` (`kernel32_file.cpp` 648-697); the ignored fclose remains | 0x866562, 0x866611 | S |
-| Steal path can read through a null pointer | own code reading | not reachable in normal play | likely unreachable | 0x390390 | S |
 | Debug-menu typos: "satnding", "wehre", "jump to a entered map" | text scan | debug event scripts only | proven in data, invisible to players | evt_t0086, evt_t0096 | S (not worth it) |
 
 ## Claims not reproduced or uncertain

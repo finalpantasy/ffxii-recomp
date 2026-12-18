@@ -93,6 +93,7 @@ constexpr int kRecords = 40;
 constexpr uint64_t kAugments = 0x2EBF040;  // -> {+8 u16 stride, +0xC handle}
 
 recomp::GuestFn g_orig_stats = nullptr, g_orig_load = nullptr;
+constexpr uint64_t kEmptySteal = 0x2F97F00;  // free guest space after the moved Config table
 std::atomic<bool> g_refresh{false};
 uint64_t g_scratch = 0;
 
@@ -332,6 +333,9 @@ void SetEnabled(bool on) {
 }
 
 void Install() {
+  // The empty steal list the manifest patch at 0x3903D7 points a non-foe Steal target at
+  // (always on: it replaces a crash).
+  for (uint64_t at : {kEmptySteal + 0x32, kEmptySteal + 0x34, kEmptySteal + 0x36}) Wr<uint16_t>(at, 0xFFFF);
   const char* off = std::getenv("FFXII_RETAIL_FIXES_OFF");
   for (Fix& f : g_fixes) f.on = !Listed(off, f.id);
 
