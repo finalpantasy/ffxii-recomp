@@ -94,6 +94,7 @@ version = "0.1.0"
 dependencies = [
  "gtx-assetlab",
  "gtx-core",
+ "gtx-doctor",
  "gtx-evscript",
  "gtx-farm",
  "gtx-framegraph",
@@ -125,6 +126,14 @@ dependencies = [
 name = "gtx-core"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "gtx-doctor"
+version = "0.1.0"
+dependencies = [
+ "gtx-core",
  "serde_json",
 ]
 

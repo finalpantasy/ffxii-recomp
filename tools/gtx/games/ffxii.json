@@ -1,2 +1,20 @@
 {"name": "ffxii", "root": "A:/dev/worktree/final-fantasy-xii/trusting-davinci-ee4833", "hookpoints": "analysis/maps/hookpoints.tsv", "save_layout": "analysis/formats/save.md",
- "modlint": {"ruleset": "ffxii", "tables": {"battle_pack.bin|p 13": {"records": 557, "record_size": 52}}}}
+ "modlint": {"ruleset": "ffxii", "tables": {"battle_pack.bin|p 13": {"records": 557, "record_size": 52}}},
+ "doctor": {
+  "root": "../../..",
+  "checks": {
+   "hooks-audit": {"hooks": "A:/AI/ffxii-win/run/hooks-audit/hooks-live.txt", "catalog": "analysis/maps/hookpoints.tsv", "parity": "analysis/parity-open-sites.md"},
+   "modlint": {"paths": ["examples", "A:/AI/ffxii-win/lanes/hookmods"]},
+   "importwatch": {"exe": "E:/SteamLibrary/steamapps/common/FINAL FANTASY XII THE ZODIAC AGE/x64/FFXII_TZA.exe", "swarc": "F:/AI/Recomps/ref/SwARc", "log": "A:/AI/ffxii-win/run/win-imp4.log"},
+   "lifter-diff": {},
+   "evscript": {"dirs": ["A:/AI/ffxii-win/run/gtx-doctor/evscripts"]},
+   "symbols": {"sources": [
+    {"kind": "functions", "path": "analysis/maps/functions.tsv"},
+    {"kind": "hookpoints", "path": "analysis/maps/hookpoints.tsv"},
+    {"kind": "globals", "path": "src/guest_globals.h"},
+    {"kind": "trace", "path": "analysis/maps/dispatch-targets-load2.tsv"},
+    {"kind": "docs", "path": "analysis"}
+   ]},
+   "tests": {"workspace": "tools/gtx", "target_dir": "A:/AI/ffxii-win/cargo-target-gtx-doctor-tests"}
+  }
+ }}

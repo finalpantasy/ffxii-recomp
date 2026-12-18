@@ -18,9 +18,10 @@ fn main() {
         Some("assetlab") => gtx_assetlab::run(rest),
         Some("perflab") => gtx_perflab::run(rest),
         Some("evscript") => gtx_evscript::run(rest),
+        Some("doctor") => gtx_doctor::run(rest),
         Some("new-recomp") => gtx_recompkit::run(rest),
         _ => {
-            eprintln!("usage: gtx <hooks-audit|perfdiff|savediff|modlint|scenario|lifter-diff|oracle-fuzz|symbols|importwatch|framegraph|farm|inspector|assetlab|perflab|evscript|new-recomp> [args]\nevery tool prints JSON on stdout; exit 0 pass, 1 findings, 2 bad usage; --game FILE.json picks the game adapter");
+            eprintln!("usage: gtx <hooks-audit|perfdiff|savediff|modlint|scenario|lifter-diff|oracle-fuzz|symbols|importwatch|framegraph|farm|inspector|assetlab|perflab|evscript|doctor|new-recomp> [args]\nevery tool prints JSON on stdout; exit 0 pass, 1 findings, 2 bad usage; --game FILE.json picks the game adapter");
             gtx_core::USAGE
         }
     };
