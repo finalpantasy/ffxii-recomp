@@ -7,7 +7,7 @@ Scope: trace `setLodBias` (0xD4A8A0, ref 0x5E79AC in sub_5E7070), find model LOD
 
 ## 1. setLodBias = sampler mip bias (high confidence)
 sub_5E7070 is the reflection/script registration for class descriptor 0x2CB77A0 (a Phyre sampler state). Fields registered in order (name string, offset where seen):
-`m_minFilter` 0xD4A7C8, `m_magFilter` 0xD4A7D8, `m_wrapS/T/R` 0xD4A7E8/F0/F8, `m_lodBias` 0xD4A800 (+0x8, float), `m_maxAnisotropy` 0xD4A810 (+0xC), `m_borderColor` 0xD4A820 (+0x10), `m_baseLevel` 0xD4A830 (+0x14), `m_maxLevel` 0xD4A840 (+0x18), `m_flags` 0xD4A370 (+0x1C).
+`m_minFilter` = 0xD4A7C8; `m_magFilter` = 0xD4A7D8; `m_wrapS/T/R` 0xD4A7E8/F0/F8, `m_lodBias` 0xD4A800 (+0x8, float), `m_maxAnisotropy` 0xD4A810 (+0xC), `m_borderColor` 0xD4A820 (+0x10), `m_baseLevel` 0xD4A830 (+0x14), `m_maxLevel` 0xD4A840 (+0x18), `m_flags` 0xD4A370 (+0x1C).
 Methods: `setMinFilter/setMagFilter/setWrapS/T/R/setLodBias` (0xD4A850..0xD4A8A0). The setLodBias method record lives at 0x2CE76F0 {name ptr, fn 0x60DEE0}, linked via 0x2CE76E8 (written at 0x5E7A2D..0x5E7A49).
 Setter 0x60DEE0: `if ([rcx+0x1C] & 0x80) return 0x16 /*locked*/; [rcx+8] = xmm1; return 0`. Neighbors 0x60DF00/0x60DF30 are the same pattern for the other setters (bit 7 of m_flags = state locked/baked).
 Use: a texture-sharpness knob (negative bias = sharper distant textures, pairs with anisotropy), not geometry distance. Patch option: after sampler creation, force `m_lodBias` (+8) to e.g. -0.5 and `m_maxAnisotropy` (+0xC) to 16; locked states (flag 0x80) must be written directly, not via the setter. Creation site of sampler objects not traced (find via xref64 on the 0x2CB77A0 descriptor / its vtable).
