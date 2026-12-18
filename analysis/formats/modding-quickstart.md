@@ -54,7 +54,7 @@ setting = fast   | Faster walking     | toggle | on
 setting = pages  | Extra pages        | slider 1 6 | 2
 ```
 
-Each line is `key | label | kind | default | help`; the kind is `toggle`, `choice a, b, c` or `slider min max` (whole numbers). Values are saved in `settings.ini` in the mod's folder. Turning a mod on or off in the Mods menu takes effect for data and text files at once; scripts, WebAssembly and native modules change at the next start.
+Each line is `key | label | kind | default | help`; the kind is `toggle`, `choice a, b, c` or `slider min max` (whole numbers). Values are saved in `settings.ini` in the mod's folder. Turning a mod on or off in the Mods menu takes effect for data and text files at once; Luau and WebAssembly scripts reload live too (see "Live reload" below); native modules change at the next start.
 
 ## Patches and merging
 
@@ -255,3 +255,16 @@ ffxii.hud.add({ text = "128", color = 0xFFD23CFF, wx = x, wy = y, wz = z, rise =
 ## Retranslation and text packs
 
 `ffxii-dev textpack init <mod dir>` writes a patch file for every English text file, one commented line per string. Uncomment a line and replace its text. `ffxii-dev textpack check <mod dir>` reports bad keys, bad characters and lines left unchanged. The scaffold holds the game's text, so publish only the lines you wrote. `--filter '*battle_pack.bin'` limits it to some files.
+
+## Live reload of Luau and WebAssembly mods
+
+Scripts load, unload and reload while the game runs; DLL (`native`) mods stay restart-only, and the Mods menu says so.
+
+- Turning a mod off (menu, profile switch, `enabled = false`, `FFXII_MODS_DISABLE`) unloads its scripts: its hooks stop running, its HUD layers (`<modid>/...`) are cleared and its Luau state or Wasm instance is freed. Turning it on runs `init` again.
+- `--mods-watch` (`FFXII_MODS_WATCH=1`): after the file index rebuilds, a mod whose script or `.wasm`/`.wat` file changed (size or time) reloads by itself; the log prints `[mods] scripts:` with `loaded`, `unloaded` or `reloaded` per mod.
+- Dev port: `ffxii-dev mod list`, `mod reload <id>`, `mod sync`. `ffxii-dev hooks live 798FF0` lists the installed hooks; a mod that is off no longer appears.
+- The hook chain cannot shrink, so an unloaded mod's hook slot is retired: the call passes straight to the next hook or the original, and the hook registry hides it. Loading the same mod again reuses its slot (same mod id and address), so repeated reloads do not grow the chain.
+- `ffxii.save` state is kept in the process per mod id and survives a reload (a counter went 2, 3, 4 across a disable/enable and an edit). It is written to the `.mods` sidecar at the next save as before.
+- Caveat: a hook added after start on a function the lifter marked XMM-clean turns the XMM-clean fast path off for the whole run (`[lifted] hook on XMM-clean ...` in the log), as for any late hook.
+- Caveat: a script that kept something outside its own state (a native allocation made through a game call, a patched byte) must undo it itself; unload removes hooks and state only.
+- Observed once: a mod's first `ffxii.save.get` after a manual `mod reload` in the same run as startup returned the startup value only from the second reload on (loads=1, then 2, 3, 4). Treat the value written during the startup load as not guaranteed to survive until you have seen the log line.

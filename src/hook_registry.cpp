@@ -45,14 +45,17 @@ void Note(uint64_t va, const std::string& owner, const std::string& via, const c
 
 std::vector<Record> List() {
   std::lock_guard<std::mutex> lock(g_mu);
-  return g_records;
+  std::vector<Record> out;
+  for (const Record& r : g_records)
+    if (!IsRetired(r.va, r.owner, r.via)) out.push_back(r);
+  return out;
 }
 
 std::vector<Record> At(uint64_t va) {
   std::lock_guard<std::mutex> lock(g_mu);
   std::vector<Record> out;
   for (const Record& r : g_records)
-    if (r.va == va) out.push_back(r);
+    if (r.va == va && !IsRetired(r.va, r.owner, r.via)) out.push_back(r);
   return out;
 }
 

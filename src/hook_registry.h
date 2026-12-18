@@ -36,6 +36,7 @@ bool Install(uint64_t va, recomp::GuestFn fn, recomp::GuestFn* original, const c
 bool InstallXmmSafe(uint64_t va, recomp::GuestFn fn, recomp::GuestFn* original, const char* owner);
 // Records a hook installed elsewhere.
 void Note(uint64_t va, const std::string& owner, const std::string& via, const char* how);
+// List and At skip hooks of a mod that unloaded (Retire in hook_prof.h).
 
 std::vector<Record> List();
 std::vector<Record> At(uint64_t va);

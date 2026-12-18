@@ -15,6 +15,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <map>
+#include <mutex>
+#include <sstream>
 #include <filesystem>
 #include <string>
 #include <unordered_set>
@@ -32,6 +35,7 @@
 #include "wasm_mods.h"
 #endif
 #include "mod_index.h"
+#include "mods_live.h"
 #include "save_runtime.h"
 #include "runtime/env.h"
 #include "runtime/platform.h"
@@ -311,6 +315,151 @@ const ffxii_api* ApiFor(const mods::ModInfo& m) {
 
 }  // namespace
 
+namespace {
+// ---- Luau and WebAssembly mods: loaded, unloaded and reloaded while the game runs ----------
+// Each mod with scripts or WebAssembly modules has an entry here. A hook cannot leave its
+// chain, so an unloaded mod's hooks stay and pass calls to the original (luau_mods.cpp,
+// wasm_mods.cpp), and the next load of the same mod reuses them. State kept by ffxii.save
+// belongs to the save module, not the script, so it survives a reload. Native DLLs cannot be
+// unloaded safely: they stay restart-only.
+struct Scripted {
+  const ffxii_api* api = nullptr;
+  std::shared_ptr<luau::Mod> lua;
+#if FFXII_HAVE_WASMTIME
+  std::shared_ptr<wasm::Mod> wasm;
+#endif
+  uint64_t sig = 0;
+  bool loaded = false;
+  std::string note;  // last failure
+};
+std::map<std::string, Scripted> g_scripted;
+std::recursive_mutex g_script_mu;
+luau::Options g_lopt;
+#if FFXII_HAVE_WASMTIME
+wasm::Options g_wopt;
+#endif
+
+// Path, size and time of every script and module file, so an edit is noticed.
+uint64_t ScriptSig(const mods::ModInfo& m) {
+  uint64_t h = 1469598103934665603ull;
+  auto mix = [&](const std::string& s) {
+    for (unsigned char c : s) h = (h ^ c) * 1099511628211ull;
+    h = (h ^ 0xFF) * 1099511628211ull;
+  };
+  std::error_code ec;
+  for (const auto* list : {&m.scripts, &m.wasm})
+    for (const std::string& rel : *list) {
+      const std::string path = m.root + "/" + rel;
+      mix(rel);
+      mix(std::to_string(std::filesystem::file_size(path, ec)));
+      mix(std::to_string(std::filesystem::last_write_time(path, ec).time_since_epoch().count()));
+    }
+  return h | 1;
+}
+
+// Runs the mod's scripts and modules (their init). Needs g_script_mu.
+bool LoadScripted(const mods::ModInfo& m, Scripted& s) {
+  if (!s.api) s.api = ApiFor(m);
+  s.sig = ScriptSig(m);
+  s.note.clear();
+  bool ok = true;
+  if (!m.scripts.empty()) {
+    std::vector<std::string> files;
+    for (const std::string& rel : m.scripts) files.push_back(m.root + "/" + rel);
+    std::string err;
+    s.lua = luau::Load(s.api, files, g_lopt, err);
+    std::fprintf(stderr, "[luau] %s: %zu scripts%s%s%s\n", m.id.c_str(), files.size(),
+                 g_lopt.native && luau::NativeSupported() ? " (native code)" : " (interpreter)",
+                 s.lua ? "" : " failed: ", err.c_str());
+    if (!s.lua) {
+      ok = false;
+      s.note = err;
+    }
+  }
+  if (!m.wasm.empty()) {
+#if FFXII_HAVE_WASMTIME
+    std::vector<std::string> files;
+    for (const std::string& rel : m.wasm) files.push_back(m.root + "/" + rel);
+    std::string err;
+    s.wasm = wasm::Load(s.api, files, g_wopt, err);
+    std::fprintf(stderr, "[wasm] %s: %zu modules (Wasmtime %s)%s%s\n", m.id.c_str(), files.size(),
+                 wasm::RuntimeVersion(), s.wasm ? "" : " failed: ", err.c_str());
+    if (!s.wasm) {
+      ok = false;
+      s.note += (s.note.empty() ? "" : "; ") + err;
+    }
+#else
+    std::fprintf(stderr, "[wasm] %s: %zu modules not loaded (no WASM runtime in this build)\n", m.id.c_str(),
+                 m.wasm.size());
+#endif
+  }
+  s.loaded = ok;
+  return ok;
+}
+
+void UnloadScripted(Scripted& s) {
+  luau::Unload(s.lua);
+#if FFXII_HAVE_WASMTIME
+  wasm::Unload(s.wasm);
+#endif
+  s.loaded = false;
+}
+
+}  // namespace
+
+namespace mods {
+
+std::string SyncScriptMods(const std::string& only, bool force) {
+  const Index index = LiveIndex();
+  std::lock_guard<std::recursive_mutex> lock(g_script_mu);
+  std::ostringstream out;
+  std::map<std::string, bool> seen;
+  for (const ModInfo& m : index.mods) {
+    if (m.scripts.empty() && m.wasm.empty()) continue;
+    if (!only.empty() && m.id != only) continue;
+    seen[m.id] = true;
+    Scripted& s = g_scripted[m.id];
+    if (m.enabled && !s.loaded) {
+      save::RegisterMod(m.id, m.version, m.save_version, m.save_required);
+      const bool ok = LoadScripted(m, s);
+      out << m.id << (ok ? " loaded" : " failed to load: " + s.note) << "\n";
+    } else if (!m.enabled && s.loaded) {
+      UnloadScripted(s);
+      out << m.id << " unloaded\n";
+    } else if (m.enabled && s.loaded && (force || ScriptSig(m) != s.sig)) {
+      UnloadScripted(s);
+      const bool ok = LoadScripted(m, s);
+      out << m.id << (ok ? " reloaded" : " failed to reload: " + s.note) << "\n";
+    }
+  }
+  if (only.empty())
+    for (auto& [id, s] : g_scripted)
+      if (!seen.count(id) && s.loaded) {
+        UnloadScripted(s);  // the mod's folder is gone
+        out << id << " unloaded (removed)\n";
+      }
+  if (only.empty() == false && !seen.count(only)) out << only << ": no script or WebAssembly mod with that id\n";
+  return out.str();
+}
+
+std::string ScriptModList() {
+  const Index index = LiveIndex();
+  std::lock_guard<std::recursive_mutex> lock(g_script_mu);
+  std::ostringstream out;
+  for (const ModInfo& m : index.mods) {
+    if (m.scripts.empty() && m.wasm.empty()) continue;
+    const auto it = g_scripted.find(m.id);
+    const bool loaded = it != g_scripted.end() && it->second.loaded;
+    out << m.id << " " << (!m.scripts.empty() ? "luau" : "") << (!m.scripts.empty() && !m.wasm.empty() ? "+" : "")
+        << (!m.wasm.empty() ? "wasm" : "") << " " << (loaded ? "running" : m.enabled ? "failed" : "off");
+    if (it != g_scripted.end() && !it->second.note.empty()) out << " (" << it->second.note << ")";
+    out << "\n";
+  }
+  return out.str();
+}
+
+}  // namespace mods
+
 void LoadNativeModules() {
   luau::SetRangeCheck(GuestRange);
   luau::SetSaveHandlers(
@@ -329,6 +478,12 @@ void LoadNativeModules() {
   const char* interp = recomp::Env("LUAU_INTERP");
   luau::Options lopt;
   lopt.native = !(interp && *interp && *interp != '0');
+  g_lopt = lopt;
+#if FFXII_HAVE_WASMTIME
+  g_wopt.readable = GuestReadable;
+  g_wopt.writable = GuestWritable;
+  if (const char* lim = recomp::Env("WASM_TIME_LIMIT_MS")) g_wopt.time_limit_ms = uint32_t(std::strtoul(lim, nullptr, 10));
+#endif
   const char* dir = recomp::Env("MODS_DIR");
   const char* off = recomp::Env("MODS_DISABLE");
   const std::string root = mods::ResolveRoot(dir ? dir : "", recomp::platform::ExeDir(),
@@ -363,35 +518,14 @@ void LoadNativeModules() {
       std::fprintf(stderr, "[native] %s: %s init -> %d%s\n", m.id.c_str(), rel.c_str(), rc,
                    rc ? " (failed)" : "");
     }
-    // Scripts are sandboxed, so --no-native-mods leaves them on.
-    if (!m.scripts.empty()) {
-      if (!api) api = ApiFor(m);
-      std::vector<std::string> files;
-      for (const std::string& rel : m.scripts) files.push_back(m.root + "/" + rel);
-      std::string err;
-      const bool ok = luau::Load(api, files, lopt, err) != nullptr;
-      std::fprintf(stderr, "[luau] %s: %zu scripts%s%s%s\n", m.id.c_str(), files.size(),
-                   lopt.native && luau::NativeSupported() ? " (native code)" : " (interpreter)",
-                   ok ? "" : " failed: ", err.c_str());
-    }
-    // WebAssembly modules are sandboxed like scripts.
-    if (!m.wasm.empty()) {
-#if FFXII_HAVE_WASMTIME
-      if (!api) api = ApiFor(m);
-      std::vector<std::string> files;
-      for (const std::string& rel : m.wasm) files.push_back(m.root + "/" + rel);
-      wasm::Options wopt;
-      wopt.readable = GuestReadable;
-      wopt.writable = GuestWritable;
-      if (const char* lim = recomp::Env("WASM_TIME_LIMIT_MS")) wopt.time_limit_ms = uint32_t(std::strtoul(lim, nullptr, 10));
-      std::string err;
-      const bool ok = wasm::Load(api, files, wopt, err) != nullptr;
-      std::fprintf(stderr, "[wasm] %s: %zu modules (Wasmtime %s)%s%s\n", m.id.c_str(), files.size(),
-                   wasm::RuntimeVersion(), ok ? "" : " failed: ", err.c_str());
-#else
-      std::fprintf(stderr, "[wasm] %s: %zu modules not loaded (no WASM runtime in this build)\n",
-                   m.id.c_str(), m.wasm.size());
-#endif
+    // Scripts and WebAssembly modules are sandboxed, so --no-native-mods leaves them on. They load
+    // and unload while the game runs too (SyncScriptMods).
+    if (!m.scripts.empty() || !m.wasm.empty()) {
+      std::lock_guard<std::recursive_mutex> lock(g_script_mu);
+      Scripted& s = g_scripted[m.id];
+      if (api) s.api = api;
+      LoadScripted(m, s);
+      if (!api) api = s.api;
     }
   }
   // The live dev port (dev_server.cpp), when FFXII_DEVPORT is set.

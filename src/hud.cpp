@@ -27,6 +27,12 @@ void SetLayer(const std::string& key, std::vector<Item> items) {
   else g_layers[key] = std::move(items);
 }
 
+void ClearPrefix(const std::string& prefix) {
+  std::lock_guard<std::mutex> lock(g_mu);
+  for (auto it = g_layers.begin(); it != g_layers.end();)
+    it = it->first.compare(0, prefix.size(), prefix) == 0 ? g_layers.erase(it) : std::next(it);
+}
+
 void Add(Item item) {
   item.born = std::chrono::steady_clock::now();
   if (item.ttl <= 0) item.ttl = 1;

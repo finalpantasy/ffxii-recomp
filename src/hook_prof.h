@@ -10,7 +10,9 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 
 namespace ffxii::hooks {
@@ -33,6 +35,24 @@ inline ProfTable& ProfAll() {
 
 inline uint64_t ProfNowNs() {
   return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+// A script or WebAssembly mod that unloads leaves its hooks in the chain (they pass calls on). Retire hides
+// one from the hook list (hook_registry.cpp skips retired records); Revive shows it again when the mod's
+// next load reuses it.
+inline std::mutex g_retired_mu;
+inline std::set<std::tuple<uint64_t, std::string, std::string>> g_retired;  // va, owner, via
+inline void Retire(uint64_t va, const std::string& owner, const char* via) {
+  std::lock_guard<std::mutex> lock(g_retired_mu);
+  g_retired.insert({va, owner, via});
+}
+inline void Revive(uint64_t va, const std::string& owner, const char* via) {
+  std::lock_guard<std::mutex> lock(g_retired_mu);
+  g_retired.erase({va, owner, via});
+}
+inline bool IsRetired(uint64_t va, const std::string& owner, const std::string& via) {
+  std::lock_guard<std::mutex> lock(g_retired_mu);
+  return g_retired.count({va, owner, via}) != 0;
 }
 
 // Stable pointer for the lifetime of the process.

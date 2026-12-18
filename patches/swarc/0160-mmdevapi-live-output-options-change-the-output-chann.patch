@@ -1,0 +1,358 @@
+From 53e09762ba9d4090a65e9210305ade3bcff3a2d7 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 09:37:49 -0500
+Subject: [PATCH] mmdevapi: live output options: change the output channel
+ count and ask the game to reopen its audio client
+
+The pump re-chooses the SDL stream each tick from AudioOutput atomics (mix_channels, process, out_channels_for). AudioReopenClients invalidates the clients (AUDCLNT_E_DEVICE_INVALIDATED) so the sound driver reopens with the new mix format. GetAudioStatus reports the state.
+---
+ platforms/win32/src/win32/audio_output.h |  52 +++++++---
+ platforms/win32/src/win32/mmdevapi.cpp   | 119 +++++++++++++++++++----
+ 2 files changed, 143 insertions(+), 28 deletions(-)
+
+diff --git a/platforms/win32/src/win32/audio_output.h b/platforms/win32/src/win32/audio_output.h
+index 516dad6..972c5ca 100644
+--- a/platforms/win32/src/win32/audio_output.h
++++ b/platforms/win32/src/win32/audio_output.h
+@@ -1,23 +1,53 @@
+-// Output choices a game project makes for the WASAPI mix (mmdevapi.cpp). Set
+-// them before the game's entry point runs.
++// Output choices a game project makes for the WASAPI mix (mmdevapi.cpp). The
++// initial ones are set before the game's entry point runs; every field is
++// atomic and is read again while the game plays, so a project can change them
++// live (see AudioReopenClients for the one change the game must take part in).
+ #pragma once
+ 
++#include <atomic>
+ #include <cstdint>
+ 
+ namespace recomp::hle {
+ 
++// Post-processing of the game's mix on the pacing thread. `in` holds frames x
++// in_channels floats, `out` frames x out_channels (WAVE order, which is SDL's).
++using AudioProcessFn = void (*)(const float* in, float* out, uint32_t frames, int in_channels, int out_channels,
++                                int rate);
++// Channel count of the device stream for a game mix of in_channels. Called on
++// the pacing thread before every buffer, so it must be cheap.
++using AudioOutChannelsFn = int (*)(int in_channels);
++
+ struct AudioOutput {
+-  // Mix format given to the game: 2, 6 or 8 channels (WAVE order, which is
+-  // SDL's); 0: the default device's, folded to 2, 6 or 8. SDL downmixes if the
+-  // device has fewer.
+-  int mix_channels = 0;
+-  // Post-processing of the game's mix on the pacing thread. `in` holds
+-  // frames x in_channels floats, `out` frames x out_channels. It runs only
+-  // when the game opened the mix format above.
+-  int out_channels = 0;  // 0: as many as the game's
+-  void (*process)(const float* in, float* out, uint32_t frames, int in_channels, int rate) = nullptr;
++  // Mix format given to the game the next time it asks (GetMixFormat, or
++  // IsFormatSupported's closest match): 2, 6 or 8 channels; 0: the default
++  // device's, folded to 2, 6 or 8. SDL downmixes if the device has fewer.
++  std::atomic<int> mix_channels{0};
++  // Set: every buffer goes through it. Null: the game's mix plays as it is.
++  std::atomic<AudioProcessFn> process{nullptr};
++  // Null: the device stream has as many channels as the game's mix. The
++  // device stream is reopened (a few milliseconds) when the answer changes.
++  std::atomic<AudioOutChannelsFn> out_channels_for{nullptr};
+ };
+ 
+ AudioOutput& AudioOutputOptions();
+ 
++// What the audio path is doing now.
++struct AudioStatus {
++  int clients = 0;              // open IAudioClients (the game holds one)
++  int game_channels = 0;        // channels of the newest client's mix; 0 before the game opens one
++  int device_channels = 0;      // channels of the SDL stream now
++  int mix_channels = 0;         // channels the game is offered at its next open
++  uint32_t opened = 0;          // clients the game has initialized so far
++  uint32_t stream_reopens = 0;  // device stream changes while playing
++  uint32_t invalidated = 0;     // times AudioReopenClients ran
++};
++AudioStatus GetAudioStatus();
++
++// Tells every open client its device is invalid (AUDCLNT_E_DEVICE_INVALIDATED
++// from GetCurrentPadding, GetBuffer and Start), as Windows does when the
++// default device changes. A game that handles it releases the client and
++// opens a new one, which then gets the current mix_channels. Returns the
++// number of clients marked.
++int AudioReopenClients();
++
+ }  // namespace recomp::hle
+diff --git a/platforms/win32/src/win32/mmdevapi.cpp b/platforms/win32/src/win32/mmdevapi.cpp
+index bda2fc7..ff4fdda 100644
+--- a/platforms/win32/src/win32/mmdevapi.cpp
++++ b/platforms/win32/src/win32/mmdevapi.cpp
+@@ -24,6 +24,7 @@
+ #include <SDL3/SDL.h>
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <chrono>
+ #include <condition_variable>
+ #include <cstdio>
+@@ -48,6 +49,10 @@ AudioOutput& AudioOutputOptions() {
+   return options;
+ }
+ 
++namespace {
++std::atomic<int> g_clients_fwd{0};
++}
++
+ namespace {
+ 
+ using guest::GUID;
+@@ -67,6 +72,7 @@ constexpr uint32_t S_OK = 0, S_FALSE = 1, E_NOINTERFACE = 0x80004002, E_POINTER
+                    E_INVALIDARG = 0x80070057, E_NOTFOUND = 0x80070490,
+                    AUDCLNT_E_NOT_INITIALIZED = 0x88890001,
+                    AUDCLNT_E_ALREADY_INITIALIZED = 0x88890002,
++                   AUDCLNT_E_DEVICE_INVALIDATED = 0x88890004,
+                    AUDCLNT_E_ENDPOINT_CREATE_FAILED = 0x88890004,
+                    AUDCLNT_E_NOT_STOPPED = 0x88890005,
+                    AUDCLNT_E_BUFFER_TOO_LARGE = 0x88890006,
+@@ -87,7 +93,16 @@ constexpr int kQueueHiMs = 40;
+ 
+ std::mutex g_sdl_mu;
+ bool g_sdl_ready = false;
+-int g_mix_channels = 2;
++int g_device_channels = 2;  // the default device's, folded to 2, 6 or 8
++std::atomic<int> g_clients{0}, g_game_channels{0}, g_stream_channels{0};
++std::atomic<uint32_t> g_opened{0}, g_stream_reopens{0}, g_invalidated{0};
++// Channels the game is offered: the project's choice, else the device's.
++int MixChannels() {
++  const int forced = AudioOutputOptions().mix_channels.load();
++  return forced ? forced : g_device_channels;
++}
++std::mutex g_clients_mu;
++std::vector<struct Client*> g_client_list;
+ 
+ // Starts SDL audio once and reads the default device's channel count.
+ bool EnsureSdl() {
+@@ -100,11 +115,10 @@ bool EnsureSdl() {
+   SDL_AudioSpec spec{};
+   int ch = 2;
+   if (SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr)) ch = spec.channels;
+-  g_mix_channels = ch >= 7 ? 8 : ch >= 5 ? 6 : 2;
+-  if (const int forced = AudioOutputOptions().mix_channels) g_mix_channels = forced;
++  g_device_channels = ch >= 7 ? 8 : ch >= 5 ? 6 : 2;
+   g_sdl_ready = true;
+   WarnF("mmdevapi: SDL driver '%s', %d channel mix format\n", SDL_GetCurrentAudioDriver(),
+-        g_mix_channels);
++        MixChannels());
+   return true;
+ }
+ 
+@@ -133,6 +147,11 @@ struct Client : com::Object {
+     cv.notify_all();
+     if (thread.joinable()) thread.join();
+     if (stream) SDL_DestroyAudioStream(stream);
++    if (initialized) {
++      std::lock_guard<std::mutex> g(g_clients_mu);
++      g_client_list.erase(std::remove(g_client_list.begin(), g_client_list.end(), this), g_client_list.end());
++      g_clients--;
++    }
+     if (dump) std::fclose(dump);
+     if (dump_out) std::fclose(dump_out);
+     if (staging) HeapFreeProcess(staging);
+@@ -145,7 +164,7 @@ struct Client : com::Object {
+   SDL_AudioStream* stream = nullptr;
+   // RECOMP_AUDIO_DUMP: the game's mix, and <path>.out after processing (raw float32).
+   std::FILE *dump = nullptr, *dump_out = nullptr;
+-  AudioOutput output;          // copy taken at Initialize
++  std::atomic<bool> invalid{false};  // AudioReopenClients: the game should open a new client
+   int out_channels = 2;        // of the SDL stream
+   int rate = kMixRate, channels = 2;
+   uint32_t period_frames = kMixRate / kPeriodDivisor, buffer_frames = 0;
+@@ -157,6 +176,31 @@ struct Client : com::Object {
+   uint32_t outstanding = 0;      // frames of the open GetBuffer
+   bool has_outstanding = false;
+ 
++  // Device stream channels for the project's current choice; reopens the SDL stream when it
++  // changed. Called on the pacing thread with mu held.
++  void ChooseStream() {
++    const AudioProcessFn proc = AudioOutputOptions().process.load();
++    const AudioOutChannelsFn fn = AudioOutputOptions().out_channels_for.load();
++    int want = proc && fn ? fn(channels) : channels;
++    if (want < 1 || want > 8) want = channels;
++    if (want == out_channels) return;
++    SDL_AudioSpec spec{SDL_AUDIO_F32, want, rate};
++    SDL_AudioStream* s = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
++    if (!s) {
++      WarnF("mmdevapi: cannot reopen the device with %d channels: %s\n", want, SDL_GetError());
++      want = out_channels;  // keep the old stream
++      return;
++    }
++    SDL_ResumeAudioStreamDevice(s);
++    SDL_DestroyAudioStream(stream);
++    stream = s;
++    WarnF("mmdevapi: device stream %d -> %d channels (game mix %d; dump bytes %ld)\n", out_channels, want, channels,
++          dump_out ? std::ftell(dump_out) : -1L);
++    out_channels = want;
++    g_stream_channels = want;
++    g_stream_reopens++;
++  }
++
+   // Host pacing thread: one period per 10 ms while running.
+   void Pump() {
+     using Clock = std::chrono::steady_clock;
+@@ -182,6 +226,7 @@ struct Client : com::Object {
+       l.lock();
+       if (quit) return;
+       if (!running) continue;
++      ChooseStream();
+       // Steer the SDL queue to kQueueLoMs..kQueueHiMs instead of feeding one
+       // period per wall-clock tick: the device clock and QPC drift apart, so
+       // open-loop feeding let the queue run dry (crackle) or grow to 250 ms
+@@ -214,12 +259,16 @@ struct Client : com::Object {
+       const uint32_t h = event;
+       if (take) {
+         const float* data = chunk.data();
+-        if (output.process) {
++        const AudioProcessFn proc = AudioOutputOptions().process.load();
++        if (proc && out_channels > 0) {
+           done.resize(size_t(take) * out_channels);
+-          output.process(chunk.data(), done.data(), take, channels, rate);
++          proc(chunk.data(), done.data(), take, channels, out_channels, rate);
++          data = done.data();
++        } else if (out_channels != channels) {
++          done.assign(size_t(take) * out_channels, 0.0f);  // process was removed; the next tick reopens
+           data = done.data();
+-          if (dump_out) std::fwrite(data, 4, done.size(), dump_out);
+         }
++        if (dump_out) std::fwrite(data, 4, size_t(take) * out_channels, dump_out);
+         SDL_PutAudioStreamData(stream, data, int(size_t(take) * out_channels * 4));
+       }
+       l.unlock();
+@@ -393,9 +442,10 @@ HLE_NAMED_X(kDll, "IAudioClient::Initialize", Cl_Initialize, 7, true) {
+   if (!FormatOk(Arg(c, 5), &ch, &rate)) return AUDCLNT_E_UNSUPPORTED_FORMAT;
+   std::lock_guard<std::mutex> l(cl->mu);
+   if (cl->initialized) return AUDCLNT_E_ALREADY_INITIALIZED;
+-  AudioOutput out = AudioOutputOptions();
+-  if (ch != g_mix_channels) out = {};  // not the format the processing expects
+-  const int out_ch = out.process && out.out_channels ? out.out_channels : ch;
++  const AudioProcessFn proc = AudioOutputOptions().process.load();
++  const AudioOutChannelsFn out_fn = AudioOutputOptions().out_channels_for.load();
++  int out_ch = proc && out_fn ? out_fn(ch) : ch;
++  if (out_ch < 1 || out_ch > 8) out_ch = ch;
+   SDL_AudioSpec spec{SDL_AUDIO_F32, out_ch, rate};
+   SDL_AudioStream* s = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+   if (!s) {
+@@ -403,7 +453,6 @@ HLE_NAMED_X(kDll, "IAudioClient::Initialize", Cl_Initialize, 7, true) {
+     return AUDCLNT_E_ENDPOINT_CREATE_FAILED;
+   }
+   cl->stream = s;
+-  cl->output = out;
+   cl->out_channels = out_ch;
+   cl->channels = ch;
+   cl->rate = rate;
+@@ -413,9 +462,18 @@ HLE_NAMED_X(kDll, "IAudioClient::Initialize", Cl_Initialize, 7, true) {
+   cl->head = cl->count = 0;
+   cl->staging = HeapAllocProcess(uint64_t(cl->buffer_frames) * ch * 4, true);
+   cl->initialized = true;
++  {
++    std::lock_guard<std::mutex> g(g_clients_mu);
++    g_client_list.push_back(cl);
++  }
++  g_clients++;
++  g_opened++;
++  g_game_channels = ch;
++  g_stream_channels = out_ch;
++  WarnF("mmdevapi: client opened: %d channel mix, %d channel device stream\n", ch, out_ch);
+   if (const char* path = std::getenv("RECOMP_AUDIO_DUMP"); path && *path) {
+     cl->dump = std::fopen(path, "wb");
+-    if (out.process) cl->dump_out = std::fopen((std::string(path) + ".out").c_str(), "wb");
++    cl->dump_out = std::fopen((std::string(path) + ".out").c_str(), "wb");
+     WarnF("mmdevapi: dumping %d channel %d Hz float32 mix to %s\n", ch, rate, path);
+   }
+   cl->thread = std::thread([cl] { cl->Pump(); });
+@@ -442,6 +500,7 @@ HLE_NAMED_X(kDll, "IAudioClient::GetCurrentPadding", Cl_GetCurrentPadding, 2, tr
+   Client* cl = Self<Client>(c, "IAudioClient");
+   if (!Arg(c, 1)) return E_POINTER;
+   if (!cl->initialized) return AUDCLNT_E_NOT_INITIALIZED;
++  if (cl->invalid) return AUDCLNT_E_DEVICE_INVALIDATED;
+   std::lock_guard<std::mutex> l(cl->mu);
+   Wr32(Arg(c, 1), cl->count);
+   return S_OK;
+@@ -458,13 +517,13 @@ HLE_NAMED_X(kDll, "IAudioClient::IsFormatSupported", Cl_IsFormatSupported, 4, tr
+   int ch, rate;
+   if (FormatOk(Arg(c, 2), &ch, &rate)) return S_OK;
+   if (!closest) return E_POINTER;
+-  WrPtr(closest, AllocMixFormat(g_mix_channels, kMixRate));
++  WrPtr(closest, AllocMixFormat(MixChannels(), kMixRate));
+   return S_FALSE;
+ }
+ 
+ HLE_NAMED_X(kDll, "IAudioClient::GetMixFormat", Cl_GetMixFormat, 2, true) {
+   if (!Arg(c, 1)) return E_POINTER;
+-  WrPtr(Arg(c, 1), AllocMixFormat(g_mix_channels, kMixRate));
++  WrPtr(Arg(c, 1), AllocMixFormat(MixChannels(), kMixRate));
+   return S_OK;
+ }
+ 
+@@ -477,13 +536,14 @@ HLE_NAMED_X(kDll, "IAudioClient::GetDevicePeriod", Cl_GetDevicePeriod, 3, true)
+ HLE_NAMED_X(kDll, "IAudioClient::Start", Cl_Start, 1, true) {
+   Client* cl = Self<Client>(c, "IAudioClient");
+   if (!cl->initialized) return AUDCLNT_E_NOT_INITIALIZED;
++  if (cl->invalid) return AUDCLNT_E_DEVICE_INVALIDATED;
+   {
+     std::lock_guard<std::mutex> l(cl->mu);
+     if (cl->running) return AUDCLNT_E_NOT_STOPPED;
+     cl->running = true;
++    SDL_ResumeAudioStreamDevice(cl->stream);
+   }
+   if (std::getenv("RECOMP_TRACE_AUDIO")) WarnF("[audio] IAudioClient::Start\n");
+-  SDL_ResumeAudioStreamDevice(cl->stream);
+   cl->cv.notify_all();
+   return S_OK;
+ }
+@@ -496,9 +556,9 @@ HLE_NAMED_X(kDll, "IAudioClient::Stop", Cl_Stop, 1, true) {
+     const bool was = cl->running;
+     cl->running = false;
+     if (!was) return S_FALSE;
++    SDL_PauseAudioStreamDevice(cl->stream);
+   }
+   if (std::getenv("RECOMP_TRACE_AUDIO")) WarnF("[audio] IAudioClient::Stop\n");
+-  SDL_PauseAudioStreamDevice(cl->stream);
+   return S_OK;
+ }
+ 
+@@ -556,6 +616,7 @@ HLE_NAMED_X(kDll, "IAudioRenderClient::GetBuffer", Rc_GetBuffer, 3, true) {
+   const gaddr out = Arg(c, 2);
+   if (!out) return E_POINTER;
+   WrPtr(out, 0);
++  if (cl->invalid) return AUDCLNT_E_DEVICE_INVALIDATED;
+   std::lock_guard<std::mutex> l(cl->mu);
+   if (cl->has_outstanding) return AUDCLNT_E_OUT_OF_ORDER;
+   const uint32_t n = uint32_t(Arg(c, 1));
+@@ -608,4 +669,28 @@ HLE_NAMED_X(kDll, "IAudioSessionControl::UnregisterAudioSessionNotification", Sc
+   return S_OK;
+ }
+ 
++AudioStatus GetAudioStatus() {
++  AudioStatus s;
++  s.clients = g_clients;
++  s.game_channels = g_game_channels;
++  s.device_channels = g_stream_channels;
++  s.mix_channels = MixChannels();
++  s.opened = g_opened;
++  s.stream_reopens = g_stream_reopens;
++  s.invalidated = g_invalidated;
++  return s;
++}
++
++int AudioReopenClients() {
++  std::lock_guard<std::mutex> g(g_clients_mu);
++  int n = 0;
++  for (Client* c : g_client_list) {
++    c->invalid = true;
++    n++;
++  }
++  g_invalidated++;
++  WarnF("mmdevapi: %d client(s) marked invalid; the game is offered %d channels\n", n, MixChannels());
++  return n;
++}
++
+ }  // namespace recomp::hle
+-- 
+2.51.0.windows.1
+

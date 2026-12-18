@@ -31,6 +31,8 @@ struct Item {
 
 // Replaces one mod's layer. An empty list removes it.
 void SetLayer(const std::string& key, std::vector<Item> items);
+// Removes every layer whose key starts with prefix (a mod that unloads).
+void ClearPrefix(const std::string& prefix);
 // Adds a transient item (ttl > 0).
 void Add(Item item);
 // Live items, with expired ones dropped.
