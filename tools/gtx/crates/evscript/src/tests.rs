@@ -274,7 +274,7 @@ fn text_section_is_listed_and_decoded() {
     assert_eq!(crate::text::decode(&strs[1]), "{0F 2F 81 80}A");
     let s = listing(&d, &builtin_ffxii(), &e, &Opts { text: true });
     assert!(s.contains("text[0] \"Hi\\n1\""));
-    assert!(!listing(&d, &builtin_ffxii(), &e, &Opts { text: false }).contains("text["));
+    assert!(!listing(&d, &builtin_ffxii(), &e, &Opts { text: false }).contains("text[0] \""));
 }
 
 #[test]
@@ -415,4 +415,118 @@ fn exe_table_reader_on_a_synthetic_image() {
     assert_eq!(ops[1].handler, base + 0x1310);
     assert!(exeops::read_at(&img, base + 0x9000, base + 0x1100, 2).is_err());
     assert!(Pe::parse(b"not a pe".to_vec()).is_err());
+}
+
+mod syscall_table {
+    use crate::syscalls::{analyze, parse_table, Analyzer, Image, Record};
+    use std::collections::{BTreeMap, HashMap};
+
+    struct Mem(BTreeMap<u64, Vec<u8>>);
+    impl Image for Mem {
+        fn read(&self, va: u64, n: usize) -> Option<&[u8]> {
+            let (&base, b) = self.0.range(..=va).next_back()?;
+            b.get((va - base) as usize..(va - base) as usize + n)
+        }
+    }
+
+    const POP: u64 = 0x2000;
+    const PUSH: u64 = 0x2100;
+    const TWO_POPS: u64 = 0x1000;
+    const DEFAULTED: u64 = 0x1100;
+    const MAYBE: u64 = 0x1200;
+
+    fn rel(op: u8, at: u64, to: u64) -> Vec<u8> {
+        let mut v = vec![op];
+        v.extend_from_slice(&((to as i64 - at as i64 - 5) as i32).to_le_bytes());
+        v
+    }
+
+    fn image() -> Mem {
+        let mut m = BTreeMap::new();
+        // mov eax,[rcx]; test eax,eax; jle ret; dec eax; mov [rcx],eax; ret
+        m.insert(POP, vec![0x8B, 0x01, 0x85, 0xC0, 0x7E, 0x04, 0xFF, 0xC8, 0x89, 0x01, 0xC3]);
+        // movsxd rax,[rcx]; cmp eax,0x3f; jge ret; inc dword [rcx]; ret
+        m.insert(PUSH, vec![0x48, 0x63, 0x01, 0x83, 0xF8, 0x3F, 0x7D, 0x02, 0xFF, 0x01, 0xC3]);
+        // push rbx; mov rbx,r9; (mov rcx,rbx; call pop) twice; pop rbx; ret
+        let mut a = vec![0x53, 0x4C, 0x89, 0xCB];
+        for _ in 0..2 {
+            a.extend([0x48, 0x89, 0xD9]);
+            let at = TWO_POPS + a.len() as u64;
+            a.extend(rel(0xE8, at, POP));
+        }
+        a.extend([0x5B, 0xC3]);
+        m.insert(TWO_POPS, a);
+        // push rbx; mov rbx,r9; mov rcx,rbx; call push; mov r9,rbx; pop rbx; jmp two_pops
+        let mut b = vec![0x53, 0x4C, 0x89, 0xCB, 0x48, 0x89, 0xD9];
+        let at = DEFAULTED + b.len() as u64;
+        b.extend(rel(0xE8, at, PUSH));
+        b.extend([0x49, 0x89, 0xD9, 0x5B]);
+        let at = DEFAULTED + b.len() as u64;
+        b.extend(rel(0xE9, at, TWO_POPS));
+        m.insert(DEFAULTED, b);
+        // mov rcx,r9; test edx,edx; je ret; call pop; ret
+        let mut c = vec![0x4C, 0x89, 0xC9, 0x85, 0xD2, 0x74, 0x05];
+        let at = MAYBE + c.len() as u64;
+        c.extend(rel(0xE8, at, POP));
+        c.push(0xC3);
+        m.insert(MAYBE, c);
+        // table: count 3, then {start, poll, unused, result}
+        let mut t = vec![3u8, 0, 0, 0, 0, 0, 0, 0];
+        for rec in [[0, 0, 0, TWO_POPS], [DEFAULTED, 0, 0, 0], [0, 0, 0, MAYBE]] {
+            for q in rec {
+                t.extend_from_slice(&q.to_le_bytes());
+            }
+        }
+        m.insert(0x3000, t);
+        Mem(m)
+    }
+
+    #[test]
+    fn table_records_and_ids() {
+        let m = image();
+        let t = parse_table(&m, 5, 0x3000).unwrap();
+        assert_eq!(t.len(), 3);
+        assert_eq!(t[0], Record { id: 0x5000, start: 0, poll: 0, result: TWO_POPS });
+        assert_eq!(t[1].start, DEFAULTED);
+        assert!(parse_table(&m, 0, 0x9999_0000).is_err());
+    }
+
+    #[test]
+    fn argument_counts_and_confidence() {
+        let m = image();
+        let jumps = HashMap::new();
+        let mut a = Analyzer::new(&m, &jumps);
+        let got: Vec<_> = parse_table(&m, 0, 0x3000).unwrap().into_iter().map(|r| analyze(&mut a, r)).collect();
+        assert_eq!((got[0].args, got[0].conf()), (2, "exe"));
+        // one default pushed, two popped: the script supplies one
+        assert_eq!((got[1].args, got[1].conf(), got[1].handler), (1, "exe", DEFAULTED));
+        // a path that does not pop: the larger count, marked a guess
+        assert_eq!((got[2].args, got[2].conf()), (1, "guess"));
+        // the exported table is what `dis` reads
+        let arity = crate::flags::parse_arity(&crate::syscalls::to_json(&got).to_string()).unwrap();
+        assert_eq!(arity.get(&0), Some(&2));
+        assert_eq!(arity.get(&1), Some(&1));
+    }
+}
+
+mod text_refs {
+    use crate::ops::{builtin_ffxii, OpTable, TextCall, FFXII_TEXT_CALLS};
+
+    #[test]
+    fn flagged_index_and_adapter_form() {
+        let dialog = TextCall { id: 0x14a, arg: Some(1) };
+        assert_eq!(dialog.index(0x0100_002C), Some(44));
+        assert_eq!(dialog.index(7), Some(7));
+        assert_eq!(dialog.index(0x0400_0001), None);
+        assert_eq!(dialog.index(-1), None);
+        let t = OpTable::from_json(&builtin_ffxii().to_json()).unwrap();
+        assert_eq!(t.text_calls, FFXII_TEXT_CALLS.to_vec());
+    }
+
+    #[test]
+    fn built_in_counts_come_from_the_exe_table() {
+        let a = crate::flags::builtin_arity();
+        assert_eq!(a.get(&0x82), Some(&5));
+        assert_eq!(a.get(&0x14a), Some(&2));
+    }
 }

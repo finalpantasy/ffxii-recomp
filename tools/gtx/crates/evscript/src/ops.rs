@@ -129,9 +129,30 @@ pub struct OpDef {
 pub struct OpTable {
     pub game: String,
     pub ops: BTreeMap<u8, OpDef>,
-    /// Syscall ids whose arguments include a text-string index (inline the string in listings).
-    pub text_calls: Vec<u32>,
+    /// Syscalls that show a string of the script's text section (inline it in listings).
+    pub text_calls: Vec<TextCall>,
 }
+
+/// A text-showing syscall. With `arg` (push order, 0 first) only that argument is the string index:
+/// its low 24 bits, the high byte being 0 or 1 (the game pushes `0x01000000 | index`). Without `arg`
+/// every integer argument in range is listed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextCall {
+    pub id: u32,
+    pub arg: Option<usize>,
+}
+
+impl TextCall {
+    pub fn index(&self, v: i32) -> Option<usize> {
+        match self.arg {
+            Some(_) => (v as u32 >> 24 <= 1).then_some((v as u32 & 0xFF_FFFF) as usize),
+            None => usize::try_from(v).ok(),
+        }
+    }
+}
+
+/// FFXII, confirmed in the running game: 0x82 shows a cutscene subtitle, 0x14a a dialog window.
+pub const FFXII_TEXT_CALLS: [TextCall; 2] = [TextCall { id: 0x82, arg: Some(1) }, TextCall { id: 0x14a, arg: Some(1) }];
 
 impl OpTable {
     pub fn get(&self, op: u8) -> Option<&OpDef> {
@@ -139,7 +160,8 @@ impl OpTable {
     }
 
     pub fn to_json(&self) -> Value {
-        json!({"game": self.game, "text_calls": self.text_calls,
+        let calls: Vec<Value> = self.text_calls.iter().map(|c| match c.arg { Some(a) => json!({"id": c.id, "arg": a}), None => json!(c.id) }).collect();
+        json!({"game": self.game, "text_calls": calls,
             "opcodes": self.ops.values().map(|o| json!({"op": o.op, "name": o.name, "size": o.size, "kind": o.kind.name(),
                 "flow": o.flow.name(), "conf": o.conf, "note": o.note,
                 "pops": o.pops, "pushes": o.pushes, "handler": o.handler.map(|h| format!("{h:#x}"))})).collect::<Vec<_>>()})
@@ -166,7 +188,7 @@ impl OpTable {
                 OpDef { op: op as u8, name: o["name"].as_str().unwrap_or("?").to_string(), size, kind, flow, conf: o["conf"].as_str().unwrap_or("adapter").to_string(), note: o["note"].as_str().unwrap_or("").to_string(), pops: o["pops"].as_i64().unwrap_or(0) as i8, pushes: o["pushes"].as_i64().unwrap_or(0) as i8, handler: None },
             );
         }
-        let text_calls = v["text_calls"].as_array().map(|a| a.iter().filter_map(|x| num(x).map(|n| n as u32)).collect()).unwrap_or_default();
+        let text_calls = v["text_calls"].as_array().map(|a| a.iter().filter_map(|x| if x.is_object() { Some(TextCall { id: num(&x["id"])? as u32, arg: Some(x["arg"].as_u64()? as usize) }) } else { num(x).map(|n| TextCall { id: n as u32, arg: None }) }).collect()).unwrap_or_default();
         Ok(OpTable { game: v["game"].as_str().unwrap_or("custom").to_string(), ops, text_calls })
     }
 }
@@ -294,7 +316,7 @@ pub fn builtin_ffxii() -> OpTable {
         let (pops, pushes) = effect(name);
         ops.insert(op, OpDef { op, name: name.into(), size, kind, flow, conf: conf.into(), note: note.into(), pops, pushes, handler: None });
     }
-    OpTable { game: "ffxii".into(), ops, text_calls: Vec::new() }
+    OpTable { game: "ffxii".into(), ops, text_calls: FFXII_TEXT_CALLS.to_vec() }
 }
 
 /// Operand-stack effect (pops, pushes) of a built-in opcode. -1 pops means "everything pushed so far in
