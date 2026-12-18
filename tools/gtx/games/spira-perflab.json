@@ -1,0 +1,13 @@
+{
+  "name": "spira",
+  "perflab": {
+    "driver": "command",
+    "command": ["A:/dev/spira/studio/tools/game/ST.exe", "bench", "--json"],
+    "settings": {
+      "res": {"arg": "--res"},
+      "render_scale": {"arg": "--render-scale"},
+      "shadows": {"arg": "--shadows"},
+      "msaa": {"arg": "--msaa"}
+    }
+  }
+}

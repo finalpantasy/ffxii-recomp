@@ -1,0 +1,7 @@
+{
+  "name": "spira-bench-suite",
+  "game": "spira-adapter.json",
+  "stages": [
+    { "id": "bench-render", "scenario": "../../scenario/examples/spira-bench.json", "tags": ["spira"] }
+  ]
+}
