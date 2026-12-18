@@ -1,0 +1,186 @@
+From 4a2230da3d32ab095ebfc974d7c53771b2fa5519 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 02:06:45 -0500
+Subject: [PATCH] D3D11 post fx: water mask matches each water shader's inputs;
+ debug messages print without frame recording
+
+---
+ platforms/win32/src/win32/d3d11.cpp      |  6 +++
+ platforms/win32/src/win32/post_fx.cpp    | 63 ++++++++++++++++++++----
+ platforms/win32/src/win32/post_fx_hlsl.h |  1 -
+ 3 files changed, 59 insertions(+), 11 deletions(-)
+
+diff --git a/platforms/win32/src/win32/d3d11.cpp b/platforms/win32/src/win32/d3d11.cpp
+index 73bbf1a..78d88b6 100644
+--- a/platforms/win32/src/win32/d3d11.cpp
++++ b/platforms/win32/src/win32/d3d11.cpp
+@@ -1761,6 +1761,11 @@ uint32_t CreateShader(Ctx& c, uint32_t stage) {
+   if (!Arg(c, 1) || !Arg(c, 2) || !out) return kEInvalidArg;
+   ID3D11Device* device = DxvkHost<ID3D11Device>(Arg(c, 0));
+   ID3D11ClassLinkage* linkage = DxvkHost<ID3D11ClassLinkage>(Arg(c, 3));
++#ifdef _WIN32
++  // The debug layer's messages print without frame recording too.
++  if (DebugFlag() && !g_rec.info && device)
++    device->QueryInterface(__uuidof(ID3D11InfoQueue), reinterpret_cast<void**>(&g_rec.info));
++#endif
+   const void* code = Ptr(Arg(c, 1));
+   SIZE_T size = Arg(c, 2);
+   IUnknown* host = nullptr;
+@@ -3643,6 +3648,7 @@ HLE_NAMED_X(kDll, "ID3D11DeviceContext::RSGetScissorRects", D3dRsGetScissors, kC
+ void D3d11PassLogPresent() {
+   subtitles::OnPresent();
+   postfx::OnPresent();
++  DrainDebugMessages();
+   if (!passlog::Enabled()) return;
+   static const auto t0 = std::chrono::steady_clock::now();
+   static size_t next = 0;
+diff --git a/platforms/win32/src/win32/post_fx.cpp b/platforms/win32/src/win32/post_fx.cpp
+index f80d805..010ad9e 100644
+--- a/platforms/win32/src/win32/post_fx.cpp
++++ b/platforms/win32/src/win32/post_fx.cpp
+@@ -47,13 +47,15 @@ struct State {
+   std::mutex mu;
+   ID3D11Device* dev = nullptr;
+   std::unordered_map<const void*, World> world;
+-  std::unordered_set<const void*> water;
++  // Water pixel shaders, each with the mask shader source that fits its vertex shader.
++  std::unordered_map<const void*, std::string> water;
++  std::unordered_map<std::string, ID3D11PixelShader*> masks;
+   const void* ao_ps = nullptr;
+   const void* post_ps = nullptr;
+   const void* cur = nullptr;  // the game's bound pixel shader
+   // compiled
+   ID3D11PixelShader *ao = nullptr, *scene = nullptr, *scene_ms = nullptr, *shaft = nullptr,
+-                    *shaft_ms = nullptr, *mask = nullptr;
++                    *shaft_ms = nullptr;
+   ID3D11VertexShader* vs = nullptr;
+   int ao_level = 0;
+   float ao_amt = 0;
+@@ -197,8 +199,10 @@ ID3D11PixelShader* MakePs(const std::string& src, const char* entry, const char*
+ }
+ 
+ void DropShaders() {
+-  Drop(S.ao), Drop(S.scene), Drop(S.scene_ms), Drop(S.shaft), Drop(S.shaft_ms), Drop(S.mask),
++  Drop(S.ao), Drop(S.scene), Drop(S.scene_ms), Drop(S.shaft), Drop(S.shaft_ms),
+       Drop(S.vs);
++  for (auto& m : S.masks) Drop(m.second);
++  S.masks.clear();
+   S.failed = false;
+ }
+ void DropGlobals() {
+@@ -228,7 +232,6 @@ bool EnsureScene(bool ms) {
+   ID3D11PixelShader*& shaft = ms ? S.shaft_ms : S.shaft;
+   if (!scene) scene = MakePs(src, "scenePs", model, m);
+   if (!shaft) shaft = MakePs(src, "shaftPs", model, m);
+-  if (!S.mask) S.mask = MakePs(src, "maskPs", "ps_4_0", m);
+   if (!S.cb) {
+     D3D11_BUFFER_DESC bd = {64, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+     S.dev->CreateBuffer(&bd, nullptr, &S.cb);
+@@ -254,7 +257,7 @@ bool EnsureScene(bool ms) {
+     dd.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
+     S.dev->CreateDepthStencilState(&dd, &S.ds_mask);
+   }
+-  if (!(S.vs && scene && shaft && S.mask && S.cb && S.samp && S.rs && S.ds_mask)) {
++  if (!(S.vs && scene && shaft && S.cb && S.samp && S.rs && S.ds_mask)) {
+     S.failed = true;
+     std::fprintf(stderr, "[d3d11] fx: scene passes off (setup failed)\n");
+     return false;
+@@ -262,14 +265,48 @@ bool EnsureScene(bool ms) {
+   return true;
+ }
+ 
+-// Register numbers and bind slots of the world shader's constants.
+-bool Reflect(const void* code, size_t size, World* out) {
++ReflectFn Reflector() {
+   static const ReflectFn reflect = [] {
+     HMODULE m = LoadLibraryW(L"d3dcompiler_47.dll");
+     return m ? reinterpret_cast<ReflectFn>(
+                    reinterpret_cast<void*>(GetProcAddress(m, "D3DReflect")))
+              : nullptr;
+   }();
++  return reflect;
++}
++
++// A pixel shader writing view depth that links with the same vertex shader as `code`: its
++// inputs up to SV_Position in the same registers. Empty if it declares no SV_Position.
++std::string MaskSource(const void* code, size_t size, ReflectFn reflect) {
++  static const GUID iid = {0x8d536ca1, 0x0cca, 0x4956,
++                           {0xa8, 0x37, 0x78, 0x69, 0x63, 0x75, 0x55, 0x84}};
++  ID3D11ShaderReflection* r = nullptr;
++  if (!reflect || FAILED(reflect(code, size, iid, reinterpret_cast<void**>(&r))) || !r) return {};
++  D3D11_SHADER_DESC sd = {};
++  r->GetDesc(&sd);
++  std::string in, out;
++  for (UINT i = 0; i < sd.InputParameters && out.empty(); i++) {
++    D3D11_SIGNATURE_PARAMETER_DESC p;
++    if (FAILED(r->GetInputParameterDesc(i, &p))) break;
++    if (p.SystemValueType == D3D_NAME_POSITION) {
++      out = "struct I {\n" + in + "  float4 pos : SV_Position;\n};\n"
++            "float main(I i) : SV_Target { return i.pos.w; }\n";
++      break;
++    }
++    const int n = p.Mask >= 8 ? 4 : p.Mask >= 4 ? 3 : p.Mask >= 2 ? 2 : 1;
++    const char* type = p.ComponentType == D3D_REGISTER_COMPONENT_UINT32   ? "nointerpolation uint"
++                       : p.ComponentType == D3D_REGISTER_COMPONENT_SINT32 ? "nointerpolation int"
++                                                                          : "float";
++    in += std::string("  ") + type + std::to_string(n) + " a" + std::to_string(i) + " : " +
++          p.SemanticName + std::to_string(p.SemanticIndex) + ";\n";
++  }
++  r->Release();
++  return out;
++}
++
++// Register numbers and bind slots of the world shader's constants.
++bool Reflect(const void* code, size_t size, World* out) {
++  const ReflectFn reflect = Reflector();
+   if (!reflect) return false;
+   static const GUID iid = {0x8d536ca1, 0x0cca, 0x4956,
+                            {0xa8, 0x37, 0x78, 0x69, 0x63, 0x75, 0x55, 0x84}};
+@@ -552,7 +589,8 @@ void OnShader(ID3D11Device* device, const void* host, const void* code, size_t s
+   const std::string_view blob(static_cast<const char*>(code), size);
+   if (blob.find("RefractionSampler") != std::string_view::npos ||
+       blob.find("WaterBgSampler") != std::string_view::npos)
+-    S.water.insert(host);
++    if (std::string mask = MaskSource(code, size, Reflector()); !mask.empty())
++      S.water[host] = std::move(mask);
+   if (blob.find("m_shadowLightDir") != std::string_view::npos &&
+       blob.find("FogColor") != std::string_view::npos) {
+     World wo;
+@@ -660,7 +698,12 @@ bool BeginMask(ID3D11DeviceContext* ctx, bool immediate) {
+   if (immediate) TimeEnd(ctx, 0);
+   if (!immediate || !S.captured || S.ran || !S.cur || !Ssr()) return false;
+   std::lock_guard<std::mutex> lock(S.mu);
+-  if (!S.water.count(S.cur) || !EnsureScene(S.samples > 1)) return false;
++  const auto water = S.water.find(S.cur);
++  if (water == S.water.end() || !EnsureScene(S.samples > 1)) return false;
++  auto made = S.masks.find(water->second);
++  if (made == S.masks.end())
++    made = S.masks.emplace(water->second, MakePs(water->second, "main", "ps_4_0", nullptr)).first;
++  if (!made->second) return false;
+   ID3D11DepthStencilView* dsv = nullptr;
+   ctx->OMGetRenderTargets(8, S.save_rtv, &dsv);
+   ID3D11Resource* res = nullptr;
+@@ -686,7 +729,7 @@ bool BeginMask(ID3D11DeviceContext* ctx, bool immediate) {
+   ctx->OMSetRenderTargets(1, &S.mask_rtv, S.depth_ro);
+   ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+   ctx->OMSetDepthStencilState(S.ds_mask, 0);
+-  ctx->PSSetShader(S.mask, nullptr, 0);
++  ctx->PSSetShader(made->second, nullptr, 0);
+   return true;
+ }
+ 
+diff --git a/platforms/win32/src/win32/post_fx_hlsl.h b/platforms/win32/src/win32/post_fx_hlsl.h
+index 6a87431..c767676 100644
+--- a/platforms/win32/src/win32/post_fx_hlsl.h
++++ b/platforms/win32/src/win32/post_fx_hlsl.h
+@@ -387,7 +387,6 @@ float4 scenePs(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+   return float4(c, src.a);
+ }
+ 
+-float maskPs(float4 pos : SV_Position) : SV_Target { return pos.w; }
+ )";
+ 
+ }  // namespace recomp::hle::postfx
+-- 
+2.51.0.windows.1
+

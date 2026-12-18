@@ -9,13 +9,15 @@ Every effect is off by default. With all off, no game state is touched.
 | Ground haze | `VolumetricFog` | `--fog off\|on` | Works; subtle in Westersand by day. Uses the game's own fog colour and range |
 | Light shafts | `LightShafts` | `--light-shafts off\|on` | Works; visible when facing the sun |
 | Drifting clouds | `Sky` | `--sky off\|on` | Works; clearly visible |
-| Water reflections | `Reflections` | `--reflections off\|on` | **Built, never seen working** (below) |
+| Water reflections | `Reflections` | `--reflections off\|on` | Works in Garamsythe Waterway (grm_a02, grm_b01); subtle (below) |
 | HDR10 output | `HDR` 0/1/2 | `--hdr off\|on\|force` | Runs; not yet seen on an HDR display. Applies at the next start |
 | Temporal upscaling / DLSS | | | Blocked: `temporal-upscaling.md` |
 
 `--hdr-paper N` and `--hdr-peak N` (ini `HDRPaperWhite`, `HDRPeak`) set the nits.
 The options are also in the launcher (Graphics tab, "New effects") and the in-game Mods menu.
 The graphics Config page is full, so they have no Config rows.
+Test variables take numbers, not words: `FFXII_FX_AO|FOG|SHAFTS|SSR|SKY`, and `FFXII_HDR=0|1|2`
+(there is no `FFXII_FX_HDR`).
 
 ## How it hooks the frame
 
@@ -30,14 +32,20 @@ The graphics Config page is full, so they have no Config rows.
   buffer and quits if refused, so that view takes the buffer's format.
   On an SDR screen, `force` looks washed out; that is the PQ encoding.
 
-## Reflections: what blocks verification
+## Reflections: which water counts
 
-The mask is filled by the six pixel shaders that sample `RefractionSampler`
-(3af9183b..., 5af8e772..., 69d6f929... among them). They load, but none drew on gil_a01,
-dst_b01, dst_c01, grm_a01, bog_a01, mrm_a01 or rwf_a01, including views with visible water.
-That water is drawn by other shaders, which are not yet identified. Next step: dump the draws
-of one water view and add those shaders to the water set.
-Polished floors are not done: nothing in the frame says which surfaces are glossy.
+The mask redraws every draw whose pixel shader samples `RefractionSampler` or `WaterBgSampler`.
+The second is the Garamsythe Waterway's water (map 0x138 grm_a02 and 0x13E grm_b01); the first
+set drew on none of the maps tried. The mask shader is compiled to match each water shader's
+inputs, because one fixed shader failed D3D11's stage-linkage check (error 343) and drew nothing
+valid. Checked with `debug=2` in `FFXII_FX_CONTROL`, which tints the mask cyan.
+
+- grm_a02: clear on the sloped channel (camera pitch 7, distance 10). grm_b01: faint.
+- Hair over water is part of the mask, because hair does not write depth.
+- A sloped chute is treated as flat water, and the result there looks patchy.
+- Other maps tried for water (0x1CF, 0x1F1, 0x0EC, 0x0A7, 0x240, 0x07C) showed no
+  open water from the arrival point.
+- Polished floors are not done: nothing in the frame says which surfaces are glossy.
 
 ## Gaps
 
@@ -71,19 +79,28 @@ shots, so pictures were compared by eye. Pictures stay local (game content):
 
 | Run | Result |
 |---|---|
-| Westersand by day, 1920x1080, D3D11 debug layer on | Every effect and value; no fatal, no debug messages |
+| Westersand by day, 1920x1080, D3D11 debug layer on | Every effect and value; no fatal, no debug errors |
 | Rabanastre street | Every effect and value; no fatal |
 | Golmore Jungle | Every effect and value; no fatal |
 | 2560x1080, 120 fps | Every effect and value; no fatal |
 | Vulkan (DXVK), 60 fps | Every effect and value; no fatal |
-| HDR forced, D3D11 with debug layer, and Vulkan | Runs; no fatal, no debug messages |
+| HDR forced, D3D11 with debug layer, and Vulkan | Runs; no fatal, no debug errors |
+| Staged battle (sav_a01), every effect on plus forced HDR | About 3,600 actions; no fatal, no debug errors |
+| All off against a build from before the effects (Rabanastre, same camera) | Differences no larger than between two shots of one build (mean 0.22 to 0.89 of 255) |
+| Water, grm_a02 and grm_b01 | Reflections appear; mask covers the water |
 | `--fog off` over ini `VolumetricFog = 1`, and `--fog on` over 0 | The flag wins (checked by the pass log) |
 | Launcher, Graphics tab | Shows the values saved in the ini |
 | Mods menu (F5) | Toggling clouds changes the picture at once and saves to the ini |
-| All off | No pass runs and no shader is swapped; no comparison build had the viewer |
+| All off | No pass runs and no shader is swapped |
 
 Found and fixed by these runs: GTAO darkened the whole ground when the camera tilted up; clouds
 were painted into Golmore's dark canopy.
 
-Not tested: a staged battle; reflections on any water (see above); HDR on an HDR display; Config
-menu rows (the page is full, so there are none); fps cost under a quiet machine.
+The debug-layer results above are from 2026-12-18 after a fix. Before it, debug messages printed
+only while frame recording was on, so earlier "no debug messages" results checked nothing. The
+runs still log warnings (severity 2): missing render target slot 1, missing sampler slot 0, a
+query restarted before it was read (source not checked), and, from the scene pass, a constant
+buffer smaller than declared at slots 2 to 4. The first two also appear with every effect off.
+
+Not tested: HDR on an HDR display; fps cost under a quiet machine; Config menu rows (the page is
+full, so there are none); the reflection cost with water on screen.

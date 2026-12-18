@@ -1,0 +1,28 @@
+From 3cdf3295006ccb8b644cdca261eeadd48ac037c1 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 01:57:31 -0500
+Subject: [PATCH] D3D11 reflections: the waterway's background water shader
+ counts as water
+
+---
+ platforms/win32/src/win32/post_fx.cpp | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/platforms/win32/src/win32/post_fx.cpp b/platforms/win32/src/win32/post_fx.cpp
+index 75ecac3..f80d805 100644
+--- a/platforms/win32/src/win32/post_fx.cpp
++++ b/platforms/win32/src/win32/post_fx.cpp
+@@ -550,7 +550,9 @@ void OnShader(ID3D11Device* device, const void* host, const void* code, size_t s
+   if (h == kAoPs) S.ao_ps = host;
+   if (h == kPostPs) S.post_ps = host, std::fprintf(stderr, "[d3d11] fx: post pass shader found\n");
+   const std::string_view blob(static_cast<const char*>(code), size);
+-  if (blob.find("RefractionSampler") != std::string_view::npos) S.water.insert(host);
++  if (blob.find("RefractionSampler") != std::string_view::npos ||
++      blob.find("WaterBgSampler") != std::string_view::npos)
++    S.water.insert(host);
+   if (blob.find("m_shadowLightDir") != std::string_view::npos &&
+       blob.find("FogColor") != std::string_view::npos) {
+     World wo;
+-- 
+2.51.0.windows.1
+
