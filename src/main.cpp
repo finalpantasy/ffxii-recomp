@@ -16,6 +16,7 @@
 #include "retail_fixes.h"
 #include "button_icons.h"
 #include "config_rows.h"
+#include "render_fx.h"
 #include "mods_menu.h"
 #include "launcher.h"
 #include "render_scale.h"
@@ -83,6 +84,11 @@ void Usage() {
                "  --dof MODE        depth of field: off, story (story scenes only), subtle or on\n"
                "         [--sharpen S]\n"
                "  --sharpen S       sharpen the finished frame, S from 0 (off) to 1 (overrides the Config choice)\n"
+               "         [--ao original|gtao|high] [--fog on|off] [--light-shafts on|off]\n"
+               "         [--reflections on|off] [--sky on|off] [--hdr off|on|force]\n"
+               "  --ao, --fog, --light-shafts, --reflections, --sky  new effects (launcher Graphics tab, Mods menu F5)\n"
+               "  --hdr MODE        HDR10 output on an HDR display (force skips the display check)\n"
+               "  --hdr-paper N, --hdr-peak N  HDR white and highlight brightness in nits (default 203 and 1000)\n"
                "         [--quick] [--map HEX[:ENT]]\n"
                "  --launcher        show the launcher window (also when started with no arguments)\n"
                "  --play            start at once with the saved settings and game folder\n"
@@ -254,6 +260,12 @@ int main(int argc, char** argv) {
         return 2;
       }
       SetSwitch("FFXII_SHARPEN", std::to_string(s));
+    } else if (const int fx = i + 1 < argc ? ffxii::render_fx::ParseFlag(arg, argv[i + 1]) : -1; fx >= 0) {
+      if (!fx) {
+        std::cerr << arg << " does not take " << argv[i + 1] << "\n";
+        return 2;
+      }
+      ++i;
     } else if (arg == "--launcher") {
       show_launcher = true;
     } else if (arg == "--play") {

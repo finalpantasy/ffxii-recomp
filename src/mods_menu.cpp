@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "config_rows.h"
+#include "render_fx.h"
 #include "imgui.h"
 #include "imgui_impl_dx11.h"
 #include "luau_mods.h"
@@ -452,6 +453,21 @@ void Panel(UINT w, UINT h) {
     }
     ImGui::Dummy(ImVec2(0, 6));
   }
+  for (int i = 0; i < render_fx::kCount; ++i) {
+    const render_fx::Option& e = render_fx::At(i);
+    const int v = render_fx::Value(i);
+    static const std::vector<std::string> kFxHelp = [] {
+      std::vector<std::string> h;
+      for (int k = 0; k < render_fx::kCount; ++k) h.push_back(render_fx::At(k).help);
+      return h;
+    }();
+    const int r = Row(e.key, e.label, e.names[v], v ? Jade() : Muted(), kFxHelp[size_t(i)], ImGui::GetFontSize() * 0.8f);
+    if (!r) continue;
+    const int n = render_fx::Choices(i);
+    render_fx::Set(i, ((v + (r == 2 ? 1 : r)) % n + n) % n);
+    if (!e.live) g_view.note = std::string(e.label) + " applies at the next start.";
+  }
+  ImGui::Dummy(ImVec2(0, 6));
   for (size_t i = 0; i < g_view.ix.mods.size(); ++i) {
     const mods::ModInfo& m = g_view.ix.mods[i];
     if (m.id == "loose") continue;
