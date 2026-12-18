@@ -1,0 +1,5 @@
+{
+  "name": "gaw-ff9",
+  "_note": "Example only: GAW's FF9 workbench commands go here (same shape as spira-assetlab.example.json). Use --dir with the extracted folder instead of --vbf.",
+  "assetlab": {"converters": []}
+}
