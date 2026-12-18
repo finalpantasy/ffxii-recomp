@@ -1,0 +1,1668 @@
+From 75025e26148e6895996784c51dfea70025d08824 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 00:27:02 -0500
+Subject: [PATCH] New D3D11 effects: GTAO, ground haze, light shafts, water
+ reflections, clouds, HDR10
+
+All off by default. post_fx.cpp draws the scene passes and swaps the game's
+HBAO shader; hdr.cpp converts to BT.2020 PQ before Present.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ platforms/win32/CMakeLists.txt           |   5 +-
+ platforms/win32/src/win32/d3d11.cpp      |  35 +-
+ platforms/win32/src/win32/dxgi.cpp       |  17 +-
+ platforms/win32/src/win32/hdr.cpp        | 230 ++++++++
+ platforms/win32/src/win32/hdr.h          |  25 +
+ platforms/win32/src/win32/post_fx.cpp    | 719 +++++++++++++++++++++++
+ platforms/win32/src/win32/post_fx.h      |  35 ++
+ platforms/win32/src/win32/post_fx_hlsl.h | 393 +++++++++++++
+ 8 files changed, 1454 insertions(+), 5 deletions(-)
+ create mode 100644 platforms/win32/src/win32/hdr.cpp
+ create mode 100644 platforms/win32/src/win32/hdr.h
+ create mode 100644 platforms/win32/src/win32/post_fx.cpp
+ create mode 100644 platforms/win32/src/win32/post_fx.h
+ create mode 100644 platforms/win32/src/win32/post_fx_hlsl.h
+
+diff --git a/platforms/win32/CMakeLists.txt b/platforms/win32/CMakeLists.txt
+index 1e924c4..eb52e79 100644
+--- a/platforms/win32/CMakeLists.txt
++++ b/platforms/win32/CMakeLists.txt
+@@ -208,10 +208,11 @@ target_include_directories(crypt_algos_test PRIVATE src)
+ add_test(NAME crypt_algos COMMAND crypt_algos_test)
+ 
+ # DXGI and Direct3D 11 objects for x64 guests.
+-add_library(recomp_dxgi SHARED src/win32/dxgi.cpp)
++add_library(recomp_dxgi SHARED src/win32/dxgi.cpp src/win32/hdr.cpp)
+ target_link_libraries(recomp_dxgi PUBLIC recomp_win32 recomp_d3d11)
+ add_library(recomp_d3d11 SHARED src/win32/d3d11.cpp src/win32/dxvk.cpp
+-            src/win32/texture_override.cpp src/win32/char_pbr.cpp)
++            src/win32/texture_override.cpp src/win32/char_pbr.cpp
++            src/win32/post_fx.cpp)
+ target_link_libraries(recomp_d3d11 PUBLIC recomp_win32)
+ if(FFXII_DXVK_NATIVE_DIR)
+   find_library(RECOMP_DXVK_D3D11 dxvk_d3d11
+diff --git a/platforms/win32/src/win32/d3d11.cpp b/platforms/win32/src/win32/d3d11.cpp
+index 3c6a4ee..6fcd87d 100644
+--- a/platforms/win32/src/win32/d3d11.cpp
++++ b/platforms/win32/src/win32/d3d11.cpp
+@@ -25,6 +25,7 @@
+ 
+ #include "runtime/log.h"
+ #include "win32/char_pbr.h"
++#include "win32/post_fx.h"
+ #include "win32/d3d11.h"
+ #include "win32/dxvk.h"
+ #include "win32/hle.h"
+@@ -1546,6 +1547,7 @@ uint32_t CreateShader(Ctx& c, uint32_t stage) {
+   if (SUCCEEDED(hr)) passlog::OnShader(host, code, size);
+   if (SUCCEEDED(hr)) letterbox::OnShader(host, code, size);
+   if (SUCCEEDED(hr) && stage == 2) charpbr::OnShader(device, host, code, size);
++  if (SUCCEEDED(hr) && stage == 2) postfx::OnShader(device, host, code, size);
+   if (SUCCEEDED(hr) && stage == 2) subtitles::OnShader(device, host, code, size);
+   // <ID>_D3D_DUMP_SHADERS=1: write each new shader blob to sh-<stage>-<hash>.dxbc.
+   static const bool dump = [] {
+@@ -2222,13 +2224,37 @@ HLE_NAMED_X(kDll, "ID3D11Device::CreateInputLayout", D3dDeviceCreateInputLayout,
+   return CreateInputLayout(c);
+ }
+ 
++// The game asks for an 8-bit view of the back buffer; with HDR10 on that buffer
++// is 10-bit, so the view takes its format (the game quits if the call fails).
++template <class D>
++const D* FitViewDesc(ID3D11Resource*, const D* d, D&) {
++  return d;
++}
++const D3D11_RENDER_TARGET_VIEW_DESC* FitViewDesc(ID3D11Resource* res,
++                                                 const D3D11_RENDER_TARGET_VIEW_DESC* d,
++                                                 D3D11_RENDER_TARGET_VIEW_DESC& fit) {
++  if (!d || !res || d->Format != DXGI_FORMAT_R8G8B8A8_UNORM) return d;
++  D3D11_RESOURCE_DIMENSION dim;
++  res->GetType(&dim);
++  if (dim != D3D11_RESOURCE_DIMENSION_TEXTURE2D) return d;
++  D3D11_TEXTURE2D_DESC td;
++  static_cast<ID3D11Texture2D*>(res)->GetDesc(&td);
++  if (td.Format != DXGI_FORMAT_R10G10B10A2_UNORM) return d;
++  fit = *d;
++  fit.Format = td.Format;
++  return &fit;
++}
++
+ #define D3D11_CREATE_VIEW(method, handler, iface, desc_type)                              \
+   HLE_NAMED_X(kDll, "ID3D11Device::" #method, handler, kCdecl, true) {                  \
+     if (!Arg(c, 3)) return kEInvalidArg;                                                 \
+     iface* host = nullptr;                                                               \
++    desc_type fit;                                                                       \
+     HRESULT hr = DxvkHost<ID3D11Device>(Arg(c, 0))->method(                              \
+         DxvkHost<ID3D11Resource>(Arg(c, 1)),                                              \
+-        reinterpret_cast<const desc_type*>(Ptr(Arg(c, 2))), &host);                       \
++        FitViewDesc(DxvkHost<ID3D11Resource>(Arg(c, 1)),                                  \
++                    reinterpret_cast<const desc_type*>(Ptr(Arg(c, 2))), fit),              \
++        &host);                                                                           \
+     Wr64(Arg(c, 3), SUCCEEDED(hr) ? WrapOut(host) : 0);                                   \
+     if constexpr (std::is_same_v<iface, ID3D11RenderTargetView> ||                      \
+                   std::is_same_v<iface, ID3D11DepthStencilView>)                       \
+@@ -2619,6 +2645,7 @@ HLE_NAMED_X(kDll, "ID3D11DeviceContext::PSSetShaderResources", D3dPsSetSrv, kCde
+     letterbox::OnSetShader(#method[0], DxvkHost<type>(Arg(c, 1)));                           \
+     type* bound = DxvkHost<type>(Arg(c, 1));                                               \
+     if (#method[0] == 'P') bound = static_cast<type*>(charpbr::OnSetShader(bound));        \
++    if (#method[0] == 'P') bound = static_cast<type*>(static_cast<void*>(postfx::OnSetShader(DxvkHost<type>(Arg(c, 1)), static_cast<ID3D11PixelShader*>(static_cast<void*>(bound))))); \
+     Rec(Arg(c, 0), &ID3D11DeviceContext::method, bound, nullptr, 0u);                       \
+     return 0;                                                                              \
+   }
+@@ -2654,10 +2681,15 @@ void CheckWorkSize(const char* method, const Ctx& c, int nargs, uint64_t limit)
+     passlog::OnDraw(#method[1] == 'i', uint32_t(Arg(c, 1))); \
+     letterbox::g_start = uint32_t(Arg(c, 2));                                          \
+     if (letterbox::Skip()) return 0;                                                   \
++    postfx::BeforeDraw(HostContext(Arg(c, 0)), !g_rec.deferred);                          \
+     if (#method[4] == 'I' && !#method[11] &&                                          \
+         subtitles::Draw(Arg(c, 0), uint32_t(Arg(c, 1)), uint32_t(Arg(c, 2)), int32_t(Arg(c, 3)))) \
+       return 0;                                                                          \
+     RecCall(Arg(c, 0), &ID3D11DeviceContext::method) args;                                \
++    if (#method[1] == 'r' && postfx::BeginMask(HostContext(Arg(c, 0)), !g_rec.deferred)) { \
++      RecCall(Arg(c, 0), &ID3D11DeviceContext::method) args;                              \
++      postfx::EndMask(HostContext(Arg(c, 0)));                                             \
++    }                                                                                      \
+     return 0;                                                                              \
+   }
+ D3D11_CHECKED_CONTEXT(DrawIndexed, D3dDrawIndexed, 1, 1u << 24,
+@@ -3353,6 +3385,7 @@ HLE_NAMED_X(kDll, "ID3D11DeviceContext::RSGetScissorRects", D3dRsGetScissors, kC
+ // starts the next one when its time has come.
+ void D3d11PassLogPresent() {
+   subtitles::OnPresent();
++  postfx::OnPresent();
+   if (!passlog::Enabled()) return;
+   static const auto t0 = std::chrono::steady_clock::now();
+   static size_t next = 0;
+diff --git a/platforms/win32/src/win32/dxgi.cpp b/platforms/win32/src/win32/dxgi.cpp
+index 2746663..c7e01dd 100644
+--- a/platforms/win32/src/win32/dxgi.cpp
++++ b/platforms/win32/src/win32/dxgi.cpp
+@@ -21,6 +21,7 @@
+ #include "runtime/env.h"
+ #include "runtime/log.h"
+ #include "win32/d3d11.h"
++#include "win32/hdr.h"
+ #include "win32/dxvk.h"
+ #include "win32/hle.h"
+ #include "win32/input_state.h"
+@@ -472,6 +473,7 @@ void DumpFrame(IDXGISwapChain* swap) {
+   back->GetDesc(&d);
+   const bool rgba = d.Format == DXGI_FORMAT_R8G8B8A8_UNORM ||
+                     d.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
++  const bool deep = d.Format == DXGI_FORMAT_R10G10B10A2_UNORM;  // HDR: top 8 bits of PQ
+   const bool bgra = d.Format == DXGI_FORMAT_B8G8R8A8_UNORM ||
+                     d.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+   D3D11_TEXTURE2D_DESC sd = d;
+@@ -482,7 +484,7 @@ void DumpFrame(IDXGISwapChain* swap) {
+   sd.MipLevels = 1;
+   sd.ArraySize = 1;
+   ID3D11Texture2D* staging = nullptr;
+-  if ((rgba || bgra) && d.SampleDesc.Count == 1 &&
++  if ((rgba || bgra || deep) && d.SampleDesc.Count == 1 &&
+       SUCCEEDED(dev->CreateTexture2D(&sd, nullptr, &staging)) && staging) {
+     ctx->CopySubresourceRegion(staging, 0, 0, 0, 0, back, 0, nullptr);
+     D3D11_MAPPED_SUBRESOURCE m;
+@@ -499,6 +501,11 @@ void DumpFrame(IDXGISwapChain* swap) {
+           o[0] = row[4 * x + (bgra ? 2 : 0)];
+           o[1] = row[4 * x + 1];
+           o[2] = row[4 * x + (bgra ? 0 : 2)];
++          if (deep) {
++            uint32_t v;
++            std::memcpy(&v, row + 4 * x, 4);
++            o[0] = uint8_t((v & 1023) >> 2), o[1] = uint8_t(((v >> 10) & 1023) >> 2), o[2] = uint8_t(((v >> 20) & 1023) >> 2);
++          }
+           lit += (o[0] | o[1] | o[2]) > 8;
+           for (int k = 0; k < 3; k++) sum[k] += o[k];
+         }
+@@ -613,6 +620,7 @@ bool DxgiFlipDesc(DXGI_SWAP_CHAIN_DESC* d) {
+   d->SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+   d->BufferCount = std::max(2u, d->BufferCount);
+   if (tearing) d->Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
++  hdr::Desc(d);
+   return true;
+ }
+ 
+@@ -623,6 +631,7 @@ void DxgiFlipCreated(IDXGISwapChain* swap, const DXGI_SWAP_CHAIN_DESC& d) {
+   f.tearing = (d.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0;
+   std::lock_guard<std::mutex> lock(g_flip_mu);
+   g_flip[swap] = f;
++  hdr::Created(swap, d);
+   WarnF("[dxgi] flip model: FLIP_DISCARD, %u buffers, tearing %s\n", d.BufferCount,
+         f.tearing ? "on" : "unsupported");
+ }
+@@ -1126,6 +1135,7 @@ void PresenterLoop() {
+         FpsOverlayDraw(swap);
+         TextPanelDraw(swap);
+       if (g_present_overlay) g_present_overlay(swap);
++      hdr::Draw(swap);
+         if (dump_blend) DumpFrame(swap);
+         swap->Present(0, flags);
+         PaceStatsRecord();
+@@ -1144,6 +1154,7 @@ void PresenterLoop() {
+       FpsOverlayDraw(swap);
+         TextPanelDraw(swap);
+       if (g_present_overlay) g_present_overlay(swap);
++      hdr::Draw(swap);
+       if (!dump_blend) DumpFrame(swap);
+       swap->Present(interval, flags);
+     PaceStatsRecord();
+@@ -1233,6 +1244,7 @@ HLE_NAMED_X(kDll, "IDXGISwapChain::Present", DxgiSwapPresent, kCdecl, true) {
+     FpsOverlayDraw(swap);
+         TextPanelDraw(swap);
+       if (g_present_overlay) g_present_overlay(swap);
++      hdr::Draw(swap);
+     swap->Present(0, uint32_t(Arg(c, 2)));
+     PaceStatsRecord();
+   }
+@@ -1241,6 +1253,7 @@ HLE_NAMED_X(kDll, "IDXGISwapChain::Present", DxgiSwapPresent, kCdecl, true) {
+   FpsOverlayDraw(swap);
+         TextPanelDraw(swap);
+       if (g_present_overlay) g_present_overlay(swap);
++      hdr::Draw(swap);
+   if (!dump_blend) DumpFrame(swap);
+   {
+     // Log each change of the game's sync interval and flags (VSync setting,
+@@ -1319,7 +1332,7 @@ HLE_NAMED_X(kDll, "IDXGISwapChain::ResizeBuffers", DxgiSwapResizeBuffers, kCdecl
+     flags |= flip.flags;
+   }
+   return uint32_t(swap->ResizeBuffers(count, uint32_t(Arg(c, 2)), uint32_t(Arg(c, 3)),
+-                                      DXGI_FORMAT(uint32_t(Arg(c, 4))), flags));
++                                      DXGI_FORMAT(hdr::ResizeFormat(swap, uint32_t(Arg(c, 4)))), flags));
+ }
+ HLE_NAMED_X(kDll, "IDXGISwapChain::ResizeTarget", DxgiSwapResizeTarget, kCdecl, true) {
+   if (!Arg(c, 1)) return kEInvalidArg;
+diff --git a/platforms/win32/src/win32/hdr.cpp b/platforms/win32/src/win32/hdr.cpp
+new file mode 100644
+index 0000000..55a50de
+--- /dev/null
++++ b/platforms/win32/src/win32/hdr.cpp
+@@ -0,0 +1,230 @@
++// HDR10 from the game's 8-bit picture: paper white stays where SDR content
++// would be, and only the brightest parts (sky, sun glints, effects) are
++// lifted toward the peak. The scene itself is rendered in 8 bits, so this
++// restores highlight punch, not highlight detail.
++#include "win32/hdr.h"
++#include "win32/post_fx.h"
++
++#include <algorithm>
++#include <cstdio>
++#include <cstdlib>
++#include <mutex>
++
++#include <windows.h>
++#include <d3d11_1.h>
++#include <d3dcompiler.h>
++#include <dxgi1_6.h>
++
++#include "runtime/env.h"
++
++namespace recomp::hle::hdr {
++
++std::atomic<int> g_hdr{-1}, g_paper{0}, g_peak{0};
++
++namespace {
++
++const char kHlsl[] = R"(
++Texture2D<float4> T : register(t0);
++cbuffer C : register(b0) { float4 k; };  // paper nits, peak nits
++float4 vs(uint id : SV_VertexID) : SV_Position {
++  float2 uv = float2((id << 1) & 2, id & 2);
++  return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
++}
++float3 srgbToLinear(float3 c) {
++  return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
++}
++float3 pq(float3 nits) {
++  float3 y = pow(saturate(nits / 10000.0), 0.1593017578125);
++  return pow((0.8359375 + 18.8515625 * y) / (1.0 + 18.6875 * y), 78.84375);
++}
++float4 ps(float4 pos : SV_Position) : SV_Target {
++  float3 c = srgbToLinear(T.Load(int3(pos.xy, 0)).rgb);
++  // Expansion by the brightest channel keeps hue; only the top of the range moves.
++  float m = max(c.r, max(c.g, c.b));
++  float t = smoothstep(0.55, 1.0, m);
++  float gain = lerp(1.0, k.y / k.x, t * t * t);
++  c *= gain;
++  const float3x3 to2020 = {0.6274, 0.3293, 0.0433,
++                           0.0691, 0.9195, 0.0114,
++                           0.0164, 0.0880, 0.8956};
++  return float4(pq(mul(to2020, c) * k.x), 1);
++}
++)";
++
++struct State {
++  std::mutex mu;
++  IDXGISwapChain* chain = nullptr;  // the HDR chain
++  ID3D11Device* dev = nullptr;
++  ID3D11VertexShader* vs = nullptr;
++  ID3D11PixelShader* ps = nullptr;
++  ID3D11Buffer* cb = nullptr;
++  ID3D11RasterizerState* rs = nullptr;
++  ID3DDeviceContextState* cs = nullptr;
++  ID3D11Texture2D* copy = nullptr;
++  ID3D11ShaderResourceView* srv = nullptr;
++  UINT w = 0, h = 0;
++  float nits[2] = {};
++  bool failed = false;
++} S;
++
++template <class T> void Drop(T*& p) {
++  if (p) p->Release();
++  p = nullptr;
++}
++
++int Setting(std::atomic<int>& live, const char* key, int fallback) {
++  const int v = live.load(std::memory_order_relaxed);
++  if (v > 0) return v;
++  const char* e = Env(key);
++  const int n = e ? std::atoi(e) : 0;
++  return n > 0 ? n : fallback;
++}
++
++int Mode() {
++  const int v = g_hdr.load(std::memory_order_relaxed);
++  if (v >= 0) return v;
++  const char* e = Env("HDR");
++  return e ? std::atoi(e) : 0;
++}
++
++bool DisplayIsHdr(IDXGISwapChain* swap) {
++  IDXGIOutput* out = nullptr;
++  if (FAILED(swap->GetContainingOutput(&out)) || !out) return false;
++  IDXGIOutput6* o6 = nullptr;
++  bool hdr = false;
++  if (SUCCEEDED(out->QueryInterface(__uuidof(IDXGIOutput6), reinterpret_cast<void**>(&o6)))) {
++    DXGI_OUTPUT_DESC1 d;
++    hdr = SUCCEEDED(o6->GetDesc1(&d)) && d.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
++    o6->Release();
++  }
++  out->Release();
++  return hdr;
++}
++
++bool Fail(const char* why) {
++  std::fprintf(stderr, "[dxgi] hdr: %s; HDR pass off\n", why);
++  S.failed = true;
++  return false;
++}
++
++bool Init(ID3D11Device* dev) {
++  Drop(S.vs), Drop(S.ps), Drop(S.cb), Drop(S.rs), Drop(S.cs), Drop(S.copy), Drop(S.srv);
++  S.dev = dev;
++  S.w = S.h = 0;
++  HMODULE m = LoadLibraryW(L"d3dcompiler_47.dll");
++  auto compile = m ? reinterpret_cast<pD3DCompile>(GetProcAddress(m, "D3DCompile")) : nullptr;
++  if (!compile) return Fail("no D3DCompile");
++  ID3DBlob *vb = nullptr, *pb = nullptr;
++  if (FAILED(compile(kHlsl, sizeof kHlsl - 1, "hdr", nullptr, nullptr, "vs", "vs_4_0", 0, 0, &vb, nullptr)) ||
++      FAILED(compile(kHlsl, sizeof kHlsl - 1, "hdr", nullptr, nullptr, "ps", "ps_4_0", 0, 0, &pb, nullptr)))
++    return Fail("shader compile failed");
++  dev->CreateVertexShader(vb->GetBufferPointer(), vb->GetBufferSize(), nullptr, &S.vs);
++  dev->CreatePixelShader(pb->GetBufferPointer(), pb->GetBufferSize(), nullptr, &S.ps);
++  Drop(vb), Drop(pb);
++  D3D11_BUFFER_DESC bd = {16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
++  dev->CreateBuffer(&bd, nullptr, &S.cb);
++  S.nits[0] = 0;
++  D3D11_RASTERIZER_DESC rd = {};
++  rd.FillMode = D3D11_FILL_SOLID;
++  rd.CullMode = D3D11_CULL_NONE;
++  rd.DepthClipEnable = TRUE;
++  dev->CreateRasterizerState(&rd, &S.rs);
++  ID3D11Device1* dev1 = nullptr;
++  const D3D_FEATURE_LEVEL fl = dev->GetFeatureLevel();
++  const UINT flags = (dev->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED)
++                         ? D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED : 0;
++  if (SUCCEEDED(dev->QueryInterface(__uuidof(ID3D11Device1), reinterpret_cast<void**>(&dev1)))) {
++    dev1->CreateDeviceContextState(flags, &fl, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device), nullptr, &S.cs);
++    dev1->Release();
++  }
++  return S.vs && S.ps && S.cb && S.rs && S.cs ? true : Fail("setup failed");
++}
++
++}  // namespace
++
++void Desc(DXGI_SWAP_CHAIN_DESC* d) {
++  if (Mode() && d->BufferDesc.Format == DXGI_FORMAT_R8G8B8A8_UNORM)
++    d->BufferDesc.Format = DXGI_FORMAT_R10G10B10A2_UNORM;
++}
++
++void Created(IDXGISwapChain* swap, const DXGI_SWAP_CHAIN_DESC& d) {
++  if (!swap || d.BufferDesc.Format != DXGI_FORMAT_R10G10B10A2_UNORM || !Mode()) return;
++  const bool display = DisplayIsHdr(swap);
++  IDXGISwapChain3* s3 = nullptr;
++  bool set = false;
++  if ((display || Mode() > 1) &&
++      SUCCEEDED(swap->QueryInterface(__uuidof(IDXGISwapChain3), reinterpret_cast<void**>(&s3)))) {
++    set = SUCCEEDED(s3->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020));
++    s3->Release();
++  }
++  std::lock_guard<std::mutex> lock(S.mu);
++  // Without an HDR display the 10-bit chain shows the SDR picture unchanged.
++  S.chain = set || Mode() > 1 ? swap : nullptr;
++  std::fprintf(stderr, "[dxgi] hdr: display %s, HDR10 %s (paper %d, peak %d nits)\n",
++               display ? "HDR" : "SDR", S.chain ? "on" : "off", Setting(g_paper, "HDR_PAPER", 203),
++               Setting(g_peak, "HDR_PEAK", 1000));
++}
++
++unsigned ResizeFormat(IDXGISwapChain* swap, unsigned asked) {
++  std::lock_guard<std::mutex> lock(S.mu);
++  return swap == S.chain && asked == DXGI_FORMAT_R8G8B8A8_UNORM ? DXGI_FORMAT_R10G10B10A2_UNORM : asked;
++}
++
++void Draw(IDXGISwapChain* swap) {
++  std::lock_guard<std::mutex> lock(S.mu);
++  if (swap != S.chain || !swap || S.failed) return;
++  ID3D11Texture2D* back = nullptr;
++  if (FAILED(swap->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back))) || !back) return;
++  ID3D11Device* dev = nullptr;
++  back->GetDevice(&dev);
++  D3D11_TEXTURE2D_DESC d;
++  back->GetDesc(&d);
++  ID3D11DeviceContext* ctx = nullptr;
++  ID3D11DeviceContext1* ctx1 = nullptr;
++  ID3D11RenderTargetView* rtv = nullptr;
++  dev->GetImmediateContext(&ctx);
++  ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&ctx1));
++  bool ready = ctx1 && (S.dev == dev && S.vs ? true : Init(dev));
++  if (ready && (S.w != d.Width || S.h != d.Height || !S.copy)) {
++    Drop(S.copy), Drop(S.srv);
++    D3D11_TEXTURE2D_DESC cd = d;
++    cd.Usage = D3D11_USAGE_DEFAULT;
++    cd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
++    cd.CPUAccessFlags = cd.MiscFlags = 0;
++    cd.MipLevels = cd.ArraySize = 1;
++    ready = SUCCEEDED(dev->CreateTexture2D(&cd, nullptr, &S.copy)) &&
++            SUCCEEDED(dev->CreateShaderResourceView(S.copy, nullptr, &S.srv));
++    if (ready) S.w = d.Width, S.h = d.Height;
++  }
++  if (ready && SUCCEEDED(dev->CreateRenderTargetView(back, nullptr, &rtv))) {
++    const float paper = float(Setting(g_paper, "HDR_PAPER", 203));
++    const float peak = std::max(paper, float(Setting(g_peak, "HDR_PEAK", 1000)));
++    if (S.nits[0] != paper || S.nits[1] != peak) {
++      const float cbv[4] = {paper, peak, 0, 0};
++      ctx->UpdateSubresource(S.cb, 0, nullptr, cbv, 0, 0);
++      S.nits[0] = paper, S.nits[1] = peak;
++    }
++    postfx::TimeBegin(ctx, 2);
++    ctx->CopyResource(S.copy, back);
++    ID3DDeviceContextState* saved = nullptr;
++    ctx1->SwapDeviceContextState(S.cs, &saved);
++    ctx1->ClearState();
++    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
++    ctx->VSSetShader(S.vs, nullptr, 0);
++    ctx->PSSetShader(S.ps, nullptr, 0);
++    ctx->PSSetShaderResources(0, 1, &S.srv);
++    ctx->PSSetConstantBuffers(0, 1, &S.cb);
++    ctx->RSSetState(S.rs);
++    const D3D11_VIEWPORT vp = {0, 0, float(d.Width), float(d.Height), 0, 1};
++    ctx->RSSetViewports(1, &vp);
++    ctx->OMSetRenderTargets(1, &rtv, nullptr);
++    ctx->Draw(3, 0);
++    ctx1->ClearState();
++    postfx::TimeEnd(ctx, 2);
++    ctx1->SwapDeviceContextState(saved, nullptr);
++    Drop(saved);
++  }
++  Drop(rtv), Drop(ctx1), Drop(ctx), Drop(dev), Drop(back);
++}
++
++}  // namespace recomp::hle::hdr
+diff --git a/platforms/win32/src/win32/hdr.h b/platforms/win32/src/win32/hdr.h
+new file mode 100644
+index 0000000..1e1f01b
+--- /dev/null
++++ b/platforms/win32/src/win32/hdr.h
+@@ -0,0 +1,25 @@
++// HDR10 output (see hdr.cpp). Off unless <ID>_HDR=1 (or the game sets g_hdr).
++#pragma once
++
++#include <atomic>
++
++struct IDXGISwapChain;
++struct DXGI_SWAP_CHAIN_DESC;
++
++namespace recomp::hle::hdr {
++
++// 0 off, 1 on for an HDR display, 2 force (no display check); -1 reads <ID>_HDR.
++// Read when the swap chain is made, so a change applies at the next start.
++extern std::atomic<int> g_hdr;
++// Paper white and highlight peak in nits; 0 reads <ID>_HDR_PAPER (203) / _PEAK (1000).
++extern std::atomic<int> g_paper, g_peak;
++
++// Before creating a flip swap chain: asks for a 10-bit back buffer.
++void Desc(DXGI_SWAP_CHAIN_DESC* desc);
++void Created(IDXGISwapChain* swap, const DXGI_SWAP_CHAIN_DESC& desc);
++// The format ResizeBuffers must keep on an HDR chain (else `asked`).
++unsigned ResizeFormat(IDXGISwapChain* swap, unsigned asked);
++// Last pass before Present: SDR picture to PQ / BT.2020. No-op off an HDR chain.
++void Draw(IDXGISwapChain* swap);
++
++}  // namespace recomp::hle::hdr
+diff --git a/platforms/win32/src/win32/post_fx.cpp b/platforms/win32/src/win32/post_fx.cpp
+new file mode 100644
+index 0000000..75ecac3
+--- /dev/null
++++ b/platforms/win32/src/win32/post_fx.cpp
+@@ -0,0 +1,719 @@
++// See post_fx.h. Shaders are recognized by what the game's own blobs contain:
++// the HBAO pass and the first post-effect pass by DXBC checksum, world shaders by
++// their constant buffer names, water by its refraction sampler.
++#include "win32/post_fx.h"
++
++#include <algorithm>
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <mutex>
++#include <string>
++#include <string_view>
++#include <sys/stat.h>
++#include <unordered_map>
++#include <unordered_set>
++
++#include <windows.h>
++#include <d3d11_1.h>
++#include <d3dcompiler.h>
++#include <d3d11shader.h>
++
++#include "runtime/env.h"
++#include "win32/post_fx_hlsl.h"
++
++namespace recomp::hle::postfx {
++
++std::atomic<int> g_ao{-1}, g_fog{-1}, g_shafts{-1}, g_ssr{-1}, g_sky{-1};
++
++namespace {
++
++using ReflectFn = HRESULT(WINAPI*)(const void*, SIZE_T, REFIID, void**);
++constexpr uint64_t kAoPs = 0x6266DDC7A09FA1C7ull;    // the game's HBAO
++constexpr uint64_t kPostPs = 0x526C11076835A665ull;  // first post-effect pass; t0 = scene colour
++
++struct World {
++  int scene_slot = -1, globals_slot = -1;
++  int fog_vec = -1, fog_color = -1;  // register numbers in $Globals
++};
++
++struct Amounts {
++  float fog = 1, shafts = 1, ssr = 1, sky = 0.6f, ao = 1;
++  int debug = 0;
++};
++
++struct State {
++  std::mutex mu;
++  ID3D11Device* dev = nullptr;
++  std::unordered_map<const void*, World> world;
++  std::unordered_set<const void*> water;
++  const void* ao_ps = nullptr;
++  const void* post_ps = nullptr;
++  const void* cur = nullptr;  // the game's bound pixel shader
++  // compiled
++  ID3D11PixelShader *ao = nullptr, *scene = nullptr, *scene_ms = nullptr, *shaft = nullptr,
++                    *shaft_ms = nullptr, *mask = nullptr;
++  ID3D11VertexShader* vs = nullptr;
++  int ao_level = 0;
++  float ao_amt = 0;
++  bool failed = false;
++  // pipeline
++  ID3DDeviceContextState* cs = nullptr;
++  ID3D11Buffer *cb = nullptr, *scene_cb = nullptr, *globals_cb[4] = {};
++  int world_draws = 0;
++  ID3D11SamplerState* samp = nullptr;
++  ID3D11RasterizerState* rs = nullptr;
++  ID3D11DepthStencilState* ds_mask = nullptr;
++  // frame resources
++  ID3D11Texture2D* depth = nullptr;
++  ID3D11ShaderResourceView* depth_srv = nullptr;
++  ID3D11DepthStencilView* depth_ro = nullptr;
++  UINT w = 0, h = 0, samples = 1;
++  ID3D11Texture2D *color_copy = nullptr, *mask_tex = nullptr, *shaft_tex = nullptr;
++  ID3D11ShaderResourceView *color_srv = nullptr, *mask_srv = nullptr, *shaft_srv = nullptr;
++  ID3D11RenderTargetView *mask_rtv = nullptr, *shaft_rtv = nullptr;
++  DXGI_FORMAT color_fmt = DXGI_FORMAT_UNKNOWN;
++  World cur_world;
++  bool captured = false, ran = false, mask_cleared = false;
++  // saved state around a mask draw
++  ID3D11RenderTargetView* save_rtv[8] = {};
++  ID3D11DepthStencilView* save_dsv = nullptr;
++  ID3D11BlendState* save_blend = nullptr;
++  float save_factor[4] = {};
++  UINT save_sample_mask = 0, save_stencil_ref = 0;
++  ID3D11DepthStencilState* save_ds = nullptr;
++  ID3D11PixelShader* save_ps = nullptr;
++  Amounts amt;
++  // tuning
++  time_t hlsl_time = 0;
++  uint32_t presents = 0;
++} S;
++
++template <class T> void Drop(T*& p) {
++  if (p) p->Release();
++  p = nullptr;
++}
++
++int EnvLevel(const char* key) {
++  const char* v = Env(key);
++  return v && *v ? std::atoi(v) : 0;
++}
++int Level(const std::atomic<int>& live, int env) {
++  const int v = live.load(std::memory_order_relaxed);
++  return v >= 0 ? v : env;
++}
++int Ao() {
++  static const int env = EnvLevel("FX_AO");
++  return Level(g_ao, env);
++}
++int Fog() {
++  static const int env = EnvLevel("FX_FOG");
++  return Level(g_fog, env);
++}
++int Shafts() {
++  static const int env = EnvLevel("FX_SHAFTS");
++  return Level(g_shafts, env);
++}
++int Ssr() {
++  static const int env = EnvLevel("FX_SSR");
++  return Level(g_ssr, env);
++}
++int Sky() {
++  static const int env = EnvLevel("FX_SKY");
++  return Level(g_sky, env);
++}
++bool SceneWanted() { return Fog() || Shafts() || Ssr() || Sky() || S.amt.debug; }
++
++// <ID>_FX_TIMING=1: GPU milliseconds of each added pass, averaged over 60 frames.
++// Slot 0 is the ambient occlusion draw (game's or ours), 1 the scene pass, 2 HDR.
++struct GpuTimer {
++  struct Sample { ID3D11Query *dis = nullptr, *a = nullptr, *b = nullptr; bool pending = false; };
++  Sample ring[8];
++  int at = 0, n = 0;
++  bool open = false;
++  double sum = 0;
++  int levels = -1;
++} g_timers[3];
++
++bool Timing() {
++  static const bool on = EnvLevel("FX_TIMING") != 0;
++  return on;
++}
++
++uint64_t BlobHash(const void* code, size_t size) {
++  uint64_t h = 0;
++  if (size >= 20) std::memcpy(&h, static_cast<const uint8_t*>(code) + 4, 8);
++  return h;
++}
++
++const std::string* HlslDir() {
++  static const std::string dir = [] {
++    const char* v = Env("FX_HLSL");
++    return std::string(v ? v : "");
++  }();
++  return dir.empty() ? nullptr : &dir;
++}
++
++std::string Source(const char* file, const char* builtin) {
++  if (const std::string* dir = HlslDir()) {
++    if (FILE* f = std::fopen((*dir + "/" + file).c_str(), "rb")) {
++      std::string s;
++      char buf[4096];
++      for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) s.append(buf, n);
++      std::fclose(f);
++      return s;
++    }
++  }
++  return builtin;
++}
++
++ID3DBlob* Compile(const std::string& src, const char* entry, const char* model,
++                  const D3D_SHADER_MACRO* macros) {
++  static const pD3DCompile compile = [] {
++    HMODULE m = LoadLibraryW(L"d3dcompiler_47.dll");
++    return m ? reinterpret_cast<pD3DCompile>(GetProcAddress(m, "D3DCompile")) : nullptr;
++  }();
++  if (!compile) return nullptr;
++  ID3DBlob *out = nullptr, *err = nullptr;
++  if (FAILED(compile(src.data(), src.size(), "postfx", macros, nullptr, entry, model,
++                     D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &out, &err))) {
++    std::fprintf(stderr, "[d3d11] fx: %s failed to compile: %.*s\n", entry,
++                 err ? int(err->GetBufferSize()) : 0,
++                 err ? static_cast<const char*>(err->GetBufferPointer()) : "");
++    Drop(out);
++  }
++  Drop(err);
++  return out;
++}
++
++ID3D11PixelShader* MakePs(const std::string& src, const char* entry, const char* model,
++                          const D3D_SHADER_MACRO* macros) {
++  ID3DBlob* b = Compile(src, entry, model, macros);
++  ID3D11PixelShader* ps = nullptr;
++  if (b) S.dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &ps);
++  Drop(b);
++  return ps;
++}
++
++void DropShaders() {
++  Drop(S.ao), Drop(S.scene), Drop(S.scene_ms), Drop(S.shaft), Drop(S.shaft_ms), Drop(S.mask),
++      Drop(S.vs);
++  S.failed = false;
++}
++void DropGlobals() {
++  for (auto*& b : S.globals_cb) Drop(b);
++}
++void DropFrameResources() {
++  Drop(S.depth), Drop(S.depth_srv), Drop(S.depth_ro), Drop(S.color_copy), Drop(S.color_srv),
++      Drop(S.mask_tex), Drop(S.mask_srv), Drop(S.mask_rtv), Drop(S.shaft_tex), Drop(S.shaft_srv),
++      Drop(S.shaft_rtv);
++  S.w = S.h = 0;
++  S.captured = false;
++  S.world_draws = 0;
++}
++
++bool EnsureScene(bool ms) {
++  if (S.failed) return false;
++  const std::string src = Source("scene.hlsl", kSceneHlsl);
++  const D3D_SHADER_MACRO m[] = {{"FX_MSAA", ms ? "1" : "0"}, {nullptr, nullptr}};
++  const char* model = ms ? "ps_4_1" : "ps_4_0";
++  if (!S.vs) {
++    if (ID3DBlob* b = Compile(src, "vs", "vs_4_0", m)) {
++      S.dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &S.vs);
++      b->Release();
++    }
++  }
++  ID3D11PixelShader*& scene = ms ? S.scene_ms : S.scene;
++  ID3D11PixelShader*& shaft = ms ? S.shaft_ms : S.shaft;
++  if (!scene) scene = MakePs(src, "scenePs", model, m);
++  if (!shaft) shaft = MakePs(src, "shaftPs", model, m);
++  if (!S.mask) S.mask = MakePs(src, "maskPs", "ps_4_0", m);
++  if (!S.cb) {
++    D3D11_BUFFER_DESC bd = {64, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
++    S.dev->CreateBuffer(&bd, nullptr, &S.cb);
++  }
++  if (!S.samp) {
++    D3D11_SAMPLER_DESC sd = {};
++    sd.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
++    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
++    sd.MaxLOD = D3D11_FLOAT32_MAX;
++    S.dev->CreateSamplerState(&sd, &S.samp);
++  }
++  if (!S.rs) {
++    D3D11_RASTERIZER_DESC rd = {};
++    rd.FillMode = D3D11_FILL_SOLID;
++    rd.CullMode = D3D11_CULL_NONE;
++    rd.DepthClipEnable = TRUE;
++    S.dev->CreateRasterizerState(&rd, &S.rs);
++  }
++  if (!S.ds_mask) {
++    D3D11_DEPTH_STENCIL_DESC dd = {};
++    dd.DepthEnable = TRUE;
++    dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
++    dd.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
++    S.dev->CreateDepthStencilState(&dd, &S.ds_mask);
++  }
++  if (!(S.vs && scene && shaft && S.mask && S.cb && S.samp && S.rs && S.ds_mask)) {
++    S.failed = true;
++    std::fprintf(stderr, "[d3d11] fx: scene passes off (setup failed)\n");
++    return false;
++  }
++  return true;
++}
++
++// Register numbers and bind slots of the world shader's constants.
++bool Reflect(const void* code, size_t size, World* out) {
++  static const ReflectFn reflect = [] {
++    HMODULE m = LoadLibraryW(L"d3dcompiler_47.dll");
++    return m ? reinterpret_cast<ReflectFn>(
++                   reinterpret_cast<void*>(GetProcAddress(m, "D3DReflect")))
++             : nullptr;
++  }();
++  if (!reflect) return false;
++  static const GUID iid = {0x8d536ca1, 0x0cca, 0x4956,
++                           {0xa8, 0x37, 0x78, 0x69, 0x63, 0x75, 0x55, 0x84}};
++  ID3D11ShaderReflection* r = nullptr;
++  if (FAILED(reflect(code, size, iid, reinterpret_cast<void**>(&r))) || !r) return false;
++  D3D11_SHADER_INPUT_BIND_DESC bd;
++  if (SUCCEEDED(r->GetResourceBindingDescByName("SceneWideParameterConstantBuffer", &bd)))
++    out->scene_slot = int(bd.BindPoint);
++  if (SUCCEEDED(r->GetResourceBindingDescByName("$Globals", &bd)))
++    out->globals_slot = int(bd.BindPoint);
++  ID3D11ShaderReflectionConstantBuffer* cb = r->GetConstantBufferByName("$Globals");
++  auto reg = [&](const char* name) {
++    D3D11_SHADER_VARIABLE_DESC vd;
++    ID3D11ShaderReflectionVariable* v = cb ? cb->GetVariableByName(name) : nullptr;
++    return v && SUCCEEDED(v->GetDesc(&vd)) && vd.StartOffset % 16 == 0 ? int(vd.StartOffset / 16)
++                                                                       : -1;
++  };
++  out->fog_vec = reg("PS2FogVec");
++  out->fog_color = reg("FogColor");
++  r->Release();
++  return out->scene_slot >= 0;
++}
++
++// Keeps a private copy of one of the game's constant buffers.
++void CopyCb(ID3D11DeviceContext* ctx, int slot, ID3D11Buffer*& mine) {
++  if (slot < 0) return;
++  ID3D11Buffer* src = nullptr;
++  ctx->PSGetConstantBuffers(UINT(slot), 1, &src);
++  if (!src) return;
++  D3D11_BUFFER_DESC d, have = {};
++  src->GetDesc(&d);
++  if (mine) mine->GetDesc(&have);
++  if (have.ByteWidth != d.ByteWidth) {
++    Drop(mine);
++    D3D11_BUFFER_DESC nd = {d.ByteWidth, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
++    S.dev->CreateBuffer(&nd, nullptr, &mine);
++  }
++  if (mine) ctx->CopyResource(mine, src);
++  src->Release();
++}
++
++// The first world draw of the frame: remember the camera, the fog and the depth buffer.
++void Capture(ID3D11DeviceContext* ctx, const World& wo) {
++  ID3D11RenderTargetView* rtvs[2] = {};
++  ID3D11DepthStencilView* dsv = nullptr;
++  ctx->OMGetRenderTargets(2, rtvs, &dsv);
++  ID3D11Resource* res = nullptr;
++  ID3D11Texture2D* tex = nullptr;
++  if (dsv) dsv->GetResource(&res);
++  if (res) res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&tex));
++  D3D11_TEXTURE2D_DESC d = {};
++  if (tex) tex->GetDesc(&d);
++  // Only the main scene pass writes colour and normals; the shadow passes also use these shaders.
++  if (rtvs[0] && rtvs[1] && tex && d.Width >= 640) {
++    if (tex != S.depth) {
++      DropFrameResources();
++      DXGI_FORMAT srv = DXGI_FORMAT_UNKNOWN, dsf = DXGI_FORMAT_UNKNOWN;
++      if (d.Format == DXGI_FORMAT_R24G8_TYPELESS)
++        srv = DXGI_FORMAT_R24_UNORM_X8_TYPELESS, dsf = DXGI_FORMAT_D24_UNORM_S8_UINT;
++      else if (d.Format == DXGI_FORMAT_R32_TYPELESS)
++        srv = DXGI_FORMAT_R32_FLOAT, dsf = DXGI_FORMAT_D32_FLOAT;
++      if (srv != DXGI_FORMAT_UNKNOWN && (d.BindFlags & D3D11_BIND_SHADER_RESOURCE)) {
++        const bool ms = d.SampleDesc.Count > 1;
++        D3D11_SHADER_RESOURCE_VIEW_DESC sv = {};
++        sv.Format = srv;
++        sv.ViewDimension = ms ? D3D11_SRV_DIMENSION_TEXTURE2DMS : D3D11_SRV_DIMENSION_TEXTURE2D;
++        if (!ms) sv.Texture2D.MipLevels = 1;
++        D3D11_DEPTH_STENCIL_VIEW_DESC dv = {};
++        dv.Format = dsf;
++        dv.ViewDimension = ms ? D3D11_DSV_DIMENSION_TEXTURE2DMS : D3D11_DSV_DIMENSION_TEXTURE2D;
++        dv.Flags = D3D11_DSV_READ_ONLY_DEPTH |
++                   (dsf == DXGI_FORMAT_D24_UNORM_S8_UINT ? D3D11_DSV_READ_ONLY_STENCIL : 0);
++        if (SUCCEEDED(S.dev->CreateShaderResourceView(tex, &sv, &S.depth_srv)) &&
++            SUCCEEDED(S.dev->CreateDepthStencilView(tex, &dv, &S.depth_ro))) {
++          S.depth = tex;
++          tex->AddRef();
++          S.w = d.Width, S.h = d.Height, S.samples = d.SampleDesc.Count;
++          std::fprintf(stderr, "[d3d11] fx: scene depth %ux%u samples %u\n", S.w, S.h, S.samples);
++        }
++      } else {
++        static bool warned = false;
++        if (!warned)
++          std::fprintf(stderr, "[d3d11] fx: depth format %u bind 0x%X cannot be read\n",
++                       unsigned(d.Format), d.BindFlags);
++        warned = true;
++      }
++    }
++    if (S.depth) {
++      CopyCb(ctx, wo.scene_slot, S.scene_cb);
++      for (auto*& b : S.globals_cb) CopyCb(ctx, wo.globals_slot, b);
++      S.cur_world = wo;
++      S.captured = S.scene_cb != nullptr;
++    }
++  }
++  Drop(tex), Drop(res), Drop(rtvs[0]), Drop(rtvs[1]), Drop(dsv);
++}
++
++bool MakeTarget(UINT w, UINT h, DXGI_FORMAT f, UINT samples, ID3D11Texture2D*& t,
++                ID3D11ShaderResourceView*& s, ID3D11RenderTargetView** r) {
++  D3D11_TEXTURE2D_DESC d = {};
++  d.Width = w, d.Height = h, d.MipLevels = d.ArraySize = 1, d.Format = f;
++  d.SampleDesc.Count = samples;
++  d.BindFlags = D3D11_BIND_SHADER_RESOURCE | (r ? D3D11_BIND_RENDER_TARGET : 0);
++  return SUCCEEDED(S.dev->CreateTexture2D(&d, nullptr, &t)) &&
++         SUCCEEDED(S.dev->CreateShaderResourceView(t, nullptr, &s)) &&
++         (!r || SUCCEEDED(S.dev->CreateRenderTargetView(t, nullptr, r)));
++}
++
++void RunScene(ID3D11DeviceContext* ctx) {
++  if (!S.captured || !EnsureScene(S.samples > 1)) return;
++  ID3D11ShaderResourceView* in = nullptr;
++  // The pass also binds depth; take the first full-size single-sample colour target.
++  for (UINT slot = 0; slot < 4; slot++) {
++    ctx->PSGetShaderResources(slot, 1, &in);
++    if (!in) continue;
++    ID3D11Resource* r = nullptr;
++    ID3D11Texture2D* t = nullptr;
++    in->GetResource(&r);
++    if (r) r->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&t));
++    D3D11_TEXTURE2D_DESC td = {};
++    if (t) t->GetDesc(&td);
++    Drop(t), Drop(r);
++    if (td.Width == S.w && td.Height == S.h && td.SampleDesc.Count == 1 &&
++        (td.BindFlags & D3D11_BIND_RENDER_TARGET))
++      break;
++    Drop(in);
++  }
++  ID3D11Resource* res = nullptr;
++  ID3D11Texture2D* color = nullptr;
++  if (in) in->GetResource(&res);
++  if (res) res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&color));
++  D3D11_TEXTURE2D_DESC d = {};
++  if (color) color->GetDesc(&d);
++  D3D11_SHADER_RESOURCE_VIEW_DESC sv = {};
++  if (in) in->GetDesc(&sv);
++  ID3D11RenderTargetView* rtv = nullptr;
++  ID3D11DeviceContext1* ctx1 = nullptr;
++  bool ok = color && d.Width == S.w && d.Height == S.h && d.SampleDesc.Count == 1 &&
++            (d.BindFlags & D3D11_BIND_RENDER_TARGET);
++  if (ok) {
++    D3D11_RENDER_TARGET_VIEW_DESC rv = {};
++    rv.Format = sv.Format;
++    rv.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
++    rv.Texture2D.MipSlice = sv.Texture2D.MostDetailedMip;
++    ok = SUCCEEDED(S.dev->CreateRenderTargetView(color, &rv, &rtv));
++  }
++  if (ok && (!S.color_copy || S.color_fmt != d.Format)) {
++    Drop(S.color_copy), Drop(S.color_srv);
++    D3D11_TEXTURE2D_DESC cd = d;
++    cd.Usage = D3D11_USAGE_DEFAULT;
++    cd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
++    cd.CPUAccessFlags = cd.MiscFlags = 0;
++    ok = SUCCEEDED(S.dev->CreateTexture2D(&cd, nullptr, &S.color_copy));
++    if (ok) {
++      D3D11_SHADER_RESOURCE_VIEW_DESC cv = sv;
++      ok = SUCCEEDED(S.dev->CreateShaderResourceView(S.color_copy, &cv, &S.color_srv));
++    }
++    S.color_fmt = d.Format;
++  }
++  if (ok && !S.shaft_tex)
++    ok = MakeTarget((S.w + 1) / 2, (S.h + 1) / 2, DXGI_FORMAT_R8_UNORM, 1, S.shaft_tex,
++                    S.shaft_srv, &S.shaft_rtv);
++  if (ok) ok = SUCCEEDED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&ctx1)));
++  if (ok && !S.cs) {
++    ID3D11Device1* dev1 = nullptr;
++    const D3D_FEATURE_LEVEL fl = S.dev->GetFeatureLevel();
++    const UINT flags = (S.dev->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED)
++                           ? D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED : 0;
++    if (SUCCEEDED(S.dev->QueryInterface(__uuidof(ID3D11Device1), reinterpret_cast<void**>(&dev1)))) {
++      dev1->CreateDeviceContextState(flags, &fl, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device),
++                                     nullptr, &S.cs);
++      dev1->Release();
++    }
++    ok = S.cs != nullptr;
++  }
++  if (ok) S.ran = true;
++  if (ok) {
++    static const auto start = std::chrono::steady_clock::now();
++    const float seconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - start).count();
++    const bool water = Ssr() && S.mask_cleared;
++    const float cb[16] = {float(S.w), float(S.h), 1.0f / S.w, 1.0f / S.h,
++                          float(Fog() != 0), float(Shafts() != 0), float(water), float(Sky() != 0),
++                          seconds, float(S.amt.debug), float(S.cur_world.fog_vec),
++                          float(S.cur_world.fog_color),
++                          S.amt.fog, S.amt.shafts, S.amt.ssr, S.amt.sky};
++    ctx->UpdateSubresource(S.cb, 0, nullptr, cb, 0, 0);
++    ctx->CopyResource(S.color_copy, color);
++    const bool ms = S.samples > 1;
++    ID3DDeviceContextState* saved = nullptr;
++    ctx1->SwapDeviceContextState(S.cs, &saved);
++    ctx1->ClearState();
++    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
++    ctx->VSSetShader(S.vs, nullptr, 0);
++    ctx->RSSetState(S.rs);
++    ID3D11Buffer* cbs[6] = {S.cb, S.scene_cb, S.globals_cb[0], S.globals_cb[1], S.globals_cb[2], S.globals_cb[3]};
++    ctx->PSSetConstantBuffers(0, 6, cbs);
++    ctx->PSSetSamplers(0, 1, &S.samp);
++    ID3D11ShaderResourceView* srvs[4] = {S.color_srv, S.depth_srv, nullptr,
++                                         water ? S.mask_srv : nullptr};
++    if (Shafts()) {
++      const D3D11_VIEWPORT half = {0, 0, float((S.w + 1) / 2), float((S.h + 1) / 2), 0, 1};
++      ctx->RSSetViewports(1, &half);
++      ctx->OMSetRenderTargets(1, &S.shaft_rtv, nullptr);
++      ctx->PSSetShaderResources(0, 4, srvs);
++      ctx->PSSetShader(ms ? S.shaft_ms : S.shaft, nullptr, 0);
++      ctx->Draw(3, 0);
++    }
++    const D3D11_VIEWPORT full = {0, 0, float(S.w), float(S.h), 0, 1};
++    ctx->RSSetViewports(1, &full);
++    ctx->OMSetRenderTargets(1, &rtv, nullptr);
++    srvs[2] = S.shaft_srv;
++    ctx->PSSetShaderResources(0, 4, srvs);
++    ctx->PSSetShader(ms ? S.scene_ms : S.scene, nullptr, 0);
++    ctx->Draw(3, 0);
++    ctx1->ClearState();
++    ctx1->SwapDeviceContextState(saved, nullptr);
++    Drop(saved);
++    static bool said = false;
++    if (!said)
++      std::fprintf(stderr, "[d3d11] fx: scene pass ran (%ux%u fmt %u, fog regs %d %d)\n", S.w, S.h,
++                   unsigned(d.Format), S.cur_world.fog_vec, S.cur_world.fog_color);
++    said = true;
++  }
++  static bool told = false;
++  if (!ok && !told) {
++    told = true;
++    std::fprintf(stderr, "[d3d11] fx: scene pass skipped (input %ux%u fmt %u samples %u bind 0x%X, scene %ux%u)\n", d.Width,
++                 d.Height, unsigned(d.Format), d.SampleDesc.Count, d.BindFlags, S.w, S.h);
++  }
++  Drop(ctx1), Drop(rtv), Drop(color), Drop(res), Drop(in);
++}
++
++// <ID>_FX_CONTROL=<file>: "name=value" lines, re-read twice a second (tuning and A/B shots).
++void ReadControl() {
++  static const std::string path = [] {
++    const char* v = Env("FX_CONTROL");
++    return std::string(v ? v : "");
++  }();
++  if (path.empty()) return;
++  FILE* f = std::fopen(path.c_str(), "r");
++  if (!f) return;
++  char line[128];
++  while (std::fgets(line, sizeof line, f)) {
++    char key[64];
++    float v;
++    if (std::sscanf(line, " %63[a-z_] = %f", key, &v) != 2) continue;
++    const std::string_view k = key;
++    if (k == "ao") g_ao = int(v);
++    else if (k == "fog") g_fog = int(v);
++    else if (k == "shafts") g_shafts = int(v);
++    else if (k == "ssr") g_ssr = int(v);
++    else if (k == "sky") g_sky = int(v);
++    else if (k == "debug") S.amt.debug = int(v);
++    else if (k == "ao_amt") S.amt.ao = v;
++    else if (k == "fog_amt") S.amt.fog = v;
++    else if (k == "shaft_amt") S.amt.shafts = v;
++    else if (k == "ssr_amt") S.amt.ssr = v;
++    else if (k == "sky_amt") S.amt.sky = v;
++  }
++  std::fclose(f);
++}
++
++}  // namespace
++
++void OnShader(ID3D11Device* device, const void* host, const void* code, size_t size) {
++  if (!device || !host) return;
++  std::lock_guard<std::mutex> lock(S.mu);
++  if (S.dev != device) {
++    DropShaders();
++    DropFrameResources();
++    Drop(S.cs), Drop(S.cb), Drop(S.scene_cb), DropGlobals(), Drop(S.samp), Drop(S.rs),
++        Drop(S.ds_mask);
++    S.dev = device;  // not held: the game keeps its rendering device alive
++    S.world.clear(), S.water.clear();
++    S.ao_ps = S.post_ps = nullptr;
++  }
++  const uint64_t h = BlobHash(code, size);
++  if (h == kAoPs) S.ao_ps = host;
++  if (h == kPostPs) S.post_ps = host, std::fprintf(stderr, "[d3d11] fx: post pass shader found\n");
++  const std::string_view blob(static_cast<const char*>(code), size);
++  if (blob.find("RefractionSampler") != std::string_view::npos) S.water.insert(host);
++  if (blob.find("m_shadowLightDir") != std::string_view::npos &&
++      blob.find("FogColor") != std::string_view::npos) {
++    World wo;
++    if (Reflect(code, size, &wo)) S.world[host] = wo;
++  }
++}
++
++ID3D11PixelShader* OnSetShader(const void* original, ID3D11PixelShader* bound) {
++  S.cur = original;
++  const int level = Ao();
++  if (!level || original != S.ao_ps || !original) return bound;
++  std::lock_guard<std::mutex> lock(S.mu);
++  if (S.ao && (S.ao_level != level || S.ao_amt != S.amt.ao)) Drop(S.ao), S.failed = false;
++  if (!S.ao && !S.failed && S.dev) {
++    char amt[32];
++    std::snprintf(amt, sizeof amt, "%.3f", double(S.amt.ao));
++    const D3D_SHADER_MACRO m[] = {{"AO_RADIUS", "1.1"},
++                                  {"AO_SLICES", level > 1 ? "6" : "3"},
++                                  {"AO_STEPS", level > 1 ? "10" : "6"},
++                                  {"AO_STRENGTH", amt},
++                                  {nullptr, nullptr}};
++    S.ao = MakePs(Source("gtao.hlsl", kGtaoHlsl), "main", "ps_4_0", m);
++    S.ao_level = level;
++    S.ao_amt = S.amt.ao;
++    std::fprintf(stderr, "[d3d11] fx: ambient occlusion %s\n", S.ao ? "replaced (GTAO)" : "failed");
++  }
++  return S.ao ? S.ao : bound;
++}
++
++void TimeBegin(ID3D11DeviceContext* ctx, int slot) {
++  if (!Timing()) return;
++  GpuTimer& t = g_timers[slot];
++  GpuTimer::Sample& s = t.ring[t.at];
++  const int levels = Ao() * 100000 + Fog() * 10000 + Shafts() * 1000 + Ssr() * 100 + Sky() * 10;
++  if (levels != t.levels) t.levels = levels, t.sum = 0, t.n = 0;
++  if (s.pending) {
++    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT d;
++    UINT64 a = 0, b = 0;
++    if (ctx->GetData(s.dis, &d, sizeof d, 0) != S_OK || ctx->GetData(s.a, &a, sizeof a, 0) != S_OK ||
++        ctx->GetData(s.b, &b, sizeof b, 0) != S_OK)
++      return;
++    s.pending = false;
++    if (!d.Disjoint && d.Frequency) t.sum += double(b - a) * 1000.0 / double(d.Frequency), ++t.n;
++    if (t.n == 60) {
++      std::fprintf(stderr, "[d3d11] fx: gpu %s %.3f ms (ao %d fog %d shafts %d ssr %d sky %d)\n",
++                   slot == 0 ? "ao" : slot == 1 ? "scene" : "hdr", t.sum / t.n, Ao(), Fog(), Shafts(), Ssr(), Sky());
++      t.sum = 0, t.n = 0;
++    }
++  }
++  if (!s.dis) {
++    ID3D11Device* dev = nullptr;
++    ctx->GetDevice(&dev);
++    D3D11_QUERY_DESC q = {D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
++    dev->CreateQuery(&q, &s.dis);
++    q.Query = D3D11_QUERY_TIMESTAMP;
++    dev->CreateQuery(&q, &s.a);
++    dev->CreateQuery(&q, &s.b);
++    dev->Release();
++  }
++  if (!s.dis || !s.a || !s.b) return;
++  ctx->Begin(s.dis);
++  ctx->End(s.a);
++  t.open = true;
++}
++
++void TimeEnd(ID3D11DeviceContext* ctx, int slot) {
++  GpuTimer& t = g_timers[slot];
++  if (!t.open) return;
++  GpuTimer::Sample& s = t.ring[t.at];
++  ctx->End(s.b);
++  ctx->End(s.dis);
++  s.pending = true;
++  t.open = false;
++  t.at = (t.at + 1) % 8;
++}
++
++void BeforeDraw(ID3D11DeviceContext* ctx, bool immediate) {
++  if (immediate && S.cur && S.cur == S.ao_ps) TimeBegin(ctx, 0);
++  if (!immediate || !S.cur || !SceneWanted()) return;
++  if (S.ran) return;
++  std::lock_guard<std::mutex> lock(S.mu);
++  if (S.cur == S.post_ps) {
++    if (S.captured) {
++      TimeBegin(ctx, 1);
++      RunScene(ctx);
++      TimeEnd(ctx, 1);
++    }
++    return;
++  }
++  auto it = S.world.find(S.cur);
++  if (it == S.world.end()) return;
++  if (!S.captured) {
++    Capture(ctx, it->second);
++    return;
++  }
++  // The first world draw may have fog switched off; keep the constants of a few later
++  // ones and let the shader take the first with fog on.
++  const int n = ++S.world_draws;
++  if (n == 8) CopyCb(ctx, it->second.globals_slot, S.globals_cb[1]);
++  else if (n == 32) CopyCb(ctx, it->second.globals_slot, S.globals_cb[2]);
++  else if (n == 96) CopyCb(ctx, it->second.globals_slot, S.globals_cb[3]);
++}
++
++bool BeginMask(ID3D11DeviceContext* ctx, bool immediate) {
++  if (immediate) TimeEnd(ctx, 0);
++  if (!immediate || !S.captured || S.ran || !S.cur || !Ssr()) return false;
++  std::lock_guard<std::mutex> lock(S.mu);
++  if (!S.water.count(S.cur) || !EnsureScene(S.samples > 1)) return false;
++  ID3D11DepthStencilView* dsv = nullptr;
++  ctx->OMGetRenderTargets(8, S.save_rtv, &dsv);
++  ID3D11Resource* res = nullptr;
++  if (dsv) dsv->GetResource(&res);
++  const bool same = res == static_cast<ID3D11Resource*>(S.depth);
++  Drop(res);
++  bool ok = same && (S.mask_tex || MakeTarget(S.w, S.h, DXGI_FORMAT_R32_FLOAT, S.samples,
++                                               S.mask_tex, S.mask_srv, &S.mask_rtv));
++  if (!ok) {
++    for (auto*& v : S.save_rtv) Drop(v);
++    Drop(dsv);
++    return false;
++  }
++  S.save_dsv = dsv;
++  if (!S.mask_cleared) {
++    const float zero[4] = {};
++    ctx->ClearRenderTargetView(S.mask_rtv, zero);
++    S.mask_cleared = true;
++  }
++  ctx->OMGetBlendState(&S.save_blend, S.save_factor, &S.save_sample_mask);
++  ctx->OMGetDepthStencilState(&S.save_ds, &S.save_stencil_ref);
++  ctx->PSGetShader(&S.save_ps, nullptr, nullptr);
++  ctx->OMSetRenderTargets(1, &S.mask_rtv, S.depth_ro);
++  ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
++  ctx->OMSetDepthStencilState(S.ds_mask, 0);
++  ctx->PSSetShader(S.mask, nullptr, 0);
++  return true;
++}
++
++void EndMask(ID3D11DeviceContext* ctx) {
++  ctx->OMSetRenderTargets(8, S.save_rtv, S.save_dsv);
++  ctx->OMSetBlendState(S.save_blend, S.save_factor, S.save_sample_mask);
++  ctx->OMSetDepthStencilState(S.save_ds, S.save_stencil_ref);
++  ctx->PSSetShader(S.save_ps, nullptr, 0);
++  for (auto*& v : S.save_rtv) Drop(v);
++  Drop(S.save_dsv), Drop(S.save_blend), Drop(S.save_ds), Drop(S.save_ps);
++}
++
++void OnPresent() {
++  std::lock_guard<std::mutex> lock(S.mu);
++  S.captured = S.ran = S.mask_cleared = false;
++  S.world_draws = 0;
++  if (++S.presents % 15) return;
++  ReadControl();
++  if (const std::string* dir = HlslDir()) {
++    time_t newest = 0;
++    for (const char* f : {"/gtao.hlsl", "/scene.hlsl"}) {
++      struct stat st;
++      if (!stat((*dir + f).c_str(), &st)) newest = std::max(newest, st.st_mtime);
++    }
++    if (newest != S.hlsl_time) {
++      S.hlsl_time = newest;
++      DropShaders();
++    }
++  }
++}
++
++}  // namespace recomp::hle::postfx
+diff --git a/platforms/win32/src/win32/post_fx.h b/platforms/win32/src/win32/post_fx.h
+new file mode 100644
+index 0000000..2825703
+--- /dev/null
++++ b/platforms/win32/src/win32/post_fx.h
+@@ -0,0 +1,35 @@
++// New rendering effects for the FFXII frame (D3D11 path): a ground-truth ambient
++// occlusion in place of the game's HBAO, and scene passes before the game's post
++// effects (volumetric height fog, sun shafts, water reflections, drifting clouds).
++// Everything is off unless asked; with all off no game state is touched.
++#pragma once
++
++#include <atomic>
++#include <cstddef>
++
++struct ID3D11Device;
++struct ID3D11DeviceContext;
++struct ID3D11PixelShader;
++
++namespace recomp::hle::postfx {
++
++// Live switches; -1 reads the environment (<ID>_FX_AO, _FOG, _SHAFTS, _SSR, _SKY), default 0.
++extern std::atomic<int> g_ao, g_fog, g_shafts, g_ssr, g_sky;
++
++// After a successful CreatePixelShader.
++void OnShader(ID3D11Device* device, const void* host, const void* code, size_t size);
++// The pixel shader to bind for `bound`; `original` is the game's own shader.
++ID3D11PixelShader* OnSetShader(const void* original, ID3D11PixelShader* bound);
++// Before a draw on `ctx` (the context the draw goes to). `immediate` is false while
++// the frame is being recorded, when no extra passes run.
++void BeforeDraw(ID3D11DeviceContext* ctx, bool immediate);
++// After a draw: true when the same draw must be issued again into the water mask
++// (state is set up for it; call EndMask after).
++bool BeginMask(ID3D11DeviceContext* ctx, bool immediate);
++void EndMask(ID3D11DeviceContext* ctx);
++void OnPresent();
++// <ID>_FX_TIMING=1 GPU timers (slot 2 is the HDR pass).
++void TimeBegin(ID3D11DeviceContext* ctx, int slot);
++void TimeEnd(ID3D11DeviceContext* ctx, int slot);
++
++}  // namespace recomp::hle::postfx
+diff --git a/platforms/win32/src/win32/post_fx_hlsl.h b/platforms/win32/src/win32/post_fx_hlsl.h
+new file mode 100644
+index 0000000..6a87431
+--- /dev/null
++++ b/platforms/win32/src/win32/post_fx_hlsl.h
+@@ -0,0 +1,393 @@
++// HLSL for post_fx.cpp. <ID>_FX_HLSL=<dir> overrides these from gtao.hlsl and
++// scene.hlsl (reloaded when the file changes), for tuning without a rebuild.
++#pragma once
++
++namespace recomp::hle::postfx {
++
++// Replaces the game's half/full resolution HBAO pass (pixel shader 6266DDC7A09FA1C7):
++// same resources, constants and output (x = visibility, yz = packed depth for its blur).
++inline constexpr char kGtaoHlsl[] = R"(
++cbuffer Globals : register(b0) {
++  float2 g_FocalLen; float2 g_HBAOResolution;
++  float g_AngleBiasChr, g_RChr, g_ContrastChr, g_AngleBiasSce;
++  float g_RSce, g_ContrastSce, g_fadeoutScale;
++  float2 g_maskBorder; int g_NumSteps, g_NumDir;
++};
++Texture2D tRandom : register(t0);
++Texture2D tLinDepth : register(t1);
++Texture2D tNormal : register(t2);
++SamplerState samNearest : register(s0);
++
++float unpack(float3 c) { return dot(c, float3(0.996094, 0.003891, 0.000015)); }
++float viewZ(float d) {
++  float z = 100.0 / (1000.0 - d * 999.9);
++  float t = saturate((4.0 - z) * 0.25);
++  return z + t * t * 2.666667;
++}
++float3 viewPos(float2 uv) {
++  uv = clamp(uv, g_maskBorder.x, g_maskBorder.y);
++  float z = viewZ(unpack(tLinDepth.Load(int3(uv * g_HBAOResolution, 0)).xyz));
++  float2 ndc = uv * float2(2, -2) + float2(-1, 1);
++  return float3(ndc / g_FocalLen * z, z);
++}
++float3 closer(float3 p, float3 a, float3 b) {  // smaller depth step: no normals across edges
++  float3 d0 = a - p, d1 = p - b;
++  return dot(d0, d0) < dot(d1, d1) ? d0 : d1;
++}
++
++float4 main(float4 pos : SV_Position, float2 unused : TEXCOORD0, float2 uv : TEXCOORD1) : SV_Target {
++  float d = unpack(tLinDepth.Sample(samNearest, uv).xyz);
++  float zRaw = 100.0 / (1000.0 - d * 999.9);
++  if (zRaw < 1.0) return 1;
++  float3 P = viewPos(uv);
++  float zBias = P.z - 0.1;
++  if (zBias > 1499.0) return 1;
++  float4 nt = tNormal.Sample(samNearest, uv);
++  if (nt.z < 0.1) return 1;  // the game's mask: no occlusion here
++  bool chr = nt.z > 0.55;
++
++  float2 px = 1.0 / g_HBAOResolution;
++  float3 dx = closer(P, viewPos(uv + float2(px.x, 0)), viewPos(uv - float2(px.x, 0)));
++  float3 dy = closer(P, viewPos(uv + float2(0, px.y)), viewPos(uv - float2(0, px.y)));
++  float3 N = normalize(cross(dy, dx));  // y is up in view space, down in the picture
++  if (dot(N, P) > 0) N = -N;  // face the eye; N.z flips when the camera tilts up
++  float3 V = normalize(-P);
++  P += N * (0.002 * P.z);  // depth quantisation
++
++  float radius = (chr ? g_RChr : g_RSce) * AO_RADIUS;
++  float radiusPx = radius * g_FocalLen.x * 0.5 * g_HBAOResolution.x / P.z;
++  if (radiusPx < 2.0) return 1;
++  radiusPx = min(radiusPx, 0.12 * g_HBAOResolution.y);
++
++  float3 rnd = tRandom.Load(int3(int2(pos.xy) & 63, 0)).xyz;
++  float ign = frac(52.9829189 * frac(dot(pos.xy, float2(0.06711056, 0.00583715))));
++  const int kSlices = AO_SLICES, kSteps = AO_STEPS;
++  float vis = 0;
++  for (int s = 0; s < kSlices; s++) {
++    float phi = (s + ign) * 3.14159265 / kSlices;
++    float2 dir;
++    sincos(phi, dir.y, dir.x);  // pixels
++    float3 sliceDir = float3(dir.x, -dir.y, 0);
++    float3 ortho = sliceDir - dot(sliceDir, V) * V;
++    float3 axis = normalize(cross(ortho, V));
++    float3 projN = N - axis * dot(N, axis);
++    float len = length(projN);
++    float cosN = saturate(dot(projN, V) / max(len, 1e-4));
++    float n = (dot(ortho, projN) < 0 ? -1 : 1) * acos(cosN);
++    float2 h;
++    for (int side = 0; side < 2; side++) {
++      float sgn = side ? 1 : -1;
++      float low = cos(n + sgn * 1.5707963);
++      float hor = low;
++      for (int i = 0; i < kSteps; i++) {
++        float t = (i + frac(rnd.z + ign)) / kSteps;
++        float2 o = dir * (sgn * (t * t * radiusPx + 1.0));
++        float3 S = viewPos(uv + o * px) - P;
++        float dist = length(S);
++        float c = dot(S / max(dist, 1e-4), V);
++        float w = saturate((1.0 - dist / (radius * 1.5)) * 3.0);
++        hor = max(hor, lerp(low, c, w));
++      }
++      h[side] = n + clamp(sgn * acos(clamp(hor, -1, 1)) - n, -1.5707963, 1.5707963);
++    }
++    float2 a = (-cos(2 * h - n) + cosN + 2 * h * sin(n)) * 0.25;
++    vis += len * (a.x + a.y);
++  }
++  vis = saturate(vis / kSlices);
++
++  float contrast = chr ? g_ContrastChr : g_ContrastSce;
++  float nearFade = saturate(2 * (zRaw - 1.0));
++  float farFade = saturate(2 * (1.5 - zBias * 0.001));
++  float occ = saturate((1.0 - vis) * AO_STRENGTH * lerp(1.0, contrast, 0.35) * nearFade * farFade);
++  float ao = 1.0 - occ;
++  ao += saturate(sqrt(saturate(zBias * 0.001)) * g_fadeoutScale) * (1.0 - ao);
++
++  float hi = floor(d * 256.0);
++  return float4(ao, hi / 256.0, d * 256.0 - hi, 1);
++}
++)";
++
++// Scene passes, run on the finished 3D picture before the game's post effects.
++// The camera and fog constants are GPU copies of the world shader's own buffers.
++inline constexpr char kSceneHlsl[] = R"(
++cbuffer Fx : register(b0) {
++  float4 size;    // w, h, 1/w, 1/h
++  float4 on;      // fog, shafts, water reflections, sky
++  float4 info;    // seconds, debug view, fog vector register, fog colour register
++  float4 amount;  // fog, shafts, reflections, sky coverage
++};
++cbuffer Scene : register(b1) {
++  float4x4 ViewProjection : packoffset(c0);
++  float4x4 View : packoffset(c4);
++  float4x4 Projection : packoffset(c8);
++  float3 EyePosition : packoffset(c20);
++  float2 cameraNearFar : packoffset(c22);
++  float4 m_shadowLightDir : packoffset(c81);
++};
++cbuffer Raw0 : register(b2) { float4 g0[256]; };
++cbuffer Raw1 : register(b3) { float4 g1[256]; };
++cbuffer Raw2 : register(b4) { float4 g2[256]; };
++cbuffer Raw3 : register(b5) { float4 g3[256]; };
++
++#if FX_MSAA
++Texture2DMS<float> tDepth : register(t1);
++Texture2DMS<float> tWater : register(t3);
++#define LOADD(t, p) t.Load(p, 0)
++#else
++Texture2D<float> tDepth : register(t1);
++Texture2D<float> tWater : register(t3);
++#define LOADD(t, p) t.Load(int3(p, 0))
++#endif
++Texture2D tColor : register(t0);
++Texture2D<float> tShaft : register(t2);
++SamplerState sLinear : register(s0);
++
++void vs(uint id : SV_VertexID, out float4 pos : SV_Position, out float2 uv : TEXCOORD0) {
++  uv = float2((id << 1) & 2, id & 2);
++  pos = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
++}
++
++float linZ(float d) {
++  float n = cameraNearFar.x, f = cameraNearFar.y;
++  if (!(n > 0 && f > n)) { n = 0.1; f = 1000.0; }
++  return n * f / max(f - d * (f - n), 1e-5);
++}
++int2 depthPixel(float2 uv) {
++  float w, h;
++#if FX_MSAA
++  float s;
++  tDepth.GetDimensions(w, h, s);
++#else
++  tDepth.GetDimensions(w, h);
++#endif
++  return int2(clamp(uv, 0, 0.99999) * float2(w, h));
++}
++float depthAt(float2 uv) { return linZ(LOADD(tDepth, depthPixel(uv))); }
++
++// "My" view space: x right, y up, z forward. The game's may look down -z.
++float zSign() { return Projection._34 < 0 ? -1 : 1; }
++float2 focal() { return float2(abs(Projection._11), abs(Projection._22)); }
++float3 posAt(float2 uv, float z) {
++  float2 ndc = uv * float2(2, -2) + float2(-1, 1);
++  return float3(ndc / focal() * z, z);
++}
++float2 uvOf(float3 p) { return p.xy * focal() / p.z * float2(0.5, -0.5) + 0.5; }
++float3 toView(float3 w) {
++  float3 v = mul(float4(w, 0), View).xyz;
++  return float3(v.xy, v.z * zSign());
++}
++float3 toWorld(float3 v) {
++  v.z *= zSign();
++  return mul((float3x3)View, v);  // transpose of mul(w, View) for a rotation
++}
++float3 sunWorld() {
++  float3 d = m_shadowLightDir.xyz;
++  if (dot(d, d) < 1e-4) return float3(0, -1, 0);
++  d = normalize(d);
++  return d.y > 0 ? -d : d;  // the game's world has up = -y
++}
++float hash(float2 p) { return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }
++float noise(float2 p) {
++  float2 i = floor(p), f = frac(p);
++  f = f * f * (3 - 2 * f);
++  return lerp(lerp(hash(i), hash(i + float2(1, 0)), f.x),
++              lerp(hash(i + float2(0, 1)), hash(i + float2(1, 1)), f.x), f.y);
++}
++float fbm(float2 p) {
++  float v = 0, a = 0.5;
++  for (int i = 0; i < 5; i++) {
++    v += a * noise(p);
++    p = float2(p.x * 1.6 - p.y * 1.2, p.x * 1.2 + p.y * 1.6) + 17.3;
++    a *= 0.5;
++  }
++  return v;
++}
++bool isSky(float z) {
++  float f = cameraNearFar.y > 1 ? cameraNearFar.y : 1000.0;
++  return z > min(f * 0.98, 900.0);
++}
++
++// Half resolution: how much open sky lies between the pixel and the sun.
++float shaftPs(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
++  float3 s = toView(sunWorld());
++  if (s.z <= 0.05) return 0;
++  float2 sun = uvOf(s);
++  float2 delta = sun - uv;
++  float len = length(delta);
++  if (len > 1.2) delta *= 1.2 / len;
++  const int n = 48;
++  delta /= n;
++  float j = frac(52.9829189 * frac(dot(pos.xy, float2(0.06711056, 0.00583715))));
++  float2 p = uv + delta * j;
++  float sum = 0, w = 1, total = 0;
++  for (int i = 0; i < n; i++) {
++    if (any(p < 0) || any(p > 1)) break;
++    float z = depthAt(p);
++    float3 c = tColor.SampleLevel(sLinear, p, 0).rgb;
++    float bright = saturate(dot(c, float3(0.3, 0.6, 0.1)) * 1.6 - 0.35);
++    sum += w * saturate((z - 60.0) / 120.0) * bright;
++    total += w;
++    w *= 0.965;
++    p += delta;
++  }
++  float facing = saturate(s.z);
++  return total > 0 ? saturate(sum / total) * facing * saturate(1.5 - len * 0.7) : 0;
++}
++
++float3 sky(float3 base, float3 dir, float3 sun) {
++  float height = -dir.y;
++  if (height <= 0.01) return base;
++  float2 q = dir.xz / (height + 0.12) * 1.4 + info.x * float2(0.006, 0.0025);
++  float cover = amount.w;
++  float base_n = fbm(q);
++  float detail = fbm(q * 3.1 + 5.7);
++  float density = saturate((base_n * 0.78 + detail * 0.3 - (1.0 - cover)) * 3.0);
++  if (density <= 0) return base;
++  float2 toSun = normalize(sun.xz + 1e-4) * 0.12;
++  float shade = saturate((fbm(q + toSun) - base_n) * 3.0 + 0.55);
++  float3 lit = lerp(float3(1.0, 0.98, 0.95), base * 0.55 + float3(0.25, 0.27, 0.32), shade);
++  float silver = pow(saturate(dot(dir, sun)), 8) * (1 - density) * 0.6;
++  float fade = smoothstep(0.01, 0.1, height);
++  // Only over the game's own sky: caves and forest canopies leave dark or green
++  // background pixels at the far plane.
++  float open = smoothstep(0.05, 0.16, dot(base, float3(0.299, 0.587, 0.114))) * saturate((base.b - base.g) * 10.0 + 1.0);
++  return lerp(base, lit + silver, density * fade * open * 0.93);
++}
++
++float4 reflectWater(float3 color, float2 uv, float waterZ, float3 up) {
++  float3 P = posAt(uv, waterZ);
++  float3 V = normalize(P);
++  float3 wp = toWorld(P) + EyePosition;
++  float t = info.x;
++  float2 r = float2(noise(wp.xz * 1.7 + t * 0.8), noise(wp.xz * 1.9 - t * 0.7 + 31.0)) - 0.5;
++  r += (float2(noise(wp.xz * 5.3 - t * 1.3), noise(wp.xz * 4.9 + t * 1.1 + 7.0)) - 0.5) * 0.5;
++  float3 N = normalize(up + toView(float3(r.x, 0, r.y)) * 0.09);
++  if (dot(N, V) > 0) N = up;
++  float3 R = reflect(V, N);
++  float cosi = saturate(dot(-V, N));
++  float fresnel = saturate(0.04 + 0.96 * pow(1 - cosi, 4));
++  float step_ = max(0.12, waterZ * 0.02);
++  float3 p = P;
++  float2 hit = -1;
++  float edge = 0;
++  for (int i = 0; i < 48; i++) {
++    float3 prev = p;
++    p += R * step_;
++    step_ *= 1.09;
++    if (p.z <= 0.1) break;
++    float2 u = uvOf(p);
++    if (any(u < 0) || any(u > 1)) break;
++    float z = depthAt(u);
++    if (isSky(z)) continue;
++    if (p.z > z && p.z - z < max(step_ * 2.0, 0.6)) {
++      float3 lo = prev, hi = p;
++      for (int k = 0; k < 6; k++) {
++        float3 m = (lo + hi) * 0.5;
++        if (m.z > depthAt(uvOf(m))) hi = m; else lo = m;
++      }
++      hit = uvOf(hi);
++      float2 e = smoothstep(0, 0.08, hit) * smoothstep(0, 0.08, 1 - hit);
++      edge = e.x * e.y;
++      break;
++    }
++  }
++  float3 refl;
++  if (hit.x >= 0) {
++    refl = tColor.SampleLevel(sLinear, hit, 0).rgb;
++  } else {
++    // Missed: mirror the ray into the picture's sky if it points on screen.
++    float3 far_ = P + R * 500.0;
++    float2 u = uvOf(far_);
++    if (far_.z > 0 && all(u >= 0) && all(u <= 1) && isSky(depthAt(u))) {
++      refl = tColor.SampleLevel(sLinear, u, 0).rgb;
++      float2 e = smoothstep(0, 0.12, u) * smoothstep(0, 0.12, 1 - u);
++      edge = e.x * e.y;
++    } else {
++      return float4(color, 0);
++    }
++  }
++  float k = saturate(fresnel * amount.z * 1.6) * edge;
++  return float4(lerp(color, refl, min(k, 0.75)), 1);
++}
++
++float4 scenePs(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
++  int2 ip = int2(pos.xy);
++  float4 src = tColor.Load(int3(ip, 0));
++  float3 c = src.rgb;
++  float d = LOADD(tDepth, depthPixel(uv));
++  float z = linZ(d);
++  float3 viewDir = normalize(posAt(uv, 1));
++  float3 dir = toWorld(viewDir);
++  float3 sun = sunWorld();
++  bool skyPx = isSky(z);
++  if (on.w > 0 && skyPx) c = sky(c, dir, sun);
++
++  float waterZ = on.z > 0 || info.y == 2 ? LOADD(tWater, depthPixel(uv)) : 0;
++  if (on.z > 0 && waterZ > 0.1) {
++    float3 up = toView(float3(0, -1, 0));
++    // Only near-flat surfaces reflect: falls and glass share these shaders.
++    float2 du = float2(size.z, 0), dv = float2(0, size.w);
++    float zx = LOADD(tWater, depthPixel(uv + du)), zy = LOADD(tWater, depthPixel(uv + dv));
++    float flat_ = 1;
++    if (zx > 0.1 && zy > 0.1) {
++      float3 P = posAt(uv, waterZ);
++      float3 n = normalize(cross(posAt(uv + dv, zy) - P, posAt(uv + du, zx) - P));
++      flat_ = smoothstep(0.75, 0.92, abs(dot(n, up)));
++    }
++    if (flat_ > 0) c = lerp(c, reflectWater(c, uv, waterZ, up).rgb, flat_);
++  }
++
++  int fv = int(info.z), fc = int(info.w);
++  float3 fogColor = float3(0.62, 0.68, 0.76);
++  float4 fogVec = float4(0, 0, 0, 0);
++  bool fogged = false;
++  if (fv >= 0 && fc >= 0) {
++    fogColor = g3[fc].rgb;
++    fogVec = g3[fv];
++    if (g2[fv].z > 0) fogVec = g2[fv], fogColor = g2[fc].rgb;
++    if (g1[fv].z > 0) fogVec = g1[fv], fogColor = g1[fc].rgb;
++    if (g0[fv].z > 0) fogVec = g0[fv], fogColor = g0[fc].rgb;
++    fogColor = saturate(fogColor);
++    fogged = fogVec.z > 0;  // z = 1 / (end - start), w = end
++  }
++  float toSun = saturate(dot(dir, sun));
++  float3 sunTint = lerp(float3(1.0, 0.88, 0.66), fogColor, 0.25);
++  if (on.x > 0 && fogged) {
++    float start = fogVec.w - 1.0 / fogVec.z;
++    float dist = min(skyPx ? fogVec.w * 1.5 : z / max(viewDir.z, 0.2), 600.0);
++    // Height fog: thickest at the ground under the camera, thinning upwards.
++    const float H = 9.0;
++    float ky = -dir.y / H;
++    float travel = max(dist - max(start, 4.0) * 0.35, 0);
++    float column = abs(ky) < 1e-4 ? travel : (1 - exp(-min(travel * ky, 40.0))) / ky;
++    float density = clamp(fogVec.z, 0.002, 0.05) * 0.9;
++    float fog = 1 - exp(-density * column * exp(-2.0 / H));
++    fog = min(fog, 0.6) * amount.x;
++    if (skyPx) fog *= 0.6 * saturate(1.0 + dir.y * 4.0);
++    float3 inscatter = fogColor * 1.04 + sunTint * pow(toSun, 6) * 0.35;
++    c = lerp(c, saturate(inscatter), fog);
++  }
++  if (on.y > 0) {
++    float s = tShaft.SampleLevel(sLinear, uv, 0);
++    // Strongest looking toward the sun and over distance; near things barely take any.
++    float3 add = sunTint * s * amount.y * (0.08 + 0.92 * pow(toSun, 4)) * lerp(0.15, 1.0, saturate(z / 60.0));
++    c += add * (1 - c);  // screen blend: never clips
++  }
++
++  if (info.y == 1) c = skyPx ? float3(1, 0, 1) : saturate(z / 50.0).xxx;
++  if (info.y == 2) c = lerp(c, float3(0, 1, 1), waterZ > 0.1 ? 0.7 : 0);
++  if (info.y == 3) c = sun * 0.5 + 0.5;
++  if (info.y == 4) c = fogged ? fogColor : float3(1, 0, 0);
++  if (info.y == 5) c = dir * 0.5 + 0.5;  // world view direction
++  if (info.y == 6) {  // shaft buffer in red, the sun as a magenta dot
++    float3 sv = toView(sun);
++    c = float3(tShaft.SampleLevel(sLinear, uv, 0), c.gb * 0.5);
++    if (sv.z > 0.05 && length((uv - uvOf(sv)) * float2(size.x * size.w, 1)) < 0.03) c = float3(1, 0, 1);
++  }
++  return float4(c, src.a);
++}
++
++float maskPs(float4 pos : SV_Position) : SV_Target { return pos.w; }
++)";
++
++}  // namespace recomp::hle::postfx
+-- 
+2.51.0.windows.1
+

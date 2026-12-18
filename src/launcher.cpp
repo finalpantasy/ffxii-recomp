@@ -32,6 +32,7 @@
 #include "button_icons.h"
 #include "config_rows.h"
 #include "extra_jobs.h"
+#include "render_fx.h"
 #include "imgui.h"
 #include "imgui_impl_dx11.h"
 #include "imgui_impl_win32.h"
@@ -203,6 +204,7 @@ struct Options {
   bool glare = true, soft_particles = true, self_shadow = true, water_high = true;
   bool camera_revise = true;
   float render_scale = 1.0f, sharpen = 0.0f, fov = 1.0f;
+  int fx[render_fx::kCount] = {};
   bool cinema_bars = true;
   bool interp = false, overlay = false, card = false, quick = false, show_launcher = true;
   int icons = 0;  // ffxii::button_icons::Set
@@ -291,6 +293,7 @@ void Load(Options& o) {
   o.render_scale = IniFloat("RenderScale", 1.0f);
   o.sharpen = IniFloat("Sharpen", 0.0f);
   o.fov = IniFloat("FieldOfView", 1.0f);
+  for (int i = 0; i < render_fx::kCount; i++) o.fx[i] = render_fx::Value(i);
   const int ss = std::atoi(config_rows::IniValue("ShadowSharpness").c_str());
   for (int i = 0; i < 4; i++)
     if (kSharpOrder[i] == ss) o.sharp = i;
@@ -343,6 +346,7 @@ void Save(Options& o) {
   SetIniValue("RenderScale", Num(o.render_scale));
   SetIniValue("Sharpen", Num(o.sharpen));
   SetIniValue("FieldOfView", Num(o.fov));
+  for (int i = 0; i < render_fx::kCount; i++) SetIniValue(render_fx::At(i).key, std::to_string(o.fx[i]));
   SetIniValue("Interpolation", o.interp ? "1" : "0");
   SetIniValue("FpsOverlay", o.overlay ? "1" : "0");
   SetIniValue("CinemaBars", o.cinema_bars ? "1" : "0");
@@ -1350,6 +1354,20 @@ void PageGraphics(Options& o) {
   BeginRow("Depth of field", "Blurs the distance. Scenes keeps it for story scenes only; Subtle blurs less.", 0.62f);
   Segmented("dof", &o.dof, kDofNames);
   EndRow(false);
+  EndCard();
+
+  BeginCard("New effects", "Extras the original game does not have.");
+  for (int i = 0; i < render_fx::kCount; i++) {
+    const render_fx::Option& e = render_fx::At(i);
+    BeginRow(e.label, e.help, render_fx::Choices(i) > 2 ? 0.62f : 0.3f);
+    if (render_fx::Choices(i) > 2) {
+      Segmented(e.key, &o.fx[i], e.names);
+    } else {
+      bool on = o.fx[i] != 0;
+      if (Toggle((std::string("##") + e.key).c_str(), &on)) o.fx[i] = on;
+    }
+    EndRow(i + 1 < render_fx::kCount);
+  }
   EndCard();
 
   BeginCard("Effects");

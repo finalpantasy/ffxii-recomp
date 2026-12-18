@@ -10,6 +10,7 @@
 // entries serve the new ids and pass every other id to the original.
 #include "hook_registry.h"
 #include "config_rows.h"
+#include "render_fx.h"
 
 #include <algorithm>
 #include <array>
@@ -1768,6 +1769,7 @@ bool DxvkReady() {
 }
 
 void ApplyIni() {
+  render_fx::ApplyIni();
   auto put = [](const char* name, const std::string& v) { _putenv_s(name, v.c_str()); };
   if (const char* e = Env("FFXII_RENDERER")) {
     // --renderer vulkan is explicit: unpack if we can, and let SwARc fail loudly if not.
