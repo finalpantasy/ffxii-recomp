@@ -1,0 +1,11 @@
+[package]
+name = "gtx-recompkit"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+gtx-core = { path = "../core" }
+gtx-importwatch = { path = "../importwatch" }
+serde_json = "1"
+memchr = "2"
