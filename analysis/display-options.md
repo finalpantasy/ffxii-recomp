@@ -86,3 +86,17 @@ on demand, and not checked against a build without these changes under the same 
 
 A battle scene (only field and menus), 120 fps screenshots, live switching (only the
 existing launcher and ini/CLI paths), real ultrawide or laptop hardware.
+
+## Frame-time cost
+
+`ffxii-dev bench` (preset party, Golmore, 800x600 low settings, limit 120, 15 s, 2 runs
+each), new build against the earlier one, while other games and a compile were running
+(both about 40 fps, so only the comparison means anything):
+
+| Options on the new build | Mean fps (earlier build / new) | Frame p50 ms |
+|---|---|---|
+| all off | 40.6 / 41.9 (+3%) | 24.32 / 24.22 |
+| sharp text, draw distance 4x | 43.1 / 42.0 (-2.5%) | 25.48 / 24.74 |
+
+Both are within run-to-run noise. Not benchmarked: Vulkan, 60 fps, high resolutions, where
+sharp text has more work.
