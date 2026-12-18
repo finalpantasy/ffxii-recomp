@@ -137,14 +137,11 @@ fn cmd_run(rest: &[String]) -> Result<i32, String> {
             if reps[i].len() > round {
                 continue;
             }
-            // A noisy run is tried again (3 tries in all); the last try is kept and marked.
-            for attempt in 0..3 {
+            // A noisy run is tried again (3 tries in all); the last one measured is kept and marked.
+            let (rep, err) = best_of(3, || {
                 let before = match gate.wait(&mut Machine) {
                     Ok(l) => l,
-                    Err(e) => {
-                        errors[i] = Some(e);
-                        break;
-                    }
+                    Err(e) => return Attempt::Stop(e),
                 };
                 eprintln!("perflab: {id} run {} of {repeat} (load {:.0}%)", round + 1, before.unwrap_or(-1.0));
                 let tag = if repeat > 1 { format!("{id}#{}", round + 1) } else { id.clone() };
@@ -162,19 +159,24 @@ fn cmd_run(rest: &[String]) -> Result<i32, String> {
                         if let Some(o) = m.as_object_mut() {
                             o.remove("ext_load");
                         }
-                        if noisy && attempt < 2 {
-                            eprintln!("perflab: {id}: noisy run; repeating");
-                            continue;
+                        let rep = json!({"metrics": m, "noisy": noisy, "load_pct_before": before, "load_pct_after": after});
+                        if noisy {
+                            eprintln!("perflab: {id}: noisy run");
+                            Attempt::Noisy(rep)
+                        } else {
+                            Attempt::Clean(rep)
                         }
-                        reps[i].push(json!({"metrics": m, "noisy": noisy, "load_pct_before": before, "load_pct_after": after}));
-                        break;
                     }
                     Err(e) => {
                         // a slow boot on a busy machine ends in a timeout: try again before giving up
                         eprintln!("perflab: {id}: {e}");
-                        errors[i] = Some(e);
+                        Attempt::Failed(e)
                     }
                 }
+            });
+            reps[i].extend(rep);
+            if err.is_some() {
+                errors[i] = err;
             }
             // keep partial results on disk
             std::fs::write(&path, serde_json::to_string_pretty(&json!({"runs": fold(&planned, &reps, &errors)})).unwrap()).ok();
@@ -191,6 +193,31 @@ fn cmd_run(rest: &[String]) -> Result<i32, String> {
     std::fs::write(&path, serde_json::to_string_pretty(&doc).unwrap()).map_err(|e| e.to_string())?;
     println!("{}", serde_json::to_string_pretty(&json!({"tool": "perflab", "ok": failed == 0, "results": out.join("results.json").display().to_string(), "runs": planned.len(), "failed": failed})).unwrap());
     Ok(if failed == 0 { PASS } else { FINDINGS })
+}
+
+/// One try at a repeat: measured clean, measured under load, failed, or the gate gave up.
+enum Attempt {
+    Clean(Value),
+    Noisy(Value),
+    Failed(String),
+    Stop(String),
+}
+
+/// The first clean measurement of `tries`, else the last noisy one: a later gate timeout or failure never drops a measurement.
+fn best_of(tries: usize, mut one: impl FnMut() -> Attempt) -> (Option<Value>, Option<String>) {
+    let (mut held, mut error) = (None, None);
+    for _ in 0..tries {
+        match one() {
+            Attempt::Clean(v) => return (Some(v), None),
+            Attempt::Noisy(v) => held = Some(v),
+            Attempt::Failed(e) => error = Some(e),
+            Attempt::Stop(e) => {
+                error = Some(e);
+                break;
+            }
+        }
+    }
+    (held, error)
 }
 
 /// One record per planned run: medians over its clean repeats (all of them when none is clean).
@@ -289,4 +316,27 @@ fn cmd_report(rest: &[String], check_only: bool) -> Result<i32, String> {
 #[allow(dead_code)]
 fn _unused() -> i32 {
     USAGE
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+
+    fn run(mut script: Vec<Attempt>) -> (Option<Value>, Option<String>) {
+        script.reverse();
+        best_of(3, || script.pop().expect("too many tries"))
+    }
+
+    #[test]
+    fn keeps_the_noisy_run_when_the_retry_cannot_start() {
+        let (rep, err) = run(vec![Attempt::Noisy(json!(1)), Attempt::Stop("timed out".into())]);
+        assert_eq!(rep, Some(json!(1)));
+        assert_eq!(err.as_deref(), Some("timed out"));
+    }
+
+    #[test]
+    fn a_clean_retry_wins() {
+        let (rep, err) = run(vec![Attempt::Noisy(json!(1)), Attempt::Failed("boot".into()), Attempt::Clean(json!(2))]);
+        assert_eq!((rep, err), (Some(json!(2)), None));
+    }
 }
