@@ -1,0 +1,443 @@
+{
+  "baseline": {
+    "char_pbr": 0,
+    "dof": "off",
+    "fps": 240,
+    "render_scale": 1.0,
+    "res": "1280x720",
+    "shadow_scale": 1.0
+  },
+  "driver": "ffxii-dev",
+  "game": "ffxii",
+  "machine": {
+    "load_pct_max": 86.0,
+    "load_pct_min": 11.666666666666666,
+    "max_load_gate_pct": 40.0
+  },
+  "runs": [
+    {
+      "evidence": "A:/AI/ffxii-win/lanes/perflab/sweep2\\base",
+      "id": "base",
+      "load_pct_after": 23.333333333333332,
+      "load_pct_before": 20.0,
+      "metrics": {
+        "cpu_cores": 1.6087542235512522,
+        "cpu_t1_pct": 57.72761057187553,
+        "cpu_t2_pct": 37.996684454246335,
+        "cpu_t3_pct": 32.42904688640047,
+        "exe_mb": 258.8101530075073,
+        "fps_low1": 17.27267007102768,
+        "fps_mean": 39.27141273779528,
+        "frame_ms_max": 72.48300000000017,
+        "frame_ms_p50": 25.11499999999978,
+        "frame_ms_p95": 35.92499999999927,
+        "frame_ms_p99": 49.840000000000146,
+        "frames": 785.0,
+        "load_s": 12.0,
+        "mem_mb": 1463.4453125,
+        "sample_window_s": 15.9964615
+      },
+      "noisy": false,
+      "repeats": 1,
+      "settings": {
+        "char_pbr": 0,
+        "dof": "off",
+        "fps": 240,
+        "render_scale": 1.0,
+        "res": "1280x720",
+        "shadow_scale": 1.0
+      }
+    },
+    {
+      "evidence": "A:/AI/ffxii-win/lanes/perflab/sweep2\\render_scale_0.5",
+      "id": "render_scale=0.5",
+      "load_pct_after": 86.0,
+      "load_pct_before": 26.666666666666668,
+      "metrics": {
+        "cpu_cores": 1.5146051011676473,
+        "cpu_t1_pct": 63.30241206982002,
+        "cpu_t2_pct": 32.936844964761285,
+        "cpu_t3_pct": 29.9982416965298,
+        "exe_mb": 258.8101530075073,
+        "fps_low1": 4.467480760794102,
+        "fps_mean": 29.855512820442293,
+        "frame_ms_max": 302.70100000000093,
+        "frame_ms_p50": 28.024999999999864,
+        "frame_ms_p95": 73.07599999999911,
+        "frame_ms_p99": 150.69800000000032,
+        "frames": 597.0,
+        "load_s": 14.0,
+        "mem_mb": 1345.59765625,
+        "sample_window_s": 12.7611646
+      },
+      "noisy": true,
+      "repeats": 1,
+      "settings": {
+        "char_pbr": 0,
+        "dof": "off",
+        "fps": 240,
+        "render_scale": 0.5,
+        "res": "1280x720",
+        "shadow_scale": 1.0
+      }
+    },
+    {
+      "evidence": "A:/AI/ffxii-win/lanes/perflab/sweep2\\render_scale_2.0",
+      "id": "render_scale=2.0",
+      "load_pct_after": 30.666666666666668,
+      "load_pct_before": 27.666666666666668,
+      "metrics": {
+        "cpu_cores": 0.17718040068635144,
+        "cpu_t1_pct": 5.97181851895502,
+        "cpu_t2_pct": 3.99766363665584,
+        "cpu_t3_pct": 3.2080016837361685,
+        "exe_mb": 258.8101530075073,
+        "fps_low1": 0.41349703956794515,
+        "fps_mean": 2.8420796897829415,
+        "frame_ms_max": 2418.3970000000004,
+        "frame_ms_p50": 206.5510000000013,
+        "frame_ms_p95": 1026.9939999999997,
+        "frame_ms_p99": 1271.9930000000004,
+        "frames": 56.0,
+        "load_s": 32.0,
+        "mem_mb": 1293.8828125,
+        "sample_window_s": 31.6591168
+      },
+      "noisy": false,
+      "repeats": 1,
+      "settings": {
+        "char_pbr": 0,
+        "dof": "off",
+        "fps": 240,
+        "render_scale": 2.0,
+        "res": "1280x720",
+        "shadow_scale": 1.0
+      }
+    },
+    {
+      "evidence": "A:/AI/ffxii-win/lanes/perflab/sweep2\\shadow_scale_0.5",
+      "id": "shadow_scale=0.5",
+      "load_pct_after": 35.333333333333336,
+      "load_pct_before": 29.666666666666668,
+      "metrics": {
+        "cpu_cores": 1.7266168532068675,
+        "cpu_t1_pct": 62.37851687772585,
+        "cpu_t2_pct": 39.8351514352623,
+        "cpu_t3_pct": 37.529579969555805,
+        "exe_mb": 258.8101530075073,
+        "fps_low1": 11.752538548326465,
+        "fps_mean": 34.625162105301925,
+        "frame_ms_max": 193.40899999999965,
+        "frame_ms_p50": 28.50200000000001,
+        "frame_ms_p95": 35.780000000000655,
+        "frame_ms_p99": 48.16899999999987,
+        "frames": 692.0,
+        "load_s": 20.0,
+        "mem_mb": 1313.81640625,
+        "sample_window_s": 12.198711
+      },
+      "noisy": false,
+      "repeats": 1,
+      "settings": {
+        "char_pbr": 0,
+        "dof": "off",
+        "fps": 240,
+        "render_scale": 1.0,
+        "res": "1280x720",
+        "shadow_scale": 0.5
+      }
+    },
+    {
+      "evidence": "A:/AI/ffxii-win/lanes/perflab/sweep2\\shadow_scale_2.0",
+      "id": "shadow_scale=2.0",
+      "load_pct_after": 30.0,
+      "load_pct_before": 13.666666666666666,
+      "metrics": {
+        "cpu_cores": 1.8206727357791817,
+        "cpu_t1_pct": 70.19971681010499,
+        "cpu_t2_pct": 44.91651900525832,
+        "cpu_t3_pct": 35.59422260794056,
+        "exe_mb": 258.8101530075073,
+        "fps_low1": 6.845845256513833,
+        "fps_mean": 34.18756529674806,
+        "frame_ms_max": 214.58100000000013,
+        "frame_ms_p50": 27.689000000000306,
+        "frame_ms_p95": 48.48700000000099,
+        "frame_ms_p99": 88.53299999999945,
+        "frames": 683.0,
+        "load_s": 14.0,
+        "mem_mb": 1364.8046875,
+        "sample_window_s": 11.0621885
+      },
+      "noisy": false,
+      "repeats": 1,
+      "settings": {
+        "char_pbr": 0,
+        "dof": "off",
+        "fps": 240,
+        "render_scale": 1.0,
+        "res": "1280x720",
+        "shadow_scale": 2.0
+      }
+    },
+    {
+      "evidence": "A:/AI/ffxii-win/lanes/perflab/sweep2\\dof_on",
+      "id": "dof=on",
+      "load_pct_after": 11.666666666666666,
+      "load_pct_before": 30.333333333333332,
+      "metrics": {
+        "cpu_cores": 1.7602991092696714,
+        "cpu_t1_pct": 62.39034817664658,
+        "cpu_t2_pct": 39.19057585045657,
+        "cpu_t3_pct": 37.74878209007188,
+        "exe_mb": 258.8101530075073,
+        "fps_low1": 6.5580651084704,
+        "fps_mean": 34.29400091787768,
+        "frame_ms_max": 307.6199999999999,
+        "frame_ms_p50": 27.751999999999953,
+        "frame_ms_p95": 38.17099999999937,
+        "frame_ms_p99": 58.86800000000039,
+        "frames": 685.0,
+        "load_s": 16.0,
+        "mem_mb": 1336.5859375,
+        "sample_window_s": 11.9209144
+      },
+      "noisy": false,
+      "repeats": 1,
+      "settings": {
+        "char_pbr": 0,
+        "dof": "on",
+        "fps": 240,
+        "render_scale": 1.0,
+        "res": "1280x720",
+        "shadow_scale": 1.0
+      }
+    },
+    {
+      "evidence": "A:/AI/ffxii-win/lanes/perflab/sweep2\\char_pbr_1",
+      "id": "char_pbr=1",
+      "load_pct_after": 36.0,
+      "load_pct_before": 24.0,
+      "metrics": {
+        "cpu_cores": 0.6771901009836077,
+        "cpu_t1_pct": 23.10413285708779,
+        "cpu_t2_pct": 21.70991794329801,
+        "cpu_t3_pct": 6.771901009836076,
+        "exe_mb": 258.8101530075073,
+        "fps_low1": 7.163309121348498,
+        "fps_mean": 36.54970394239126,
+        "frame_ms_max": 278.01800000000003,
+        "frame_ms_p50": 25.506000000000313,
+        "frame_ms_p95": 45.46299999999974,
+        "frame_ms_p99": 80.32800000000043,
+        "frames": 730.0,
+        "load_s": 34.0,
+        "mem_mb": 1287.2890625,
+        "sample_window_s": 7.8449168
+      },
+      "noisy": false,
+      "repeats": 1,
+      "settings": {
+        "char_pbr": 1,
+        "dof": "off",
+        "fps": 240,
+        "render_scale": 1.0,
+        "res": "1280x720",
+        "shadow_scale": 1.0
+      }
+    },
+    {
+      "evidence": "A:/AI/ffxii-win/lanes/perflab/sweep2\\char_pbr_2",
+      "id": "char_pbr=2",
+      "load_pct_after": 37.333333333333336,
+      "load_pct_before": 30.666666666666668,
+      "metrics": {
+        "cpu_cores": 1.1397251299628202,
+        "cpu_t1_pct": 37.8286569283284,
+        "cpu_t2_pct": 30.652159311700174,
+        "cpu_t3_pct": 23.475661695071963,
+        "exe_mb": 258.8101530075073,
+        "fps_low1": 8.180617118486687,
+        "fps_mean": 33.327918797576736,
+        "frame_ms_max": 154.78499999999983,
+        "frame_ms_p50": 26.311999999999895,
+        "frame_ms_p95": 66.87099999999919,
+        "frame_ms_p99": 95.59000000000016,
+        "frames": 666.0,
+        "load_s": 18.0,
+        "mem_mb": 1339.76171875,
+        "sample_window_s": 12.8457508
+      },
+      "noisy": false,
+      "repeats": 1,
+      "settings": {
+        "char_pbr": 2,
+        "dof": "off",
+        "fps": 240,
+        "render_scale": 1.0,
+        "res": "1280x720",
+        "shadow_scale": 1.0
+      }
+    },
+    {
+      "evidence": "A:/AI/ffxii-win/lanes/perflab/sweep2\\fps_60",
+      "id": "fps=60",
+      "load_pct_after": 22.333333333333332,
+      "load_pct_before": 38.666666666666664,
+      "metrics": {
+        "cpu_cores": 2.440288486545082,
+        "cpu_t1_pct": 71.0886683757467,
+        "cpu_t2_pct": 64.40610311514168,
+        "cpu_t3_pct": 59.68222077574845,
+        "exe_mb": 258.8101530075073,
+        "fps_low1": 20.534455883588254,
+        "fps_mean": 59.178796402329375,
+        "frame_ms_max": 56.41100000000006,
+        "frame_ms_p50": 16.29199999999946,
+        "frame_ms_p95": 23.72599999999875,
+        "frame_ms_p99": 39.04500000000007,
+        "frames": 1183.0,
+        "load_s": 30.0,
+        "mem_mb": 1465.375,
+        "sample_window_s": 13.5614089
+      },
+      "noisy": false,
+      "repeats": 1,
+      "settings": {
+        "char_pbr": 0,
+        "dof": "off",
+        "fps": 60,
+        "render_scale": 1.0,
+        "res": "1280x720",
+        "shadow_scale": 1.0
+      }
+    },
+    {
+      "evidence": "A:/AI/ffxii-win/lanes/perflab/sweep2\\fps_120",
+      "id": "fps=120",
+      "load_pct_after": 16.333333333333332,
+      "load_pct_before": 17.333333333333332,
+      "metrics": {
+        "cpu_cores": 0.32445496355261216,
+        "cpu_t1_pct": 11.500633684611367,
+        "cpu_t2_pct": 9.825044670959382,
+        "cpu_t3_pct": 5.102930177940144,
+        "exe_mb": 258.8101530075073,
+        "fps_low1": 1.1814996065606302,
+        "fps_mean": 7.269777065016524,
+        "frame_ms_max": 846.3820000000005,
+        "frame_ms_p50": 91.36000000000011,
+        "frame_ms_p95": 410.52999999999975,
+        "frame_ms_p99": 815.8640000000005,
+        "frames": 145.0,
+        "load_s": 14.0,
+        "mem_mb": 1262.90234375,
+        "sample_window_s": 20.5151739
+      },
+      "noisy": false,
+      "repeats": 1,
+      "settings": {
+        "char_pbr": 0,
+        "dof": "off",
+        "fps": 120,
+        "render_scale": 1.0,
+        "res": "1280x720",
+        "shadow_scale": 1.0
+      }
+    },
+    {
+      "evidence": "A:/AI/ffxii-win/lanes/perflab/sweep2\\fps_165",
+      "id": "fps=165",
+      "load_pct_after": 30.0,
+      "load_pct_before": 30.333333333333332,
+      "metrics": {
+        "cpu_cores": 1.5393750596975218,
+        "cpu_t1_pct": 67.22335532012434,
+        "cpu_t2_pct": 36.46237221505758,
+        "cpu_t3_pct": 30.495802216229972,
+        "exe_mb": 258.8101530075073,
+        "fps_low1": 7.103071486495267,
+        "fps_mean": 32.62490258814553,
+        "frame_ms_max": 156.1900000000005,
+        "frame_ms_p50": 26.531999999999243,
+        "frame_ms_p95": 62.961999999999534,
+        "frame_ms_p99": 124.47199999999975,
+        "frames": 652.0,
+        "load_s": 31.0,
+        "mem_mb": 1356.2578125,
+        "sample_window_s": 11.7844088
+      },
+      "noisy": false,
+      "repeats": 1,
+      "settings": {
+        "char_pbr": 0,
+        "dof": "off",
+        "fps": 165,
+        "render_scale": 1.0,
+        "res": "1280x720",
+        "shadow_scale": 1.0
+      }
+    }
+  ],
+  "spec": {
+    "axes": [
+      {
+        "name": "render_scale",
+        "values": [
+          0.5,
+          1.0,
+          2.0
+        ]
+      },
+      {
+        "name": "shadow_scale",
+        "values": [
+          0.5,
+          1.0,
+          2.0
+        ]
+      },
+      {
+        "name": "dof",
+        "values": [
+          "off",
+          "on"
+        ]
+      },
+      {
+        "name": "char_pbr",
+        "values": [
+          0,
+          1,
+          2
+        ]
+      },
+      {
+        "name": "fps",
+        "pin": true,
+        "values": [
+          60,
+          120,
+          165,
+          240
+        ]
+      }
+    ],
+    "baseline": {
+      "char_pbr": 0,
+      "dof": "off",
+      "fps": 240,
+      "render_scale": 1.0,
+      "res": "1280x720",
+      "shadow_scale": 1.0
+    },
+    "driver": "ffxii-dev",
+    "name": "ffxii-golmore",
+    "scenario": {
+      "preset": "party",
+      "secs": 20,
+      "settle": 15
+    }
+  },
+  "tool": "perflab"
+}
