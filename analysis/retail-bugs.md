@@ -20,6 +20,16 @@ All on by default. Config > Bug Fixes turns all of them on or off while playing 
 - Simplification: the parry bonus is always +30; combat uses 25 when `(kind & 7) == 0`, which no party member has.
 - Cost: S (done).
 
+### equip-preview: previewed Evade ignores the previewed accessory's augment
+
+- Source: Nexus "Accurate Menu Stats" (LowPriorityCitizen); `nexus-mods-review.md`.
+- Bug: previews call 0x2FEF30 with other gear (0x30A4E0 passes the highlighted item; shops too), but the evade augments came from the worn gear's bits (record +0x78). Gear grants augments only through accessories: 0x30FED0 checks 0x322C50(6, id, 0), takes the gear row of [0x2EBF0F8] and, when 0x31E9A0 returns 3, sets the augment at row +0x1A. Item 0x116A adds augment 4 (the parry bonus).
+- Repro: Vaan on the data-029 save, preview 0x116A: Evade 63 in the preview, 74 once worn.
+- Recomp: **proven**. A probe (`A:/AI/ffxii-win/lanes/eqprev/probe.luau`, `inplace2`) previews every gear id 0x1000-0x11A3 in each of the five slots and compares with the full recompute 0x30FED0 on the record wearing it (record restored after each). Before: 5 differences per character, all 0x116A, all Evade. After: 0 for characters 0-3, 0 with 0x116A worn (removing the augment), 0 with all licenses learned.
+- Fix: the preview path of the evade hook works out each augment from the previewed accessories, the class masks ([0x2EBF130] row +0x50/+0x54) and learned licenses ([0x2EBF038] rows of type 2, ids at +0x8..+0x16), as 0x30FED0 does. Not tested: a license and the worn accessory granting the same augment (none did on this save).
+- Why not the mod's way: 0x30FED0 on a copy of the record elsewhere gives wrong stats (it depends on the record's address), and recomputing the real record in place changes it, because a loaded save's cached stats differ from a fresh recompute.
+- Cost: S (done).
+
 ### hp-bar: overhead HP bar is empty while the character is still alive
 
 - Source: Nexus "Accurate Overhead HP Bars" (Xeavin); `nexus-mods-review.md`.
@@ -52,7 +62,6 @@ All on by default. Config > Bug Fixes turns all of them on or off while playing 
 
 | Bug | Source | Repro | Recomp | Location | Cost |
 |---|---|---|---|---|---|
-| Equip preview ignores augments of the previewed gear (Evade/Defense preview before equipping) | Accurate Menu Stats (LowPriorityCitizen) | Highlight a shield on the Equip screen: the preview uses 0x2FEF30 only | likely (the evade fix uses the current augment bits, so a previewed shield gets the old ones) | preview 0x30A4E0, mod hook 0x30A69B, full recompute 0x30FED0 | S-M |
 | Stale cached stats in menus after equipment or license changes until a refresh | Accurate Menu Stats | change gear, compare menu with combat | likely; load-time recompute exists (`examples/luau-recompute-stats`) | 0x30A69B, 0x30FED0 | S |
 | Turn-ramp time divided by the time scale twice | own code reading (`analysis/frame-timing.md`) | turn ramps 4x longer than intended at 120 fps | proven in code; corrected above 60 fps by `par_turn_2690d0`; at 60 fps it is retail behavior | 0x2690D0, sites 0x2692C4/0x2692FC | S (decide whether 60 fps keeps retail feel) |
 | Save write is not atomic: CopyFileW over the slot, fclose result ignored, slot removed with `_wremove` on failure | own code reading | disk full or crash during save | no: SwARc CopyFile is atomic with `.bak` (`kernel32_file.cpp` 648-697); the ignored fclose remains | 0x866562, 0x866611 | S |

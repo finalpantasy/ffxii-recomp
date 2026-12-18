@@ -12,6 +12,12 @@
 //                three one after another, and 0x389370 first adds the license
 //                bonuses, which the sum leaves out. The number shown becomes the
 //                real chance to evade. Nothing in battle reads it.
+// equip-preview  Previews (the highlighted item on the Equip screen, shops) took
+//                the evade augments from the worn gear, so an accessory that
+//                adds one (item 0x116A adds the parry bonus) did not raise the
+//                previewed Evade. They now come from the previewed gear, the
+//                class and the learned licenses, as the full recompute 0x30FED0
+//                builds them.
 // hp-bar         The overhead HP bar picks one of 26 images by HP * 100 / max / 4,
 //                and image 0 is the empty bar, so anyone alive under 4% looks
 //                dead. The last sliver now stays until HP is 0.
@@ -45,9 +51,10 @@ namespace {
 
 std::atomic<bool> g_enabled{true};
 
-enum { kEvade, kHpBar, kText, kFixCount };
+enum { kEvade, kPreview, kHpBar, kText, kFixCount };
 Fix g_fixes[kFixCount] = {
     {"evade-display", "Evade in the menus shows the real chance", true},
+    {"equip-preview", "Equip previews count the previewed accessory's augment", true},
     {"hp-bar", "Overhead HP bar is empty only at 0 HP", true},
     {"text", "English text typos", true},
 };
@@ -86,19 +93,67 @@ bool HasAugment(uint64_t rec, int id) {
   return ((Rd<uint8_t>(rec + 0x68 + id / 8) | Rd<uint8_t>(rec + 0x78 + id / 8)) >> (id % 8)) & 1;
 }
 
-// The same steps as 0x389370 and 0x3896B0.
-void ShowRealEvade(recomp::Ctx& c, uint64_t rec, uint64_t stats) {
+// Row `i` of a game table {+8 u16 stride, +0xC handle}, or 0.
+uint64_t TableRow(recomp::Ctx& c, uint64_t global, uint32_t i) {
+  const uint64_t t = Rd<uint64_t>(global);
+  const uint64_t rows = t ? uint32_t(Call(c, 0x20E600, {Rd<uint32_t>(t + 0xC)})) : 0;
+  return rows ? rows + uint64_t(Rd<uint16_t>(t + 8)) * i : 0;
+}
+
+// The augment an item adds while equipped, or -1. The full recompute 0x30FED0
+// takes one from each equipped accessory: gear row +0x1A when 0x31E9A0 says 3.
+int GearAugment(recomp::Ctx& c, uint16_t id) {
+  if (id < 0x1000 || id == 0xFFFF || !uint32_t(Call(c, 0x322C50, {6, id, 0}))) return -1;
+  const uint64_t row = TableRow(c, 0x2EBF0F8, id - 0x1000u);
+  if (!row || uint32_t(Call(c, 0x31E9A0, {row})) != 3) return -1;
+  const uint8_t a = Rd<uint8_t>(row + 0x1A);
+  return a == 0xFF ? -1 : a;
+}
+
+// Whether augment `id` comes from something other than gear, as 0x30FED0 builds
+// it for a party member: the class masks (+0x50, +0x54) and learned licenses
+// (bit i at record +0x194; license rows of type 2 list up to eight augments).
+bool OtherAugment(recomp::Ctx& c, uint64_t rec, int id) {
+  if (id < 64)
+    if (const uint64_t cls = TableRow(c, 0x2EBF130, Rd<uint8_t>(rec + 4)))
+      if ((Rd<uint32_t>(cls + 0x50 + 4 * (id / 32)) >> (id % 32)) & 1) return true;
+  for (uint32_t i = 0; i < 0x169; ++i) {
+    if (!((Rd<uint8_t>(rec + 0x194 + i / 8) >> (i % 8)) & 1)) continue;
+    const uint64_t row = TableRow(c, 0x2EBF038, i);
+    if (!row || uint32_t(Call(c, 0x323890, {Rd<uint8_t>(row + 5)})) != 2) continue;
+    for (int k = 0; k < 8; ++k)
+      if (Rd<uint16_t>(row + 8 + 2 * k) == id) return true;
+  }
+  return false;
+}
+
+// Augment `id` with the gear at `equip` (five item ids) instead of the worn gear.
+bool PreviewAugment(recomp::Ctx& c, uint64_t rec, uint64_t equip, int id) {
+  bool worn = false, preview = false;
+  for (int k = 0; k < 5; ++k) {
+    worn |= GearAugment(c, Rd<uint16_t>(rec + 0x50 + 2 * k)) == id;
+    preview |= GearAugment(c, Rd<uint16_t>(equip + 2 * k)) == id;
+  }
+  if (preview) return true;
+  if (!HasAugment(rec, id)) return false;
+  return !worn || OtherAugment(c, rec, id);
+}
+
+// The same steps as 0x389370 and 0x3896B0. `equip` is previewed gear, or 0 for
+// the worn gear.
+void ShowRealEvade(recomp::Ctx& c, uint64_t rec, uint64_t stats, uint64_t equip = 0) {
+  auto has = [&](int id) { return equip ? PreviewAugment(c, rec, equip, id) : HasAugment(rec, id); };
   int parry = Rd<uint8_t>(stats + 0xD), shield = Rd<uint8_t>(stats + 0xF);
   const int weapon = Rd<uint8_t>(stats + 0xE);
   // 0x2F8E90 tells guests and summons (classes 0x1B to 0x27) from the six leads.
   const bool lead = uint8_t(Rd<uint8_t>(rec + 4) - 0x1B) > 0xC;
-  if (HasAugment(rec, 4) && (lead || parry)) parry += 30;
+  if (has(4) && (lead || parry)) parry += 30;
   if (shield) {
     const uint64_t table = Rd<uint64_t>(kAugments);
     const uint64_t rows = table ? uint32_t(Call(c, 0x20E600, {Rd<uint32_t>(table + 0xC)})) : 0;
     if (rows)
       for (int id : {0x58, 0x59, 0x5A, 3})
-        if (HasAugment(rec, id)) shield += Rd<uint16_t>(rows + Rd<uint16_t>(table + 8) * id + 4);
+        if (has(id)) shield += Rd<uint16_t>(rows + Rd<uint16_t>(table + 8) * id + 4);
   }
   int hit = 1000000;  // chance that all three rolls miss, in millionths
   for (int e : {parry, weapon, shield}) hit = hit / 100 * (100 - std::min(e, 100));
@@ -109,8 +164,11 @@ void ShowRealEvade(recomp::Ctx& c, uint64_t rec, uint64_t stats) {
 // the character and for the equipment preview.
 void StatsHook(recomp::Ctx& c) {
   const uint64_t rec = c.rcx, stats = c.rdx ? c.rdx : c.rcx + 0x24;
+  // A preview (the Equip screen's highlighted item, shops) passes other gear;
+  // its augments count, not the worn gear's (equip-preview).
+  const uint64_t equip = c.r8 && c.r8 != rec + 0x50 && g_fixes[kPreview].on ? c.r8 : 0;
   g_orig_stats(c);
-  if (g_enabled.load(std::memory_order_relaxed) && rec && Rd<uint8_t>(rec + 5) == 0) ShowRealEvade(c, rec, stats);
+  if (g_enabled.load(std::memory_order_relaxed) && rec && Rd<uint8_t>(rec + 5) == 0) ShowRealEvade(c, rec, stats, equip);
 }
 
 // 0x233C10, the first save function after the load copy: a save holds the number
@@ -221,6 +279,7 @@ void Install() {
   if (g_fixes[kEvade].on)
     g_fixes[kEvade].on = hooks::Install(0x2FEF30, StatsHook, &g_orig_stats, kOwner) &&
                          hooks::Install(0x233C10, LoadHook, &g_orig_load, kOwner);
+  g_fixes[kPreview].on = g_fixes[kPreview].on && g_fixes[kEvade].on;
   if (g_fixes[kHpBar].on)
     g_fixes[kHpBar].on = MakeWritable(kBarImages) && hooks::Install(0x2C8310, BarHook, &g_orig_bar, kOwner);
   if (g_fixes[kText].on) g_fixes[kText].on = hooks::Install(0x215110, ReadHook, &g_orig_read, kOwner);

@@ -28,6 +28,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "button_icons.h"
 #include "config_rows.h"
 #include "imgui.h"
 #include "imgui_impl_dx11.h"
@@ -188,6 +189,7 @@ constexpr const char* kMsaaNames[] = {"Off", "2x", "4x", "8x"};
 constexpr const char* kPostAaKeys[] = {"FXAA", "SMAA_1x"};
 constexpr const char* kHdaoKeys[] = {"Off", "HalfResolution", "FullResolution"};
 constexpr const char* kDecideKeys[] = {"Circle", "Cross"};
+constexpr const char* kIconNames[] = {"Xbox", "PlayStation", "Nintendo"};
 
 struct Options {
   KvFile gs;
@@ -200,6 +202,7 @@ struct Options {
   float render_scale = 1.0f, sharpen = 0.0f, fov = 1.0f;
   bool cinema_bars = true;
   bool interp = false, overlay = false, card = false, quick = false, show_launcher = true;
+  int icons = 0;  // ffxii::button_icons::Set
   int keys = 1;  // 1 recommended, 0 original, -1 own
   std::string game_dir;
   std::vector<mods::ModInfo> mod_list;
@@ -290,6 +293,7 @@ void Load(Options& o) {
   o.overlay = config_rows::IniValue("FpsOverlay") == "1";
   o.cinema_bars = config_rows::IniValue("CinemaBars") != "0";
   o.card = config_rows::IniValue("ControlsCard") == "1";
+  o.icons = std::max(0, ffxii::button_icons::FromName(config_rows::IniValue("ButtonIcons").c_str()));
   o.quick = config_rows::IniValue("QuickStart") == "1";
   o.show_launcher = config_rows::IniValue("Launcher") != "0";
   o.keys = config_rows::KeyLayout(DataDir());
@@ -336,6 +340,7 @@ void Save(Options& o) {
   SetIniValue("FpsOverlay", o.overlay ? "1" : "0");
   SetIniValue("CinemaBars", o.cinema_bars ? "1" : "0");
   SetIniValue("ControlsCard", o.card ? "1" : "0");
+  SetIniValue("ButtonIcons", ffxii::button_icons::Name(o.icons));
   SetIniValue("QuickStart", o.quick ? "1" : "0");
   SetIniValue("Launcher", o.show_launcher ? "1" : "0");
   if (IsGameDir(o.game_dir)) SetIniValue("GameDir", o.game_dir);
@@ -1387,6 +1392,9 @@ void PageControls(Options& o) {
   ImGui::Dummy({0, 4 * s});
   BeginRow("Confirm button");
   Segmented("decide", &o.decide, kDecideShort);
+  EndRow();
+  BeginRow("Button icons", "Controller prompts in menus. Also in Config while playing.");
+  Segmented("icons", &o.icons, kIconNames);
   EndRow();
   BeginRow("Controls card at next start", "F4 shows it in the field at any time.");
   Toggle("##card", &o.card);
