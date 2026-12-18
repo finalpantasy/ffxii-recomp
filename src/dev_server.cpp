@@ -7,6 +7,7 @@
 // Each reply is `ok <n>\n` or `err <n>\n` and n bytes of text.
 //
 //   ping                      version, frame count, paused or not
+//   ftimes <from>             steady-clock microseconds of each frame since <from> (benchmarks)
 //   lua <n>                   runs Luau on the game thread, in a mod state
 //                             ("dev") whose globals persist between calls;
 //                             the ffxii API of script mods (luau_mods.h),
@@ -130,6 +131,12 @@ int64_t NowMs() {
              std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 std::mutex g_pad_mu;  // press releases
+// Steady-clock microseconds of each frame, by frame number, for `ftimes`. A
+// benchmark that polled `ping` in a tight loop cost the game two thirds of its
+// frame rate (36 fps against 113 in the Golmore bench scene); now it reads
+// these every 50 ms. Only the game thread writes.
+constexpr uint64_t kFtRing = 16384;
+std::atomic<int64_t> g_ft[kFtRing];
 
 void Drain() {
   std::deque<std::shared_ptr<Job>> jobs;
@@ -148,7 +155,11 @@ void Drain() {
 
 // Called by the frame limiter on the game thread.
 void Frame() {
-  g_frames.fetch_add(1, std::memory_order_relaxed);
+  const uint64_t n = g_frames.load(std::memory_order_relaxed);
+  g_ft[n % kFtRing].store(std::chrono::duration_cast<std::chrono::microseconds>(
+                              std::chrono::steady_clock::now().time_since_epoch()).count(),
+                          std::memory_order_relaxed);
+  g_frames.store(n + 1, std::memory_order_release);
   Drain();
   if (g_step.load() > 0) {
     g_step.fetch_sub(1);
@@ -286,6 +297,17 @@ bool Handle(Reader& r, const std::string& line) {
     std::snprintf(b, sizeof b, "ffxii-dev 1 frames %llu paused %d\n",
                   (unsigned long long)g_frames.load(), g_paused.load() ? 1 : 0);
     return Reply(s, true, b);
+  }
+  if (c == "ftimes") {
+    // ftimes <from>: "ftimes <from> <count> <us>..." with the time of frames from..count-1
+    // (at most the last kFtRing - 64 frames).
+    const uint64_t cur = g_frames.load(std::memory_order_acquire);
+    uint64_t from = std::strtoull(args, nullptr, 10);
+    if (cur > kFtRing - 64 && from < cur - (kFtRing - 64)) from = cur - (kFtRing - 64);
+    if (from > cur) from = cur;
+    std::string o = "ftimes " + std::to_string(from) + " " + std::to_string(cur);
+    for (uint64_t i = from; i < cur; ++i) o += " " + std::to_string(g_ft[i % kFtRing].load(std::memory_order_relaxed));
+    return Reply(s, true, o + "\n");
   }
   if (c == "pos") {
     // Player x, y, z (floats; y is up), see PlayerPos. Read off

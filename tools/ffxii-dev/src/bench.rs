@@ -1,8 +1,7 @@
 //! `bench`: the same scene on two builds, alternating runs, with frame-rate and frame-time numbers.
 //!
-//! Each run is a `scenario` (hidden, muted) that warps to the preset scene, settles, then asks the dev port
-//! for the frame count in a tight loop (an answer takes about 50 microseconds) and notes when it changes;
-//! the gaps between changes are the frame times, good to about 0.1 ms.
+//! Each run is a `scenario` (hidden, muted) that warps to the preset scene, settles, then reads the time of
+//! every frame from the dev port (`ftimes`, noted by the game in microseconds) every 50 ms.
 use crate::{frames, Client};
 use std::time::{Duration, Instant};
 
@@ -80,9 +79,34 @@ pub fn stats(samples: &[(f64, u64)]) -> Option<Stats> {
     })
 }
 
-/// Samples the frame counter for `secs` seconds; returns (ms since start, frames).
+/// Collects `secs` seconds of frame times: the game notes the time of every frame (`ftimes`), and this
+/// reads them every 50 ms. Returns (ms since the first frame, frame count after it). Polling `ping` in a
+/// tight loop instead had cut the game from 113 to 36 fps. Builds without `ftimes` fall back to that.
 pub fn sample(port: u16, secs: f64) -> Result<Vec<(f64, u64)>, String> {
     let mut c = Client::connect(port)?;
+    let mut next = frames(&mut c)?;
+    let t0 = Instant::now();
+    let mut v = vec![];
+    let mut first_us: Option<i64> = None;
+    while t0.elapsed() < Duration::from_secs_f64(secs) {
+        std::thread::sleep(Duration::from_millis(50));
+        let r = match c.req(&format!("ftimes {next}"), None) {
+            Ok(r) => r,
+            Err(_) => return sample_ping(c, secs),
+        };
+        let mut it = r.split_whitespace().skip_while(|t| *t != "ftimes").skip(1);
+        let from: u64 = it.next().and_then(|x| x.parse().ok()).ok_or_else(|| format!("bad ftimes: {r}"))?;
+        let count: u64 = it.next().and_then(|x| x.parse().ok()).ok_or_else(|| format!("bad ftimes: {r}"))?;
+        for (k, us) in it.filter_map(|x| x.parse::<i64>().ok()).enumerate() {
+            let base = *first_us.get_or_insert(us);
+            v.push(((us - base) as f64 / 1000.0, from + k as u64 + 1));
+        }
+        next = count;
+    }
+    Ok(v)
+}
+
+fn sample_ping(mut c: Client, secs: f64) -> Result<Vec<(f64, u64)>, String> {
     let t0 = Instant::now();
     let mut v = vec![];
     while t0.elapsed() < Duration::from_secs_f64(secs) {
