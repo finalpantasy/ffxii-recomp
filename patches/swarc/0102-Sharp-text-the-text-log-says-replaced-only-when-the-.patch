@@ -1,0 +1,26 @@
+From 953d09be84de59a67ca6bff77e8a352e5522c091 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 01:11:47 -0500
+Subject: [PATCH] Sharp text: the text log says replaced only when the
+ replacement is drawn
+
+---
+ platforms/win32/src/win32/d3d11.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/platforms/win32/src/win32/d3d11.cpp b/platforms/win32/src/win32/d3d11.cpp
+index c4eaa3d..841dd0d 100644
+--- a/platforms/win32/src/win32/d3d11.cpp
++++ b/platforms/win32/src/win32/d3d11.cpp
+@@ -1395,7 +1395,7 @@ ID3D11PixelShader* Pick(const void* ps, ID3D11ShaderResourceView* srv) {
+     std::lock_guard<std::mutex> lock(g_mu);
+     if (seen.insert({hash, (uint64_t(d.Width) << 32) | d.Height}).second)
+       WarnF("[hdtext] ps %016llx draws %ux%u format %d%s\n", static_cast<unsigned long long>(hash), d.Width,
+-            d.Height, int(d.Format), ours ? " (replaced)" : "");
++            d.Height, int(d.Format), on && ours ? " (replaced)" : "");
+   }
+   // Font atlases are wide one-channel textures.
+   return on && ours && mono && d.Width >= 512 && d.Height >= 32 ? ours : nullptr;
+-- 
+2.51.0.windows.1
+

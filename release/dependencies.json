@@ -16,12 +16,12 @@
       "kind": "git-fork",
       "upstream_url": "https://github.com/JTM-rootstorm/SwARc.git",
       "upstream_base": "9170ecc1ebea55ef48a0a7b9c10882711dd3c213",
-      "required_head": "72c5fcaf083d25e05e3853ff55eb70ed854acc11",
-      "commits_after_base": 88,
+      "required_head": "953d09be84de59a67ca6bff77e8a352e5522c091",
+      "commits_after_base": 89,
       "patch_directory": "patches/swarc",
-      "patch_count": 88,
-      "last_patch": "0101-D3D-interpolation-FFXII_D3D_INTERP-0-means-off-for-b.patch",
-      "patched_tree": "daccf25b0c9ea29415b52a7a5251ed3647a0667f",
+      "patch_count": 89,
+      "last_patch": "0102-Sharp-text-the-text-log-says-replaced-only-when-the-.patch",
+      "patched_tree": "e0802ff53e887ecda04439edda9687af9dc66949",
       "publication_required": false
     },
     "wasmtime": {
