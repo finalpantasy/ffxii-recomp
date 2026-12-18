@@ -1,5 +1,6 @@
 {
   "game": "ffxii",
+  "text_calls": [{"id": 130, "arg": 1}, {"id": 330, "arg": 1}],
   "opcodes": [
     {
       "conf": "exe-name",

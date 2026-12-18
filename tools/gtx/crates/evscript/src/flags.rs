@@ -53,28 +53,38 @@ pub fn load(paths: &[String]) -> (Vec<Script>, Vec<(String, String)>) {
     (ok, bad)
 }
 
-/// Built-in syscall arity learned from the English scripts (`gtx evscript arity`).
-const BUILTIN_ARITY: &str = include_str!("../data/ffxii-arity.json");
+/// The old counts learned from the English scripts (`gtx evscript arity`), kept for comparison.
+pub const STATISTICAL_ARITY: &str = include_str!("../data/ffxii-arity.json");
+/// Counts read from the game exe (`gtx evscript syscalls --out`): the default.
+pub const EXE_SYSCALLS: &str = include_str!("../data/ffxii-syscalls.json");
 
+/// Either `{"arity": {"0x12": 2}}` or the `syscalls --out` table.
 pub fn parse_arity(txt: &str) -> Result<Arity, String> {
     let v: Value = serde_json::from_str(txt).map_err(|e| e.to_string())?;
+    let id = |k: &str| k.strip_prefix("0x").map(|h| u32::from_str_radix(h, 16)).unwrap_or_else(|| k.parse()).map_err(|_| format!("bad id {k}"));
+    let count = |n: &Value| n.as_u64().map(|n| n as u8).ok_or("bad arity value");
     let mut a = Arity::new();
-    for (k, n) in v["arity"].as_object().ok_or("arity file: missing `arity` object")? {
-        let id = k.strip_prefix("0x").map(|h| u32::from_str_radix(h, 16)).unwrap_or_else(|| k.parse()).map_err(|_| format!("bad id {k}"))?;
-        a.insert(id, n.as_u64().ok_or("bad arity value")? as u8);
+    if let Some(list) = v["syscalls"].as_array() {
+        for s in list {
+            a.insert(id(s["id"].as_str().ok_or("syscall without id")?)?, count(&s["args"])?);
+        }
+    } else {
+        for (k, n) in v["arity"].as_object().ok_or("arity file: missing `arity` or `syscalls`")? {
+            a.insert(id(k)?, count(n)?);
+        }
     }
     Ok(a)
 }
 
 pub fn builtin_arity() -> &'static Arity {
     static A: std::sync::OnceLock<Arity> = std::sync::OnceLock::new();
-    A.get_or_init(|| parse_arity(BUILTIN_ARITY).unwrap_or_default())
+    A.get_or_init(|| parse_arity(EXE_SYSCALLS).unwrap_or_default())
 }
 
 pub fn load_arity(args: &[String]) -> Result<Arity, String> {
     match opt(args, "--arity") {
         Some(p) => parse_arity(&std::fs::read_to_string(&p).map_err(|e| format!("{p}: {e}"))?),
-        None => parse_arity(BUILTIN_ARITY),
+        None => parse_arity(EXE_SYSCALLS),
     }
 }
 

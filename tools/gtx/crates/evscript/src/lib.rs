@@ -8,6 +8,7 @@
 //! gtx evscript text-calls DIR                            find which syscalls display text
 //! gtx evscript arity DIR [--out FILE.json]               learn syscall argument counts (the built-in file came from this)
 //! gtx evscript verify DIR                                structural check of every script (boundaries, ranges)
+//! gtx evscript syscalls --exe FFXII_TZA.exe [--jumptables TSV] [--out FILE] [--reaches LO:HI] [--depth N]   syscall table and argument counts from the exe
 //! ```
 //! `--ops FILE.json` replaces the built-in opcode table (adapter for another game's bytecode).
 use gtx_core::{flag, opt, positional, usage, Report};
@@ -21,11 +22,12 @@ pub mod exeops;
 pub mod flags;
 pub mod ops;
 pub mod sym;
+pub mod syscalls;
 pub mod text;
 #[cfg(test)]
 mod tests;
 
-const VALUED: &[&str] = &["--exe", "--ops", "--out", "--game", "--story-writes", "--entry", "--text-calls", "--limit", "--only"];
+const VALUED: &[&str] = &["--exe", "--ops", "--out", "--game", "--story-writes", "--entry", "--text-calls", "--limit", "--only", "--jumptables", "--arity"];
 
 pub fn load_table(args: &[String]) -> Result<ops::OpTable, String> {
     let mut t = match opt(args, "--ops") {
@@ -37,7 +39,7 @@ pub fn load_table(args: &[String]) -> Result<ops::OpTable, String> {
         None => ops::builtin_ffxii(),
     };
     if let Some(tc) = opt(args, "--text-calls") {
-        t.text_calls = tc.split(',').filter_map(|s| s.trim().strip_prefix("0x").map(|h| u32::from_str_radix(h, 16).ok()).unwrap_or_else(|| s.trim().parse().ok())).collect();
+        t.text_calls = tc.split(',').filter_map(|s| s.trim().strip_prefix("0x").map(|h| u32::from_str_radix(h, 16).ok()).unwrap_or_else(|| s.trim().parse().ok())).map(|id| ops::TextCall { id, arg: None }).collect();
     }
     Ok(t)
 }
@@ -53,6 +55,7 @@ pub fn run(args: &[String]) -> i32 {
         "text-calls" => flags::cmd_text_calls(rest),
         "arity" => flags::cmd_arity(rest),
         "verify" => flags::cmd_verify(rest),
+        "syscalls" => cmd_syscalls(rest),
         _ => help(),
     }
 }
@@ -122,4 +125,53 @@ fn cmd_dis(args: &[String]) -> i32 {
     }
     print!("{}", dis::listing(&d, &tab, &e, &dis::Opts { text: !flag(args, "--no-text") }));
     gtx_core::PASS
+}
+
+fn cmd_syscalls(args: &[String]) -> i32 {
+    let Some(exe) = opt(args, "--exe") else { return usage("evscript", "syscalls --exe FFXII_TZA.exe [--jumptables TSV] [--out FILE.json]") };
+    let jt = opt(args, "--jumptables").unwrap_or_else(|| "analysis/maps/jumptables.tsv".into());
+    let jumps = match std::fs::read_to_string(&jt) {
+        Ok(t) => syscalls::parse_jumptables(&t),
+        Err(_) => Default::default(),
+    };
+    let pe = match std::fs::read(&exe).map_err(|e| format!("{exe}: {e}")).and_then(exe::Pe::parse) {
+        Ok(p) => p,
+        Err(e) => return usage("evscript", &e),
+    };
+    let list = match syscalls::read_all(&pe, &jumps) {
+        Ok(l) => l,
+        Err(e) => return usage("evscript", &e),
+    };
+    // Compare with the old statistical counts (learned from the corpus, `arity`).
+    let old = flags::parse_arity(flags::STATISTICAL_ARITY).unwrap_or_default();
+    let by_id: std::collections::BTreeMap<u32, &syscalls::Syscall> = list.iter().map(|s| (s.rec.id, s)).collect();
+    let mut differ = Vec::new();
+    let (mut same, mut missing) = (0usize, 0usize);
+    for (id, n) in &old {
+        match by_id.get(id) {
+            Some(s) if s.args == *n => same += 1,
+            Some(s) => differ.push(json!({"id": format!("{id:#x}"), "exe": s.args, "statistics": n, "conf": s.conf(), "notes": s.notes})),
+            None => missing += 1,
+        }
+    }
+    if let Some(out) = opt(args, "--out") {
+        if let Err(e) = std::fs::write(&out, format!("{}\n", syscalls::to_json(&list))) {
+            return usage("evscript", &format!("{out}: {e}"));
+        }
+    }
+    let reaching = match opt(args, "--reaches") {
+        Some(r) => {
+            let hex = |s: &str| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok();
+            let Some((lo, hi)) = r.split_once(':').and_then(|(a, b)| Some((hex(a)?, hex(b)?))) else { return usage("evscript", "--reaches LO:HI (hex addresses)") };
+            let depth = opt(args, "--depth").and_then(|d| d.parse().ok()).unwrap_or(2);
+            let ids: Vec<String> = list.iter().filter(|s| [s.rec.start, s.rec.result].iter().any(|&h| h != 0 && syscalls::reaches(&pe, h, lo, hi, depth))).map(|s| format!("{:#x}", s.rec.id)).collect();
+            Some(ids)
+        }
+        None => None,
+    };
+    let mut rep = Report::new("evscript-syscalls");
+    let exact = list.iter().filter(|s| s.exact).count();
+    rep.summary = json!({"syscalls": list.len(), "exe": exact, "guess": list.len() - exact, "jumptables": jumps.len(),
+        "statistics": {"ids": old.len(), "agree": same, "disagree": differ.len(), "not_in_table": missing}, "disagreements": differ, "reaching": reaching});
+    rep.finish()
 }

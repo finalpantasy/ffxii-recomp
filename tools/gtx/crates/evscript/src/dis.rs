@@ -30,7 +30,7 @@ pub fn operand(d: &[u8], tab: &OpTable, e: &Ebp, en: &Entry, i: &Ins) -> String 
 }
 
 pub fn listing(d: &[u8], tab: &OpTable, e: &Ebp, o: &Opts) -> String {
-    let strings = if o.text { e.text_strings(d) } else { Vec::new() };
+    let strings = e.text_strings(d);
     let mut out = String::new();
     out += &format!("; script section @{:#x}  author {:?}  source {:?}\n", e.s, e.author(d), e.source(d));
     out += &format!("; {} entries, {} text strings, var table @{:#x}, int table @{:#x}, float table @{:#x}\n", e.entries.len(), e.text_strings(d).len(), e.var_tab, e.int_tab, e.float_tab);
@@ -67,12 +67,18 @@ pub fn listing(d: &[u8], tab: &OpTable, e: &Ebp, o: &Opts) -> String {
                 line += &format!("   ; {n}");
             }
             if let Some((id, args)) = calls.get(&i.off) {
-                if tab.text_calls.contains(id) {
-                    for a in args.iter() {
-                        if let Val::Int(k) = a {
-                            if let Some(s) = strings.get(*k as usize) {
-                                line += &format!("   ; text[{k}] \"{}\"", crate::text::decode(s));
-                            }
+                if let Some(tc) = tab.text_calls.iter().find(|t| t.id == *id) {
+                    for (p, a) in args.iter().enumerate() {
+                        let Val::Int(v) = a else { continue };
+                        if tc.arg.is_some_and(|x| x != p) {
+                            continue;
+                        }
+                        let Some((k, s)) = tc.index(*v).and_then(|k| Some((k, strings.get(k)?))) else { continue };
+                        // without text, a reference only: index and length, nothing of the story
+                        if o.text {
+                            line += &format!("   ; text[{k}] \"{}\"", crate::text::decode(s));
+                        } else {
+                            line += &format!("   ; text[{k}] len={}", s.len());
                         }
                     }
                 }
