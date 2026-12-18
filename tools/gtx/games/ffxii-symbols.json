@@ -1,4 +1,4 @@
-{"name": "ffxii", "root": "A:/dev/worktree/final-fantasy-xii/gtx-symbols-caeae1",
+{"name": "ffxii", "root": "../../..",
  "symbols": [
   {"kind": "functions", "path": "analysis/maps/functions.tsv"},
   {"kind": "hookpoints", "path": "analysis/maps/hookpoints.tsv"},

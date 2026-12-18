@@ -53,7 +53,7 @@ impl Game {
         let raw: Value = serde_json::from_str(&t).map_err(|e| format!("{p}: {e}"))?;
         Ok(Game {
             name: raw["name"].as_str().unwrap_or("").to_string(),
-            root: raw["root"].as_str().map(PathBuf::from),
+            root: raw["root"].as_str().map(|r| resolve(&p, r)),
             raw,
         })
     }
@@ -93,4 +93,24 @@ impl Report {
 pub fn usage(tool: &str, text: &str) -> i32 {
     eprintln!("gtx {tool}: {text}");
     USAGE
+}
+
+/// A relative `root` is relative to the adapter file's folder, so adapters can be committed
+/// without naming anyone's checkout. Absolute roots are kept.
+fn resolve(adapter: &str, root: &str) -> PathBuf {
+    let joined = std::path::Path::new(adapter).parent().unwrap_or(std::path::Path::new("")).join(root);
+    std::path::absolute(&joined).unwrap_or(joined)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve;
+
+    #[test]
+    fn root_is_relative_to_the_adapter_file() {
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(resolve("games/x.json", ".."), std::path::absolute(here.join("games/..")).unwrap());
+        let abs = here.join("elsewhere");
+        assert_eq!(resolve("games/x.json", abs.to_str().unwrap()), abs);
+    }
 }

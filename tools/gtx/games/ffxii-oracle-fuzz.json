@@ -1,1 +1,1 @@
-{"name": "ffxii", "root": "A:/dev/worktree/final-fantasy-xii/gtx-oracle-fuzz-30b2fe", "hookpoints": "analysis/maps/hookpoints.tsv", "oracle": {"harness": "A:/AI/ffxii-win/lanes/kimi-build/ffxii_c2_test.exe", "exe": "E:/SteamLibrary/steamapps/common/FINAL FANTASY XII THE ZODIAC AGE/x64/FFXII_TZA.exe"}}
+{"name": "ffxii", "root": "../../..", "hookpoints": "analysis/maps/hookpoints.tsv", "oracle": {"harness": "A:/AI/ffxii-win/lanes/kimi-build/ffxii_c2_test.exe", "exe": "E:/SteamLibrary/steamapps/common/FINAL FANTASY XII THE ZODIAC AGE/x64/FFXII_TZA.exe"}}
