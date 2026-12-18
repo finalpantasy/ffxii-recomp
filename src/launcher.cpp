@@ -28,6 +28,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "audio_options.h"
 #include "button_icons.h"
 #include "config_rows.h"
 #include "imgui.h"
@@ -190,6 +191,7 @@ constexpr const char* kPostAaKeys[] = {"FXAA", "SMAA_1x"};
 constexpr const char* kHdaoKeys[] = {"Off", "HalfResolution", "FullResolution"};
 constexpr const char* kDecideKeys[] = {"Circle", "Cross"};
 constexpr const char* kIconNames[] = {"Xbox", "PlayStation", "Nintendo"};
+constexpr const char* kSpeakerLabels[] = {"Auto", "Stereo", "5.1", "7.1", "Headphones"};
 
 struct Options {
   KvFile gs;
@@ -203,6 +205,8 @@ struct Options {
   bool cinema_bars = true;
   bool interp = false, overlay = false, card = false, quick = false, show_launcher = true;
   int icons = 0;  // ffxii::button_icons::Set
+  int speakers = 0;  // ffxii::audio_options::Speakers
+  bool night_mode = false;
   int keys = 1;  // 1 recommended, 0 original, -1 own
   std::string game_dir;
   std::vector<mods::ModInfo> mod_list;
@@ -294,6 +298,8 @@ void Load(Options& o) {
   o.cinema_bars = config_rows::IniValue("CinemaBars") != "0";
   o.card = config_rows::IniValue("ControlsCard") == "1";
   o.icons = std::max(0, ffxii::button_icons::FromName(config_rows::IniValue("ButtonIcons").c_str()));
+  o.speakers = std::max(0, ffxii::audio_options::FromName(config_rows::IniValue("Speakers").c_str()));
+  o.night_mode = config_rows::IniValue("NightMode") == "1";
   o.quick = config_rows::IniValue("QuickStart") == "1";
   o.show_launcher = config_rows::IniValue("Launcher") != "0";
   o.keys = config_rows::KeyLayout(DataDir());
@@ -341,6 +347,8 @@ void Save(Options& o) {
   SetIniValue("CinemaBars", o.cinema_bars ? "1" : "0");
   SetIniValue("ControlsCard", o.card ? "1" : "0");
   SetIniValue("ButtonIcons", ffxii::button_icons::Name(o.icons));
+  SetIniValue("Speakers", ffxii::audio_options::kSpeakerNames[o.speakers]);
+  SetIniValue("NightMode", o.night_mode ? "1" : "0");
   SetIniValue("QuickStart", o.quick ? "1" : "0");
   SetIniValue("Launcher", o.show_launcher ? "1" : "0");
   if (IsGameDir(o.game_dir)) SetIniValue("GameDir", o.game_dir);
@@ -1213,6 +1221,15 @@ void PageDisplay(Options& o) {
   ImGui::EndDisabled();
   BeginRow("Frame rate counter");
   Toggle("##overlay", &o.overlay);
+  EndRow(false);
+  EndCard();
+
+  BeginCard("Sound");
+  BeginRow("Speakers", "Auto follows your sound device. Headphones places sounds around you.");
+  Combo("##speakers", &o.speakers, kSpeakerLabels);
+  EndRow();
+  BeginRow("Night mode", "Quiet sounds louder, loud sounds softer.");
+  Toggle("##night", &o.night_mode);
   EndRow(false);
   EndCard();
   ImGui::EndTable();

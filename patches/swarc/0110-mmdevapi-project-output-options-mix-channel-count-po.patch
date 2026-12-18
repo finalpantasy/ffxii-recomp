@@ -1,0 +1,182 @@
+From 3ceeada610ec35e99e20bd716704d48c69a02b3a Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 23:50:54 -0500
+Subject: [PATCH] mmdevapi: project output options (mix channel count,
+ post-processing) and RECOMP_AUDIO_DUMP
+
+---
+ platforms/win32/src/win32/audio_output.h | 23 ++++++++++++
+ platforms/win32/src/win32/mmdevapi.cpp   | 45 ++++++++++++++++++++++--
+ 2 files changed, 65 insertions(+), 3 deletions(-)
+ create mode 100644 platforms/win32/src/win32/audio_output.h
+
+diff --git a/platforms/win32/src/win32/audio_output.h b/platforms/win32/src/win32/audio_output.h
+new file mode 100644
+index 0000000..516dad6
+--- /dev/null
++++ b/platforms/win32/src/win32/audio_output.h
+@@ -0,0 +1,23 @@
++// Output choices a game project makes for the WASAPI mix (mmdevapi.cpp). Set
++// them before the game's entry point runs.
++#pragma once
++
++#include <cstdint>
++
++namespace recomp::hle {
++
++struct AudioOutput {
++  // Mix format given to the game: 2, 6 or 8 channels (WAVE order, which is
++  // SDL's); 0: the default device's, folded to 2, 6 or 8. SDL downmixes if the
++  // device has fewer.
++  int mix_channels = 0;
++  // Post-processing of the game's mix on the pacing thread. `in` holds
++  // frames x in_channels floats, `out` frames x out_channels. It runs only
++  // when the game opened the mix format above.
++  int out_channels = 0;  // 0: as many as the game's
++  void (*process)(const float* in, float* out, uint32_t frames, int in_channels, int rate) = nullptr;
++};
++
++AudioOutput& AudioOutputOptions();
++
++}  // namespace recomp::hle
+diff --git a/platforms/win32/src/win32/mmdevapi.cpp b/platforms/win32/src/win32/mmdevapi.cpp
+index 484ad8e..bda2fc7 100644
+--- a/platforms/win32/src/win32/mmdevapi.cpp
++++ b/platforms/win32/src/win32/mmdevapi.cpp
+@@ -26,19 +26,28 @@
+ #include <algorithm>
+ #include <chrono>
+ #include <condition_variable>
++#include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+ #include <memory>
+ #include <mutex>
++#include <string>
+ #include <thread>
+ #include <vector>
+ 
+ #include "runtime/log.h"
++#include "win32/audio_output.h"
+ #include "win32/com.h"
+ #include "win32/hle.h"
+ #include "win32/kernel32_state.h"
+ 
+ namespace recomp::hle {
++
++AudioOutput& AudioOutputOptions() {
++  static AudioOutput options;
++  return options;
++}
++
+ namespace {
+ 
+ using guest::GUID;
+@@ -92,6 +101,7 @@ bool EnsureSdl() {
+   int ch = 2;
+   if (SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr)) ch = spec.channels;
+   g_mix_channels = ch >= 7 ? 8 : ch >= 5 ? 6 : 2;
++  if (const int forced = AudioOutputOptions().mix_channels) g_mix_channels = forced;
+   g_sdl_ready = true;
+   WarnF("mmdevapi: SDL driver '%s', %d channel mix format\n", SDL_GetCurrentAudioDriver(),
+         g_mix_channels);
+@@ -123,6 +133,8 @@ struct Client : com::Object {
+     cv.notify_all();
+     if (thread.joinable()) thread.join();
+     if (stream) SDL_DestroyAudioStream(stream);
++    if (dump) std::fclose(dump);
++    if (dump_out) std::fclose(dump_out);
+     if (staging) HeapFreeProcess(staging);
+   }
+ 
+@@ -131,6 +143,10 @@ struct Client : com::Object {
+   std::thread thread;
+   bool quit = false, running = false, initialized = false;
+   SDL_AudioStream* stream = nullptr;
++  // RECOMP_AUDIO_DUMP: the game's mix, and <path>.out after processing (raw float32).
++  std::FILE *dump = nullptr, *dump_out = nullptr;
++  AudioOutput output;          // copy taken at Initialize
++  int out_channels = 2;        // of the SDL stream
+   int rate = kMixRate, channels = 2;
+   uint32_t period_frames = kMixRate / kPeriodDivisor, buffer_frames = 0;
+   uint32_t event = 0;
+@@ -146,6 +162,7 @@ struct Client : com::Object {
+     using Clock = std::chrono::steady_clock;
+     const auto period = std::chrono::nanoseconds(int64_t(period_frames) * 1000000000LL / rate);
+     std::vector<float> chunk(size_t(period_frames) * channels);
++    std::vector<float> done;
+     // The pump feeds the device; let it run ahead of the game threads.
+     SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH);
+     const char* tr = std::getenv("RECOMP_TRACE_AUDIO");
+@@ -171,7 +188,7 @@ struct Client : com::Object {
+       // (late audio). Only game audio is queued: SDL plays silence by itself
+       // when the queue runs dry, and padding with silence here would shift
+       // all later audio by the gap.
+-      const int64_t queued_frames = SDL_GetAudioStreamQueued(stream) / int64_t(channels * 4);
++      const int64_t queued_frames = SDL_GetAudioStreamQueued(stream) / int64_t(out_channels * 4);
+       if (trace) {
+         q_min = std::min(q_min, queued_frames);
+         q_max = std::max(q_max, queued_frames);
+@@ -195,7 +212,16 @@ struct Client : com::Object {
+       head = (head + take) % buffer_frames;
+       count -= take;
+       const uint32_t h = event;
+-      if (take) SDL_PutAudioStreamData(stream, chunk.data(), int(size_t(take) * channels * 4));
++      if (take) {
++        const float* data = chunk.data();
++        if (output.process) {
++          done.resize(size_t(take) * out_channels);
++          output.process(chunk.data(), done.data(), take, channels, rate);
++          data = done.data();
++          if (dump_out) std::fwrite(data, 4, done.size(), dump_out);
++        }
++        SDL_PutAudioStreamData(stream, data, int(size_t(take) * out_channels * 4));
++      }
+       l.unlock();
+       if (h) SignalEventHandle(h, false);
+       l.lock();
+@@ -367,13 +393,18 @@ HLE_NAMED_X(kDll, "IAudioClient::Initialize", Cl_Initialize, 7, true) {
+   if (!FormatOk(Arg(c, 5), &ch, &rate)) return AUDCLNT_E_UNSUPPORTED_FORMAT;
+   std::lock_guard<std::mutex> l(cl->mu);
+   if (cl->initialized) return AUDCLNT_E_ALREADY_INITIALIZED;
+-  SDL_AudioSpec spec{SDL_AUDIO_F32, ch, rate};
++  AudioOutput out = AudioOutputOptions();
++  if (ch != g_mix_channels) out = {};  // not the format the processing expects
++  const int out_ch = out.process && out.out_channels ? out.out_channels : ch;
++  SDL_AudioSpec spec{SDL_AUDIO_F32, out_ch, rate};
+   SDL_AudioStream* s = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+   if (!s) {
+     WarnF("mmdevapi: cannot open a playback device: %s\n", SDL_GetError());
+     return AUDCLNT_E_ENDPOINT_CREATE_FAILED;
+   }
+   cl->stream = s;
++  cl->output = out;
++  cl->out_channels = out_ch;
+   cl->channels = ch;
+   cl->rate = rate;
+   cl->period_frames = uint32_t(rate / kPeriodDivisor);
+@@ -382,6 +413,11 @@ HLE_NAMED_X(kDll, "IAudioClient::Initialize", Cl_Initialize, 7, true) {
+   cl->head = cl->count = 0;
+   cl->staging = HeapAllocProcess(uint64_t(cl->buffer_frames) * ch * 4, true);
+   cl->initialized = true;
++  if (const char* path = std::getenv("RECOMP_AUDIO_DUMP"); path && *path) {
++    cl->dump = std::fopen(path, "wb");
++    if (out.process) cl->dump_out = std::fopen((std::string(path) + ".out").c_str(), "wb");
++    WarnF("mmdevapi: dumping %d channel %d Hz float32 mix to %s\n", ch, rate, path);
++  }
+   cl->thread = std::thread([cl] { cl->Pump(); });
+   return S_OK;
+ }
+@@ -547,6 +583,9 @@ HLE_NAMED_X(kDll, "IAudioRenderClient::ReleaseBuffer", Rc_ReleaseBuffer, 3, true
+     else
+       std::fill(dst, dst + ch, 0.0f);
+   }
++  if (cl->dump)
++    for (uint32_t i = 0; i < n; i++)
++      std::fwrite(&cl->ring[size_t((cl->head + cl->count + i) % cl->buffer_frames) * ch], 4, ch, cl->dump);
+   cl->count += n;
+   cl->has_outstanding = false;
+   cl->outstanding = 0;
+-- 
+2.51.0.windows.1
+
