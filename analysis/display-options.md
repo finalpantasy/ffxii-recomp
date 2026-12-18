@@ -79,12 +79,24 @@ interpolation.
 ## Open: characters drawn without heads
 
 Seen 3 times: twice under Vulkan, once under D3D11 (battery saver, 2560x1080), each time
-while the PC was busy and loading was slow. Dozens of other shots are fine. Not reproducible
-on demand, and not checked against a build without these changes under the same load.
+while the PC was busy and loading was slow (minutes in the Vulkan cases). Follow-up on
+2026-12-18: 36 loads of the start spot, 18 on the build from before this work (3cc3037)
+and 18 with it, started alternately: default settings on D3D11 (8 at once, then 6 on
+4 cores), the failing shot's low effects (6 on 2 cores, then 8), and the same under
+Vulkan (8 on 4 cores). No missing head in any shot. So it is still not known whether it
+is old or new, and there was nothing to bisect. These loads took 20-35 s, not minutes,
+so they did not recreate the original conditions.
+
+## Battle and 120 fps (2026-12-18, merged build 31bc41d)
+
+Dalmasca Westersand, `--map 0EC:0 --fps 120`, walking into a hyena with gambits on, sharp
+text on and off: 116-120 fps at 59-60 ticks per second on the overlay, no FATAL. Names,
+HP, action names and the combat log draw correctly; the action gauges look the same with
+sharp text on and off.
 
 ## Not covered
 
-A battle scene (only field and menus), 120 fps screenshots, live switching (only the
+Live switching (only the
 existing launcher and ini/CLI paths), real ultrawide or laptop hardware.
 
 ## Frame-time cost
