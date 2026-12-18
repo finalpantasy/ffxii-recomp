@@ -1,0 +1,51 @@
+From ad05e89d726c2ed94630a4b3aefad6d265c3a9c7 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 13:28:24 -0500
+Subject: [PATCH] post_fx: water reflections only on level, smooth water; foam
+ keeps its look
+
+---
+ platforms/win32/src/win32/post_fx_hlsl.h | 18 +++++++++++++-----
+ 1 file changed, 13 insertions(+), 5 deletions(-)
+
+diff --git a/platforms/win32/src/win32/post_fx_hlsl.h b/platforms/win32/src/win32/post_fx_hlsl.h
+index c767676..73177ba 100644
+--- a/platforms/win32/src/win32/post_fx_hlsl.h
++++ b/platforms/win32/src/win32/post_fx_hlsl.h
+@@ -307,6 +307,8 @@ float4 reflectWater(float3 color, float2 uv, float waterZ, float3 up) {
+     }
+   }
+   float k = saturate(fresnel * amount.z * 1.6) * edge;
++  // White water and foam keep their own look.
++  k *= 1 - smoothstep(0.3, 0.55, dot(color, float3(0.299, 0.587, 0.114)));
+   return float4(lerp(color, refl, min(k, 0.75)), 1);
+ }
+ 
+@@ -326,13 +328,19 @@ float4 scenePs(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+   if (on.z > 0 && waterZ > 0.1) {
+     float3 up = toView(float3(0, -1, 0));
+     // Only near-flat surfaces reflect: falls and glass share these shaders.
+-    float2 du = float2(size.z, 0), dv = float2(0, size.w);
++    // Taps 3 pixels out on both sides: one-pixel steps gave noisy normals, and sloped or
++    // churning water (chutes, the pools under falls) passed in jagged patches.
++    float2 du = float2(size.z, 0) * 3, dv = float2(0, size.w) * 3;
+     float zx = LOADD(tWater, depthPixel(uv + du)), zy = LOADD(tWater, depthPixel(uv + dv));
+-    float flat_ = 1;
+-    if (zx > 0.1 && zy > 0.1) {
++    float zx2 = LOADD(tWater, depthPixel(uv - du)), zy2 = LOADD(tWater, depthPixel(uv - dv));
++    float flat_ = 0;
++    if (zx > 0.1 && zy > 0.1 && zx2 > 0.1 && zy2 > 0.1) {
+       float3 P = posAt(uv, waterZ);
+-      float3 n = normalize(cross(posAt(uv + dv, zy) - P, posAt(uv + du, zx) - P));
+-      flat_ = smoothstep(0.75, 0.92, abs(dot(n, up)));
++      float3 n1 = normalize(cross(posAt(uv + dv, zy) - P, posAt(uv + du, zx) - P));
++      float3 n2 = normalize(cross(P - posAt(uv - dv, zy2), P - posAt(uv - du, zx2)));
++      float3 n = normalize(n1 + n2);
++      // Level water only (about 10 degrees), and only where the surface is smooth.
++      flat_ = smoothstep(0.95, 0.985, abs(dot(n, up))) * smoothstep(0.95, 0.99, dot(n1, n2));
+     }
+     if (flat_ > 0) c = lerp(c, reflectWater(c, uv, waterZ, up).rgb, flat_);
+   }
+-- 
+2.51.0.windows.1
+

@@ -42,7 +42,10 @@ valid. Checked with `debug=2` in `FFXII_FX_CONTROL`, which tints the mask cyan.
 
 - grm_a02: clear on the sloped channel (camera pitch 7, distance 10). grm_b01: faint.
 - Hair over water is part of the mask, because hair does not write depth.
-- A sloped chute is treated as flat water, and the result there looks patchy.
+- Sloped or churning water is skipped (SwARc 0163, 2026-12-18): the surface normal comes from
+  depth taps 3 pixels out on both sides, only level water (within about 10 degrees) with matching
+  normals on both sides reflects, and bright foam keeps its own colour. Before this, the pool under
+  the grm_a02 falls showed jagged glassy triangles and a mirror over the white water.
 - Other maps tried for water (0x1CF, 0x1F1, 0x0EC, 0x0A7, 0x240, 0x07C) showed no
   open water from the arrival point.
 - Polished floors are not done: nothing in the frame says which surfaces are glossy.
