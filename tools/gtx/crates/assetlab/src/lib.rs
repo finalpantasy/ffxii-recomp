@@ -8,9 +8,13 @@
 //! mod folder the recomp can load.
 //!
 //! Converters come from an adapter file (`--game FILE.json`, key `assetlab`): a builtin
-//! (`phyre-tex`, PhyreEngine textures <-> PNG) or external commands with `{in}`, `{out}`,
+//! (`phyre-tex`, `ff12-text`, `plain-text`) or external commands with `{in}`, `{out}`,
 //! `{template}` placeholders, so Spira (glTF/KTX2) and GAW (FF9 workbench) plug in their own.
 mod phyre_tex;
+mod textconv;
+mod cubemap;
+#[allow(dead_code)]
+mod textfmt;
 mod vbf;
 
 use gtx_core::{flag, opt, FINDINGS, PASS, USAGE};
@@ -41,18 +45,22 @@ pub struct Conv {
     pub kind: Kind,
 }
 
-/// Converters of the adapter; with no adapter only the builtin texture converter is known.
+/// Converters of the adapter; with no adapter only the builtin converters are used.
 pub fn load_converters(game: &Value) -> Result<Vec<Conv>, String> {
     let list = game["assetlab"]["converters"].as_array();
     let mut v = Vec::new();
     match list {
-        None => v.push(Conv { ext: ".dds.phyre".into(), name: "phyre-tex".into(), kind: Kind::Builtin("phyre-tex".into()) }),
+        None => {
+            for (ext, b) in [(".dds.phyre", "phyre-tex"), (".ebp", "ff12-text"), (".bin", "ff12-text"), (".txt", "plain-text"), (".json", "plain-text")] {
+                v.push(Conv { ext: ext.into(), name: b.into(), kind: Kind::Builtin(b.into()) });
+            }
+        }
         Some(a) => {
             for c in a {
                 let ext = c["ext"].as_str().ok_or("converter without ext")?.to_lowercase();
                 let name = c["name"].as_str().unwrap_or(&ext).to_string();
                 let kind = if let Some(b) = c["builtin"].as_str() {
-                    if b != "phyre-tex" {
+                    if !["phyre-tex", "ff12-text", "plain-text"].contains(&b) {
                         return Err(format!("unknown builtin converter {b}"));
                     }
                     Kind::Builtin(b.into())
@@ -104,6 +112,8 @@ pub struct Outcome {
     pub converter: String,
     /// Builtin texture check beyond the template path: the mip chain regenerated from mip 0 equals the original.
     pub regen: Option<bool>,
+    /// Text converters: strings written as readable text, out of all strings.
+    pub decoded: Option<(u64, u64)>,
 }
 
 fn subst(argv: &[String], inp: &Path, out: &Path, tpl: &Path) -> Vec<String> {
@@ -161,12 +171,34 @@ pub fn first_diff(a: &[u8], b: &[u8]) -> String {
 pub struct Back {
     pub bytes: Vec<u8>,
     pub regen: Option<bool>,
+    pub decoded: Option<(u64, u64)>,
 }
 
 /// Original bytes -> open format -> back. `edit` is a builtin-only visible change for replace-test.
 pub fn round_trip(conv: &Conv, orig: &[u8], work: &Path, edit: Option<&str>, secs: u64) -> Result<Back, String> {
     std::fs::create_dir_all(work).map_err(|e| e.to_string())?;
     match &conv.kind {
+        Kind::Builtin(b) if b == "ff12-text" || b == "plain-text" => {
+            if edit.is_some() {
+                return Err("--edit works only with the builtin texture converter".into());
+            }
+            if b == "plain-text" {
+                return Ok(Back { bytes: textconv::plain_round_trip(orig, work)?, regen: None, decoded: None });
+            }
+            let t = textconv::round_trip(orig, work)?;
+            Ok(Back { bytes: t.bytes, regen: None, decoded: Some(t.decoded) })
+        }
+        Kind::Builtin(_) if cubemap::is_cube(orig) => {
+            if edit.is_some() {
+                return Err("--edit works only on 2D textures".into());
+            }
+            let c = cubemap::parse(orig).map_err(|e| format!("unsupported: {e}"))?;
+            let dds = work.join("open.dds");
+            std::fs::write(&dds, cubemap::to_dds(&c, orig)).map_err(|e| format!("to-open: {e}"))?;
+            let read = std::fs::read(&dds).map_err(|e| format!("from-open: {e}"))?;
+            let bytes = cubemap::from_dds(&c, orig, &read).map_err(|e| format!("from-open: {e}"))?;
+            Ok(Back { bytes, regen: None, decoded: None })
+        }
         Kind::Builtin(_) => {
             let m = phyre_tex::parse(orig).map_err(|e| format!("unsupported: {e}"))?;
             let mut rgba = phyre_tex::decode0(&m, orig).map_err(|e| format!("unsupported: {e}"))?;
@@ -179,10 +211,10 @@ pub fn round_trip(conv: &Conv, orig: &[u8], work: &Path, edit: Option<&str>, sec
                 }
             }
             let png = work.join("open.png");
-            phyre_tex::write_png(&png, m.w, m.h, &rgba, m.fmt == "ARGB8").map_err(|e| format!("to-open: {e}"))?;
+            phyre_tex::write_png(&png, m.w, m.h, &rgba, m.fmt != "BC5").map_err(|e| format!("to-open: {e}"))?;
             let (w, h, back) = phyre_tex::read_png(&png).map_err(|e| format!("from-open: {e}"))?;
             let (bytes, _) = phyre_tex::pack_bytes(orig, w, h, &back).map_err(|e| format!("from-open: {e}"))?;
-            Ok(Back { bytes, regen })
+            Ok(Back { bytes, regen, decoded: None })
         }
         Kind::External { to, to_ext, from } => {
             if edit.is_some() {
@@ -198,7 +230,7 @@ pub fn round_trip(conv: &Conv, orig: &[u8], work: &Path, edit: Option<&str>, sec
             }
             run_cmd(&subst(from, &open, &back, &tpl), work, secs).map_err(|e| format!("from-open: {e}"))?;
             let bytes = std::fs::read(&back).map_err(|_| "from-open: converter wrote no output".to_string())?;
-            Ok(Back { bytes, regen: None })
+            Ok(Back { bytes, regen: None, decoded: None })
         }
     }
 }
@@ -260,9 +292,10 @@ fn check_one(convs: &[Conv], path: &str, orig: &[u8], work: &Path, keep: bool) -
     let ty = type_of(path);
     let size = orig.len() as u64;
     let Some(c) = find_conv(convs, path) else {
-        return Outcome { path: path.into(), ty, size, status: Status::NoConverter, converter: String::new(), regen: None };
+        return Outcome { path: path.into(), ty, size, status: Status::NoConverter, converter: String::new(), regen: None, decoded: None };
     };
     let res = round_trip(c, orig, work, None, 120);
+    let decoded = res.as_ref().ok().and_then(|b| b.decoded);
     let (status, regen) = match res {
         Err(e) => match e.strip_prefix("unsupported: ") {
             Some(r) => (Status::Unsupported(r.to_string()), None),
@@ -281,7 +314,7 @@ fn check_one(convs: &[Conv], path: &str, orig: &[u8], work: &Path, keep: bool) -
     } else {
         let _ = std::fs::write(work.join("original.src"), orig);
     }
-    Outcome { path: path.into(), ty, size, status, converter: c.name.clone(), regen }
+    Outcome { path: path.into(), ty, size, status, converter: c.name.clone(), regen, decoded }
 }
 
 /// Group differing reasons so the table stays short: text before the first digit or `:` run.
@@ -323,6 +356,7 @@ pub fn summarize(outs: &[Outcome]) -> Value {
         reasons: BTreeMap<String, u64>,
         regen_total: u64,
         regen_eq: u64,
+        decoded: (u64, u64),
     }
     let mut by: BTreeMap<String, T> = BTreeMap::new();
     for o in outs {
@@ -348,6 +382,10 @@ pub fn summarize(outs: &[Outcome]) -> Value {
             t.regen_total += 1;
             t.regen_eq += r as u64;
         }
+        if let Some((a, b)) = o.decoded {
+            t.decoded.0 += a;
+            t.decoded.1 += b;
+        }
     }
     let mut rows: Vec<Value> = by
         .iter()
@@ -356,6 +394,9 @@ pub fn summarize(outs: &[Outcome]) -> Value {
                 "identical": t.identical, "differs": t.differs, "unsupported": t.unsup, "no_converter": t.none});
             if !t.reasons.is_empty() {
                 r["differs_reasons"] = json!(t.reasons);
+            }
+            if t.decoded.1 > 0 {
+                r["strings_decoded_as_text"] = json!(format!("{} of {}", t.decoded.0, t.decoded.1));
             }
             if t.regen_total > 0 {
                 r["mip_chain_regenerates_exactly"] = json!(format!("{} of {}", t.regen_eq, t.regen_total));
@@ -416,7 +457,7 @@ fn coverage(args: &[String], game: &Value) -> Result<i32, String> {
     for p in &picked {
         match src.read(p) {
             Ok(b) => files.push((p.clone(), b)),
-            Err(e) => unreadable.push(Outcome { path: p.clone(), ty: type_of(p), size: 0, status: Status::Differs(format!("extract: {e}")), converter: String::new(), regen: None }),
+            Err(e) => unreadable.push(Outcome { path: p.clone(), ty: type_of(p), size: 0, status: Status::Differs(format!("extract: {e}")), converter: String::new(), regen: None, decoded: None }),
         }
     }
     let next = AtomicUsize::new(0);
