@@ -22,6 +22,12 @@ bool Install(uint64_t va, recomp::GuestFn fn, recomp::GuestFn* original, const c
   return true;
 }
 
+bool InstallXmmSafe(uint64_t va, recomp::GuestFn fn, recomp::GuestFn* original, const char* owner) {
+  if (!recomp::SetEntryHookXmmSafe(va, fn, original)) return false;
+  Note(va, owner ? owner : "engine", "engine", "entry");
+  return true;
+}
+
 void Note(uint64_t va, const std::string& owner, const std::string& via, const char* how) {
   std::lock_guard<std::mutex> lock(g_mu);
   Record r;

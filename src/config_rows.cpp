@@ -1834,7 +1834,7 @@ void Install() {
                     ::ffxii::hooks::Install(kMainSet, MainSet, &g_main_set, "config_rows") &&
                     ::ffxii::hooks::Install(kMainGetWrap, GetWrap, &g_get_wrap, "config_rows") &&
                     ::ffxii::hooks::Install(kMainSetWrap, SetWrap, &g_set_wrap, "config_rows") &&
-                    ::ffxii::hooks::Install(kEntryLookup, SubConfirm, &g_entry_lookup, "config_rows");
+                    ::ffxii::hooks::InstallXmmSafe(kEntryLookup, SubConfirm, &g_entry_lookup, "config_rows");
   ApplyCharPbr();
   ApplyFixes();
   ApplyIcons();

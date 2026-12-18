@@ -402,13 +402,11 @@ void InstallPadUpdateHook() {
   // The ring lock (sample hook and drain hook) runs at every rate: the race
   // is the original game's, not the frame-rate work's.
   if (HighRate() || PadLock())
-    if (!::ffxii::hooks::Install(0x35FCA0, &PadSampleHook, &g_pad_sample_orig, "frame_rate") || !g_pad_sample_orig)
+    if (!::ffxii::hooks::InstallXmmSafe(0x35FCA0, &PadSampleHook, &g_pad_sample_orig, "frame_rate") || !g_pad_sample_orig)
       std::fprintf(stderr, "[frame_rate] pad sample hook 35FCA0 not installed@");
   if (PadLock())
-    if (!::ffxii::hooks::Install(0x35FF90, &PadDrainHook, &g_pad_drain_orig, "frame_rate") || !g_pad_drain_orig)
+    if (!::ffxii::hooks::InstallXmmSafe(0x35FF90, &PadDrainHook, &g_pad_drain_orig, "frame_rate") || !g_pad_drain_orig)
       std::fprintf(stderr, "[frame_rate] pad drain hook 35FF90 not installed@");
-  if (recomp::g_xmm_clean_unsafe.load())
-    std::fprintf(stderr, "[frame_rate] pad hooks turned XMM-clean calls off@");
   if (!HighRate()) return;
   if (!::ffxii::hooks::Install(0x36FDF0, &PadUpdateHook, &g_pad_update_orig, "frame_rate") || !g_pad_update_orig)
     std::fprintf(stderr, "[frame_rate] pad update hook 36FDF0 not installed@");

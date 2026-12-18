@@ -11,6 +11,12 @@
 
 #include "x86/lifted.h"
 
+namespace recomp {
+// SwARc x86/lifted_table.cpp: SetEntryHook for a hook that never reads or writes
+// c.xmm or c.mxcsr itself, so XMM-clean calls stay on.
+bool SetEntryHookXmmSafe(uint64_t va, GuestFn fn, GuestFn* original);
+}  // namespace recomp
+
 namespace ffxii::hooks {
 
 struct Record {
@@ -23,6 +29,9 @@ struct Record {
 
 // recomp::SetEntryHook plus a record (owner: the engine file, via "engine").
 bool Install(uint64_t va, recomp::GuestFn fn, recomp::GuestFn* original, const char* owner);
+// Install for a hook body that never touches c.xmm or c.mxcsr: a hook on an XMM-clean
+// function then leaves the game-wide XMM-clean call shortcut on.
+bool InstallXmmSafe(uint64_t va, recomp::GuestFn fn, recomp::GuestFn* original, const char* owner);
 // Records a hook installed elsewhere.
 void Note(uint64_t va, const std::string& owner, const std::string& via, const char* how);
 

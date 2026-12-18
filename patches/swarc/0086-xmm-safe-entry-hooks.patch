@@ -1,0 +1,57 @@
+From c3f9f14d7e9f2c9758006f40474390c39371edc9 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 22:54:12 -0500
+Subject: [PATCH] Entry hooks: SetEntryHookXmmSafe keeps XMM-clean calls on;
+ log the hook that turns them off
+
+---
+ src/x86/lifted_table.cpp | 17 +++++++++++++++--
+ 1 file changed, 15 insertions(+), 2 deletions(-)
+
+diff --git a/src/x86/lifted_table.cpp b/src/x86/lifted_table.cpp
+index 84b8daf..d243070 100644
+--- a/src/x86/lifted_table.cpp
++++ b/src/x86/lifted_table.cpp
+@@ -3,6 +3,7 @@
+ // each game's lifted code by recomp_add_lifted (CMakeLists.txt), not into
+ // the runtime library.
+ 
++#include <cstdio>
+ #include <algorithm>
+ #include <array>
+ #include <mutex>
+@@ -25,6 +26,8 @@ thread_local uint32_t g_entry_skip = 0;
+ // XMM-clean calls (x86/lifted_xmmclean.h).
+ std::atomic<bool> g_xmm_clean_unsafe{false};
+ namespace {
++// Set by SetEntryHookXmmSafe for the hook it installs.
++thread_local bool g_hook_xmm_safe = false;
+ const bool* g_xmm_clean_rows = nullptr;
+ uint32_t g_xmm_clean_count = 0;
+ }  // namespace
+@@ -106,10 +109,20 @@ bool SetEntryHook(uint64_t va, GuestFn fn, GuestFn* original) {
+   // that direct calls reach without an XMM spill turns the spill back on
+   // (before the hook can run). Without the table (a lift without
+   // XMM-clean calls) nothing is skipped and there is nothing to turn on.
+-  if (g_xmm_clean_rows && row < g_xmm_clean_count && g_xmm_clean_rows[row])
+-    g_xmm_clean_unsafe.store(true, std::memory_order_release);
++  if (g_xmm_clean_rows && row < g_xmm_clean_count && g_xmm_clean_rows[row] && !g_hook_xmm_safe &&
++      !g_xmm_clean_unsafe.exchange(true, std::memory_order_acq_rel))
++    std::fprintf(stderr, "[lifted] hook on XMM-clean 0x%llX: XMM-clean calls off\n", (unsigned long long)va);
+   g_entry_hooks[row].store(fn, std::memory_order_release);
+   return true;
+ }
+ 
++// SetEntryHook for a hook that never reads or writes c.xmm or c.mxcsr itself
++// (guest calls it makes save and restore the Ctx): XMM-clean calls stay on.
++bool SetEntryHookXmmSafe(uint64_t va, GuestFn fn, GuestFn* original) {
++  g_hook_xmm_safe = true;
++  const bool ok = SetEntryHook(va, fn, original);
++  g_hook_xmm_safe = false;
++  return ok;
++}
++
+ }  // namespace recomp
+-- 
+2.51.0.windows.1
+
