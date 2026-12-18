@@ -46,6 +46,8 @@
 #include "x86/probe_hook.h"
 #include "x86/runtime.h"
 
+namespace ffxii::settings { void BeginFrame(::recomp::Ctx& c); void EndFrame(); }
+
 namespace recomp::hle {
 // SwARc dxgi.cpp, --fps-overlay: a third number under the frame rate.
 extern double (*g_fps_overlay_extra)();
@@ -1443,7 +1445,10 @@ void MaybeSnap() {
 }
 
 void f_006234A0(::recomp::Ctx& c) {
+  // Settings written while the dev port holds this frame apply at once.
+  ::ffxii::settings::BeginFrame(c);
   if (g_dev_frame) g_dev_frame();
+  ::ffxii::settings::EndFrame();
   ::ffxii::quickstart::Frame();
   MaybeSnap();
   ++g_frames;
