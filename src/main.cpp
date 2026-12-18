@@ -20,6 +20,7 @@
 #include "config_rows.h"
 #include "extra_jobs.h"
 #include "render_fx.h"
+#include "display_opts.h"
 #include "mods_menu.h"
 #include "launcher.h"
 #include "render_scale.h"
@@ -60,6 +61,9 @@ void Usage() {
                "  --interp          show a blended frame between each two game frames\n"
                "                    (60 Hz game logic, twice the presented frame rate)\n"
                "  --fps-overlay     show frame rate, slowest frame and game ticks per second\n"
+               "  --draw-distance K  experimental: far plane x K (1 to 4)\n"
+               "  --battery-saver auto|on|off  30 fps and low effects on battery (default auto)\n"
+               "  --hd-text on|off  crisper game text at high resolutions (default off)\n"
                "  --no-letterbox    hide the black bars of story scenes (--letterbox shows them)\n"
                "  --interp-no-pace  present the blended and real frame together (testing)\n"
                "  --interp-t T      blend point between the frames, 0..1 (default 0.5)\n"
@@ -371,6 +375,28 @@ int main(int argc, char** argv) {
       // SwARc dxgi.cpp: presented fps, slowest frame of the last second and
       // game ticks per second in the top-left corner.
       SetSwitch("FFXII_FPS_OVERLAY", "1");
+    } else if (arg == "--draw-distance" && i + 1 < argc) {
+      const std::string k = argv[++i];
+      const float v = std::strtof(k.c_str(), nullptr);
+      if (!(v >= 1.0f && v <= 4.0f)) {
+        std::cerr << "--draw-distance takes 1 to 4\n";
+        return 2;
+      }
+      SetSwitch("FFXII_DRAW_DISTANCE", k);
+    } else if (arg == "--battery-saver" && i + 1 < argc) {
+      const std::string m = argv[++i];
+      if (m != "auto" && m != "on" && m != "off") {
+        std::cerr << "--battery-saver takes auto, on or off\n";
+        return 2;
+      }
+      SetSwitch("FFXII_BATTERY_SAVER", m);
+    } else if (arg == "--hd-text" && i + 1 < argc) {
+      const std::string v = argv[++i];
+      if (v != "on" && v != "off") {
+        std::cerr << "--hd-text takes on or off\n";
+        return 2;
+      }
+      SetSwitch("FFXII_D3D_HD_TEXT", v == "on" ? "1" : "0");
     } else if (arg == "--no-letterbox" || arg == "--letterbox") {
       // SwARc d3d11.cpp: skip (or draw) the black bars of story scenes.
       SetSwitch("FFXII_D3D_NO_LETTERBOX", arg == "--no-letterbox" ? "1" : "0");
@@ -487,6 +513,7 @@ int main(int argc, char** argv) {
   }
   if (!ffxii::support::CheckGameExe(exe)) return 2;
 
+  ffxii::display_opts::ApplyBatterySaverEnv();
   ffxii::config_rows::ApplyIni();
   recomp::win32::GameConfig game;
   game.id = "ffxii";
@@ -494,11 +521,17 @@ int main(int argc, char** argv) {
   game.exe_name = "FFXII_TZA.exe";
   // The game opens its archive as "../FFXII_TZA.vbf", relative to x64.
   game.exe_dir = "x64";
-  game.file_closed = &ffxii::save::FileClosed;
+  game.file_closed = [](const std::string& path, bool write) {
+    ffxii::save::FileClosed(path, write);
+    ffxii::display_opts::GameFileClosed(path, write);
+  };
   game.file_sync = &ffxii::save::FileClosed;
   game.before_entry = [] {
     ffxii::support::InstallCrashMessage();
     ffxii::support::ImportSteamSaves(ffxii::config_rows::SaveFolder(recomp::DataDir()));
+    // Needs the data folder, which exists only once the process is set up.
+    ffxii::display_opts::ApplyBatterySaver(
+        ffxii::config_rows::SaveFolder(recomp::DataDir()) + "/GameSetting.ini");
     ffxii::render_scale::ResolveSupersample();
     ffxii::luau::SetSettingsHandlers(&ffxii::settings::Read, &ffxii::settings::Write);
     if (!ffxii::settings::Install()) std::exit(1);
@@ -513,6 +546,7 @@ int main(int argc, char** argv) {
     ffxii::render_scale::Install();
     ffxii::config_rows::Install();
     ffxii::extra_jobs::Install();
+    ffxii::display_opts::InstallDrawDistance();
 #if defined(_WIN32)
     ffxii::mods_menu::Install();
 #endif
