@@ -51,6 +51,9 @@ struct Args {
     // --stacks: sample every thread, waiting ones too, and report each thread's
     // most common whole stack (where a hung process waits).
     stacks: bool,
+    // --overlap: per tick, which sampled threads were busy; reports how the
+    // busiest threads overlap and where each one waits.
+    overlap: bool,
 }
 
 fn parse_args() -> Args {
@@ -65,6 +68,7 @@ fn parse_args() -> Args {
         top: 30,
         out: "hotprof".into(),
         stacks: false,
+        overlap: false,
     };
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -73,6 +77,11 @@ fn parse_args() -> Args {
         match v[i].as_str() {
             "--stacks" => {
                 a.stacks = true;
+                i += 1;
+                continue;
+            }
+            "--overlap" => {
+                a.overlap = true;
                 i += 1;
                 continue;
             }
@@ -86,7 +95,7 @@ fn parse_args() -> Args {
             "--top" => a.top = val().parse().unwrap_or_else(|_| die("bad --top")),
             "--out" => a.out = val(),
             "-h" | "--help" => {
-                println!("hotprof --exe EXE (--pid N | --pidfile F) [--delay S] [--secs N] [--hz H] [--depth D] [--top K] [--stacks] --out PREFIX");
+                println!("hotprof --exe EXE (--pid N | --pidfile F) [--delay S] [--secs N] [--hz H] [--depth D] [--top K] [--stacks] [--overlap] --out PREFIX");
                 std::process::exit(0);
             }
             o => die(&format!("unknown argument {o}")),
@@ -269,6 +278,8 @@ struct ThreadStats {
     owner: HashMap<String, u64>,
     incl: HashMap<String, u64>,
     stacks: HashMap<String, u64>,
+    // Wait samples by "host caller <- lifted owner" (--overlap).
+    wait_site: HashMap<String, u64>,
 }
 
 fn main() {
@@ -331,6 +342,8 @@ fn main() {
     let mut enum_at = start;
     let mut ticks = 0u64;
     let mut sample_time = Duration::ZERO;
+    // --overlap: (thread, busy) of every sample, per tick.
+    let mut tick_log: Vec<Vec<(u32, bool)>> = Vec::new();
 
     while start.elapsed().as_secs_f64() < a.secs {
         if last_enum.elapsed() > Duration::from_secs(1) {
@@ -371,6 +384,7 @@ fn main() {
             }
         }
         let t0 = Instant::now();
+        let mut this_tick: Vec<(u32, bool)> = Vec::new();
         for &tid in active.iter() {
             let ht = threads[&tid];
             if ht.is_null() || !sample(hp, ht, &mut mods, a.depth, &mut pcs) {
@@ -402,7 +416,25 @@ fn main() {
             }
             if is_wait(leaf) {
                 st.wait += 1;
+                if a.overlap {
+                    this_tick.push((tid, false));
+                    let host = names
+                        .iter()
+                        .find(|n| {
+                            let l = n.to_ascii_lowercase();
+                            !(l.starts_with("ntdll") || l.starts_with("kernelbase") || l.starts_with("kernel32"))
+                        })
+                        .cloned()
+                        .unwrap_or_else(|| "?".into());
+                    // The lifted frames nearest the wait (up to three).
+                    let lifted: Vec<&str> = names.iter().filter(|n| n.starts_with("f_00")).take(3).map(|n| n.as_str()).collect();
+                    let o = if lifted.is_empty() { "-".to_string() } else { lifted.join(" < ") };
+                    *st.wait_site.entry(format!("{host} <- {o}")).or_default() += 1;
+                }
                 continue;
+            }
+            if a.overlap {
+                this_tick.push((tid, true));
             }
             *st.leaf.entry(leaf.clone()).or_default() += 1;
             *st.owner.entry(owner.unwrap_or_else(|| "(no lifted frame)".into())).or_default() += 1;
@@ -415,6 +447,9 @@ fn main() {
             }
         }
         sample_time += t0.elapsed();
+        if a.overlap {
+            tick_log.push(this_tick);
+        }
         ticks += 1;
         next += period;
         let now = Instant::now();
@@ -469,6 +504,9 @@ fn main() {
             }
         }
     }
+    if a.overlap {
+        overlap_report(&mut txt, &order, &stats, &tick_log);
+    }
     if a.stacks {
         let mut ids: Vec<&u32> = stats.keys().collect();
         ids.sort();
@@ -490,4 +528,56 @@ fn main() {
         unsafe { CloseHandle(*h) };
     }
     unsafe { CloseHandle(hp) };
+}
+
+/// --overlap report: joint busy/wait states of the three busiest threads over
+/// the ticks that sampled all three, pairwise overlap, and each one's wait
+/// sites (host function that waited, lifted function that called it).
+fn overlap_report(txt: &mut String, order: &[(&u32, &ThreadStats)], stats: &HashMap<u32, ThreadStats>, ticks: &[Vec<(u32, bool)>]) {
+    let top: Vec<u32> = order.iter().filter(|(_, s)| s.total > s.wait).take(3).map(|(t, _)| **t).collect();
+    let state = |t: &Vec<(u32, bool)>, id: u32| t.iter().find(|(x, _)| *x == id).map(|(_, b)| *b);
+    let mut joint: HashMap<String, u64> = HashMap::new();
+    let mut n = 0u64;
+    for t in ticks {
+        let st: Vec<Option<bool>> = top.iter().map(|id| state(t, *id)).collect();
+        if st.iter().any(|x| x.is_none()) {
+            continue;
+        }
+        n += 1;
+        let key: String = st.iter().map(|x| if x.unwrap_or(false) { 'B' } else { '-' }).collect();
+        *joint.entry(key).or_default() += 1;
+    }
+    let _ = writeln!(txt, "\n== overlap of threads {top:?} (B busy, - waiting), {n} ticks ==");
+    let mut v: Vec<(&String, &u64)> = joint.iter().collect();
+    v.sort_by(|x, y| y.1.cmp(x.1));
+    for (k, c) in v {
+        let _ = writeln!(txt, "{:6.2}%  {:6}  {k}", 100.0 * *c as f64 / n.max(1) as f64, c);
+    }
+    for (i, j) in [(0usize, 1usize), (0, 2), (1, 2)] {
+        if j >= top.len() {
+            continue;
+        }
+        let mut c = [0u64; 4];
+        for t in ticks {
+            if let (Some(p), Some(q)) = (state(t, top[i]), state(t, top[j])) {
+                c[(!p as usize) * 2 + (!q as usize)] += 1;
+            }
+        }
+        let m = c.iter().sum::<u64>().max(1) as f64;
+        let _ = writeln!(
+            txt,
+            "pair {} / {}: both busy {:.1}%, only first {:.1}%, only second {:.1}%, both waiting {:.1}% ({} ticks)",
+            top[i], top[j], 100.0 * c[0] as f64 / m, 100.0 * c[1] as f64 / m, 100.0 * c[2] as f64 / m,
+            100.0 * c[3] as f64 / m, m as u64
+        );
+    }
+    for tid in top.iter() {
+        let s = &stats[tid];
+        let mut v: Vec<(&String, &u64)> = s.wait_site.iter().collect();
+        v.sort_by(|x, y| y.1.cmp(x.1));
+        let _ = writeln!(txt, "\n== thread {tid}: wait sites ({} wait samples) ==", s.wait);
+        for (n, c) in v.iter().take(12) {
+            let _ = writeln!(txt, "{:6.2}%  {:6}  {n}", 100.0 * **c as f64 / s.wait.max(1) as f64, c);
+        }
+    }
 }
