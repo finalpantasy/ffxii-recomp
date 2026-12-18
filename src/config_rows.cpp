@@ -1357,7 +1357,8 @@ bool PatchMainRecords() {
   int at[3];
   for (int i = 0; i < 3; i++) {
     const uint64_t r = lists[i];
-    const uint16_t n = r ? count(r) : 28;
+    if (!r) return false;
+    const uint16_t n = count(r);
     at[i] = -1;
     if (n > 30) return false;  // each list moves to a heap copy with room for 40
     for (int k = 0; k < n; k++) {

@@ -46,6 +46,10 @@
 #include "x86/lifted.h"
 #include "x86/runtime.h"
 
+namespace recomp {
+uint64_t HeapAllocProcess(uint64_t size, bool zero);
+}
+
 namespace ffxii::retail_fixes {
 namespace {
 
@@ -88,6 +92,8 @@ constexpr int kRecords = 40;
 constexpr uint64_t kAugments = 0x2EBF040;  // -> {+8 u16 stride, +0xC handle}
 
 recomp::GuestFn g_orig_stats = nullptr, g_orig_load = nullptr;
+std::atomic<bool> g_refresh{false};
+uint64_t g_scratch = 0;
 
 bool HasAugment(uint64_t rec, int id) {
   return ((Rd<uint8_t>(rec + 0x68 + id / 8) | Rd<uint8_t>(rec + 0x78 + id / 8)) >> (id % 8)) & 1;
@@ -175,11 +181,33 @@ void StatsHook(recomp::Ctx& c) {
 // the game stored, so work it out again.
 void LoadHook(recomp::Ctx& c) {
   g_orig_load(c);
-  if (!g_enabled.load(std::memory_order_relaxed)) return;
+  if (!g_enabled.load(std::memory_order_relaxed)) {
+    g_refresh = true;  // a save made with the fixes on holds the fixed number
+    return;
+  }
   for (int i = 0; i < kRecords; ++i) {
     const uint64_t rec = kParty + i * kRecord;
     if (Rd<uint8_t>(rec + 5) == 0 && Rd<uint32_t>(rec + 0x24)) ShowRealEvade(c, rec, rec + 0x24);
   }
+}
+
+// Switching the fixes rewrites every party member's shown Evade on the next
+// field frame: 0x2FEF30 builds into a scratch block (StatsHook decides retail
+// or fixed), and only byte +0x11 is copied, so no other cached stat moves.
+
+void RefreshEvade(recomp::Ctx& c) {
+  if (!g_refresh.exchange(false) || !g_orig_stats) return;
+  if (!g_scratch) g_scratch = recomp::HeapAllocProcess(0x40, true);
+  if (!g_scratch) return;
+  int n = 0;
+  for (int i = 0; i < kRecords; ++i) {
+    const uint64_t rec = kParty + i * kRecord;
+    if (Rd<uint8_t>(rec + 5) != 0 || !Rd<uint32_t>(rec + 0x24)) continue;
+    Call(c, 0x2FEF30, {rec, g_scratch, rec + 0x50});
+    Wr<uint8_t>(rec + 0x24 + 0x11, Rd<uint8_t>(g_scratch + 0x11));
+    ++n;
+  }
+  std::fprintf(stderr, "[retail-fixes] shown Evade rebuilt for %d members\n", n);
 }
 
 // --- hp-bar --------------------------------------------------------------------
@@ -189,9 +217,12 @@ recomp::GuestFn g_orig_bar = nullptr;
 
 // 0x2C8310(?, actor, shown, ...): draws one bar. 0x320640(actor, 0, 0) is its HP.
 void BarHook(recomp::Ctx& c) {
-  if (!g_enabled.load(std::memory_order_relaxed)) {
+  RefreshEvade(c);
+  // A shown value of 0 is an empty bar; without this a KO'd member drawn after a
+  // living one under 4% would get that member's sliver.
+  if (!g_enabled.load(std::memory_order_relaxed) || !uint16_t(c.r8)) {
     Wr<uint8_t>(kBarImages, kBarEmpty);
-  } else if (uint16_t(c.r8)) {
+  } else {
     const bool alive = int32_t(Call(c, 0x320640, {c.rdx, 0, 0})) > 0;
     Wr<uint8_t>(kBarImages, alive ? kBarSliver : kBarEmpty);
   }
@@ -244,7 +275,7 @@ void ReadHook(recomp::Ctx& c) {
   const uint64_t size = reader->entry ? guest::At<guest::VbfEntry>(reader->entry)->size : 0;
   g_orig_read(c);
   const uint64_t got = uint32_t(c.rax);
-  if (!g_enabled.load(std::memory_order_relaxed)) return;
+  if (!g_enabled.load(std::memory_order_relaxed) || got > size) return;
   for (const Typo& t : kTypos) {
     if (size != t.size || t.offset < pos || t.offset + t.len > pos + got) continue;
     uint8_t* p = recomp::g_guest_base + dst + (t.offset - pos);
@@ -268,7 +299,9 @@ const Fix* List(int* count) {
 bool Enabled() { return g_enabled.load(); }
 
 void SetEnabled(bool on) {
-  if (g_enabled.exchange(on) != on) std::fprintf(stderr, "[retail-fixes] %s\n", on ? "on" : "off");
+  if (g_enabled.exchange(on) == on) return;
+  std::fprintf(stderr, "[retail-fixes] %s\n", on ? "on" : "off");
+  g_refresh = true;
 }
 
 void Install() {
