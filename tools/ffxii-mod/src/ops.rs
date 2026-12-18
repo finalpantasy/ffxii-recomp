@@ -24,24 +24,24 @@ impl Ctx {
     pub fn game_mut(&mut self) -> Result<&mut Game, String> {
         self.game()
     }
-    fn data(&mut self) -> Result<&crate::gamedata::Data, String> {
+    pub(crate) fn data(&mut self) -> Result<&crate::gamedata::Data, String> {
         if self.data.is_none() {
             let d = crate::gamedata::Data::load(self.game()?)?;
             self.data = Some(d);
         }
         Ok(self.data.as_ref().unwrap())
     }
-    fn game_data(&mut self) -> Result<(&mut Game, &crate::gamedata::Data), String> {
+    pub(crate) fn game_data(&mut self) -> Result<(&mut Game, &crate::gamedata::Data), String> {
         self.data()?;
         Ok((self.game.as_mut().unwrap(), self.data.as_ref().unwrap()))
     }
-    fn game(&mut self) -> Result<&mut Game, String> {
+    pub(crate) fn game(&mut self) -> Result<&mut Game, String> {
         if self.game.is_none() {
             self.game = Some(Game::open(&self.vbf_path)?);
         }
         Ok(self.game.as_mut().unwrap())
     }
-    fn mods(&self) -> Result<Mods, String> {
+    pub(crate) fn mods(&self) -> Result<Mods, String> {
         Mods::locate(self.mods_arg.as_deref(), &self.vbf_path)
     }
 }
@@ -97,6 +97,9 @@ pub fn catalog() -> Vec<(&'static str, &'static str, Value)> {
         ("balance", "Global balance multipliers in a mod, as percentages (100 = unchanged): enemy_hp, enemy_strength, xp, lp (a runtime Luau script, also adjustable in the launcher and in-game Mods menu) and prices (operation patches on shop prices). Omitted values keep the mod's current ones; show: true only reads them.", s(json!({"mod": str_("mod id"), "show": json!({"type": "boolean"}), "enemy_hp": json!({"type": "integer"}), "enemy_strength": json!({"type": "integer"}), "xp": json!({"type": "integer"}), "lp": json!({"type": "integer"}), "prices": json!({"type": "integer"})}), &["mod"])),
         ("archive_find", "Search the archive for a byte pattern (research: where does the game keep this data?). Returns file and offset of each hit.", s(json!({"hex": str_("bytes as hex, spaces allowed"), "glob": str_("archive path glob (default ps2data/image/ff12/*)"), "limit": json!({"type": "integer"})}), &["hex"])),
     ]
+    .into_iter()
+    .chain(crate::tools::catalog())
+    .collect()
 }
 
 pub fn call(ctx: &mut Ctx, op: &str, a: &Value) -> Result<Value, String> {
@@ -569,7 +572,7 @@ pub fn call(ctx: &mut Ctx, op: &str, a: &Value) -> Result<Value, String> {
             }
             Ok(json!({"pattern": hex, "glob": glob, "files_searched": names.len(), "hits": hits}))
         }
-        _ => Err(format!("unknown operation '{op}' (see `ffxii-mod ops`)")),
+        _ => crate::tools::call(ctx, op, a).unwrap_or_else(|| Err(format!("unknown operation '{op}' (see `ffxii-mod ops`)"))),
     }
 }
 

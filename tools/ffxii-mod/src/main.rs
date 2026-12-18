@@ -35,6 +35,7 @@ mod modfs;
 mod ops;
 mod rando;
 mod shops;
+mod tools;
 #[cfg(test)]
 mod tests;
 
