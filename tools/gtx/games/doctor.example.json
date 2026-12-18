@@ -1,0 +1,13 @@
+{"name": "my-game", "root": "D:/games/my-game",
+ "doctor": {
+  "root": "D:/games/my-game",
+  "checks": {
+   "hooks-audit": {"hooks": "build/hooks.json", "catalog": "docs/hookpoints.tsv"},
+   "modlint": {"paths": ["mods"], "strict": false},
+   "importwatch": {"exe": "bin/game.exe", "handlers": "docs/handlers.txt", "log": "logs/run.log"},
+   "lifter-diff": {"old": "lift/previous", "new": "lift/current"},
+   "evscript": {"dirs": ["extracted/scripts"], "ops": "docs/opcodes.json"},
+   "symbols": {"sources": [{"kind": "ghidra", "path": "docs/ghidra-symbols.csv", "offset": 0}]},
+   "tests": {"workspace": "tools", "target_dir": "D:/build/my-game-tests"}
+  }
+ }}

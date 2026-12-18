@@ -1,0 +1,11 @@
+{
+  "game": "toy",
+  "note": "Minimal example of an adapter table for another game's script VM (for example FF9). One-byte opcodes, absolute jump targets.",
+  "opcodes": [
+    {"op": 0, "name": "NOP",  "size": 0, "kind": "none", "flow": "next"},
+    {"op": 1, "name": "PUSH", "size": 1, "kind": "imm",  "flow": "next", "pushes": 1, "conf": "guess"},
+    {"op": 2, "name": "JMP",  "size": 2, "kind": "abs",  "flow": "jump"},
+    {"op": 3, "name": "JZ",   "size": 2, "kind": "abs",  "flow": "cond", "pops": 1},
+    {"op": 4, "name": "RET",  "size": 0, "kind": "none", "flow": "ret"}
+  ]
+}

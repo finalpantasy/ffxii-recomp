@@ -1,0 +1,16 @@
+{
+  "name": "ffxii",
+  "assetlab": {
+    "game_dir": "E:/SteamLibrary/steamapps/common/FINAL FANTASY XII THE ZODIAC AGE",
+    "converters": [
+      {"ext": ".ebp", "name": "ff12-text (builtin, JSON)", "builtin": "ff12-text"},
+      {"ext": ".bin", "name": "ff12-text (builtin, JSON)", "builtin": "ff12-text"},
+      {"ext": ".txt", "name": "plain-text (builtin)", "builtin": "plain-text"},
+      {"ext": ".json", "name": "plain-text (builtin)", "builtin": "plain-text"},
+      {"ext": ".dds.phyre", "name": "phyre-tex (builtin, PNG)", "builtin": "phyre-tex"},
+      {"ext": ".dae.phyre", "name": "phyre-model (glb)",
+       "to": ["A:/AI/ffxii-win/cargo-target-gtx-assetconv/release/phyre-model.exe", "export", "{in}", "{out}"], "to_ext": ".glb",
+       "from": ["A:/AI/ffxii-win/cargo-target-gtx-assetconv/release/phyre-model.exe", "import", "{template}", "{in}", "{out}"]}
+    ]
+  }
+}

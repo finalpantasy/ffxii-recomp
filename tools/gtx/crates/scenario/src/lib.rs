@@ -77,17 +77,25 @@ fn execute(file: &Path, sc: &spec::Scenario, out: &Path) -> i32 {
     let mut ev = Evidence::default();
     let mut launch_error = None;
     let mut ran = 0.0;
+    let mut perf = serde_json::Value::Null;
     match started {
         Err(e) => launch_error = Some(e),
         Ok(note) => {
             notes.push(note);
             let t0 = Instant::now();
             let limit = Duration::from_secs(sc.secs);
+            let mut monitor: Option<gtx_core::load::Monitor> = None;
             loop {
                 let p = drv.poll();
                 let t = t0.elapsed().as_secs_f64();
                 if let Some(f) = p.frames {
                     ev.samples.push(Sample { t, frames: f });
+                }
+                if monitor.is_none() {
+                    monitor = drv.pid().map(gtx_core::load::Monitor::new);
+                }
+                if let Some(m) = monitor.as_mut() {
+                    m.tick(p.frames);
                 }
                 if p.exit_code.is_some() {
                     ev.exit_code = p.exit_code;
@@ -102,6 +110,10 @@ fn execute(file: &Path, sc: &spec::Scenario, out: &Path) -> i32 {
                 std::thread::sleep(Duration::from_millis(1000));
             }
             ran = t0.elapsed().as_secs_f64();
+            // CPU per frame comes from the last 25 s, past the boot and load.
+            if let Some(m) = &monitor {
+                perf = m.summary(25.0);
+            }
             // End-of-run collection while the game still answers.
             for (id, c) in &sc.checks {
                 if let spec::Check::Probe { lua, cmd, .. } = c {
@@ -143,7 +155,7 @@ fn execute(file: &Path, sc: &spec::Scenario, out: &Path) -> i32 {
     let report = json!({
         "tool": "scenario", "ok": ok, "scenario": sc.name, "driver": sc.driver,
         "secs_requested": sc.secs, "secs_run": (ran * 10.0).round() / 10.0,
-        "evidence": out.display().to_string(), "notes": notes,
+        "evidence": out.display().to_string(), "notes": notes, "perf": perf,
         "checks": results.iter().map(|r| r.to_json()).collect::<Vec<_>>(),
         "passed": results.iter().filter(|r| r.pass).count(), "failed": results.iter().filter(|r| !r.pass).count(),
     });

@@ -51,7 +51,7 @@ before placing the waitable wait (design step 3).
   paces the frame.
 - **Path B, windowed or borderless (or VSync off)**:
   1. 0x62368A-0x6236A4: interval = 1/60 (0x9010A0), or 1.001/60 (0x900378) when the refresh is not a multiple of 10.
-     Then xmm6 = r14 * interval. `FpsHook` at 0x62369C divides it by k (frame_rate.cpp:1376).
+     Then xmm6 = r14 * interval. The FPS hook at 0x62369C divides it by k (frame_rate.cpp:1376).
   2. 0x6236C0: `timeBeginPeriod([0x2CF2540])` (import 0x8C2A98), once, latched in 0x2CF2544. The HLE accepts and does
      nothing (kernel32.cpp:1353). The host is already at 1 ms from `timeBeginPeriod(1)` plus
      `PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION` (platform_win.cpp:27-35). `timeGetDevCaps` reports

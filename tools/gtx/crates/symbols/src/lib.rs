@@ -115,11 +115,24 @@ impl Store {
 }
 
 /// Distinct real (non-auto, non-empty) names with the sources that gave them.
+/// Real names at one address. `a|b` lists aliases, and a short name (`memcpy`) is the same name as its
+/// qualified form (`X.DLL::memcpy`), so neither counts as a conflict.
 pub fn names_of(es: &[&Entry]) -> BTreeMap<String, BTreeSet<String>> {
     let mut m: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for e in es {
-        if !e.name.is_empty() && !is_auto(&e.name) {
-            m.entry(e.name.clone()).or_default().insert(e.source.clone());
+        for n in e.name.split('|').filter(|n| !n.is_empty() && !is_auto(n)) {
+            m.entry(n.to_string()).or_default().insert(e.source.clone());
+        }
+    }
+    let short: Vec<String> = m
+        .keys()
+        .filter(|n| m.keys().any(|q| q.ends_with(&format!("::{n}"))))
+        .cloned()
+        .collect();
+    for n in short {
+        let from = m.remove(&n).unwrap_or_default();
+        if let Some((_, sources)) = m.iter_mut().find(|(q, _)| q.ends_with(&format!("::{n}"))) {
+            sources.extend(from);
         }
     }
     m
@@ -695,6 +708,15 @@ mod tests {
         assert_eq!(best_name(&es).unwrap().0, "alpha");
         let only: Vec<&Entry> = vec![&a, &b];
         assert_eq!(names_of(&only).len(), 1);
+    }
+
+    #[test]
+    fn aliases_and_qualified_names_are_one_name() {
+        let a = Entry::new(0x200, "X.DLL::memcpy", "functions", "f", "function", 70);
+        let b = Entry::new(0x200, "X.DLL::memcpy|memcpy", "hookpoints", "h", "label", 60);
+        assert_eq!(names_of(&[&a, &b]).len(), 1);
+        let c = Entry::new(0x200, "memset", "doc", "d", "label", 50);
+        assert_eq!(names_of(&[&a, &c]).len(), 2);
     }
 
     #[test]

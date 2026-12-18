@@ -20,7 +20,14 @@ gtx-lifter-diff = { path = "crates/lifter-diff" }
 gtx-oracle-fuzz = { path = "crates/oracle-fuzz" }
 gtx-symbols = { path = "crates/symbols" }
 gtx-importwatch = { path = "crates/importwatch" }
+gtx-recompkit = { path = "crates/recompkit" }
 gtx-framegraph = { path = "crates/framegraph" }
+gtx-farm = { path = "crates/farm" }
+gtx-inspector = { path = "crates/inspector" }
+gtx-assetlab = { path = "crates/assetlab" }
+gtx-perflab = { path = "crates/perflab" }
+gtx-evscript = { path = "crates/evscript" }
+gtx-doctor = { path = "crates/doctor" }
 
 [profile.release]
 opt-level = 3
