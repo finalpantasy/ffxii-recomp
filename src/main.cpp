@@ -14,6 +14,7 @@
 #include "overrides.h"
 #include "quickstart.h"
 #include "retail_fixes.h"
+#include "audio_options.h"
 #include "button_icons.h"
 #include "config_rows.h"
 #include "mods_menu.h"
@@ -89,6 +90,8 @@ void Usage() {
                "  --launcher        show the launcher window (also when started with no arguments)\n"
                "  --play            start at once with the saved settings and game folder\n"
                "  --retail-fixes on|off  fixes for bugs of the original game (Config > Bug Fixes); --no-retail-fixes = off\n"
+               "  --speakers LAYOUT  auto (the device), stereo, 5.1, 7.1 or headphones (3D sound on headphones)\n"
+               "  --night-mode on|off  quieter loud sounds, louder quiet ones\n"
                "  --button-icons SET  controller button pictures: xbox, playstation or nintendo (Config > Button Icons)\n"
                "  --quick           skip the boot movies and go straight from the title into the newest save\n"
                "  --map HEX[:ENT]   with --quick, load that save into map HEX at entrance ENT (e.g. 1BF:2)\n"
@@ -285,6 +288,21 @@ int main(int argc, char** argv) {
         return 2;
       }
       SetSwitch("FFXII_RETAIL_FIXES", v == "on" || v == "1" ? "1" : "0");
+    } else if (arg == "--speakers" && i + 1 < argc) {
+      // src/audio_options.cpp, over the saved choice.
+      const std::string v = argv[++i];
+      if (ffxii::audio_options::FromName(v.c_str()) < 0) {
+        std::cerr << "--speakers takes auto, stereo, 5.1, 7.1 or headphones\n";
+        return 2;
+      }
+      SetSwitch("FFXII_SPEAKERS", v);
+    } else if (arg == "--night-mode" && i + 1 < argc) {
+      const std::string v = argv[++i];
+      if (v != "on" && v != "off" && v != "1" && v != "0") {
+        std::cerr << "--night-mode takes on or off\n";
+        return 2;
+      }
+      SetSwitch("FFXII_NIGHT_MODE", v == "on" || v == "1" ? "1" : "0");
     } else if (arg == "--button-icons" && i + 1 < argc) {
       // Config > Button Icons (src/button_icons.cpp), over the saved choice.
       const std::string v = argv[++i];
@@ -455,6 +473,7 @@ int main(int argc, char** argv) {
     ffxii::overrides::Install();
     ffxii::retail_fixes::Install();
     ffxii::button_icons::Install();
+    ffxii::audio_options::Install();
     ffxii::quickstart::Install();
     ffxii::render_scale::Install();
     ffxii::config_rows::Install();

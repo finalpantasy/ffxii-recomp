@@ -46,6 +46,11 @@ add_executable(movie_channel_map_test audio/movie_channel_map_test.cpp)
 target_compile_features(movie_channel_map_test PRIVATE cxx_std_20)
 add_test(NAME movie_channel_map COMMAND movie_channel_map_test)
 
+# Headphone rendering and night mode (no game files needed).
+add_executable(output_dsp_test audio/output_dsp_test.cpp)
+target_compile_features(output_dsp_test PRIVATE cxx_std_20)
+add_test(NAME output_dsp COMMAND output_dsp_test)
+
 add_executable(settings_test tests/settings_test.cpp src/settings.cpp)
 target_include_directories(settings_test PRIVATE src)
 target_compile_features(settings_test PRIVATE cxx_std_20)
@@ -174,7 +179,7 @@ if(EXISTS "${FFXII_GENERATED_DIR}/table.cpp")
     file(GLOB _ffxii_gen "${FFXII_GENERATED_DIR}/gen_*.cpp")
     set_source_files_properties(${_ffxii_gen} TARGET_DIRECTORY ffxii_lifted
         PROPERTIES COMPILE_OPTIONS "-fno-slp-vectorize")
-    add_executable(ffxii_recomp src/main.cpp src/support.cpp src/native_mods.cpp src/dev_server.cpp src/launcher.cpp ${FFXII_LAB_SOURCES})
+    add_executable(ffxii_recomp src/main.cpp src/support.cpp src/native_mods.cpp src/dev_server.cpp src/launcher.cpp src/audio_options.cpp ${FFXII_LAB_SOURCES})
     add_dependencies(ffxii_recomp ffxii_modlab)
     target_include_directories(ffxii_recomp PRIVATE include)
     target_link_libraries(ffxii_recomp PRIVATE ffxii_lifted ZLIB::ZLIB recomp_win32 recomp_ucrt recomp_dinput8 recomp_xinput recomp_dbghelp recomp_steam recomp_dxgi recomp_d3d11 recomp_d3dcompiler ffxii_luau_mods)
