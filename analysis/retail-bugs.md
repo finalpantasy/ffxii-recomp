@@ -54,6 +54,7 @@ All on by default. Config > Bug Fixes turns all of them on or off while playing 
 - Switching Bug Fixes, or loading a save while they are off, rebuilds each member's shown Evade on the next field frame: 0x2FEF30 builds into a scratch block and only byte +0x11 is copied, so no other cached stat changes (`[retail-fixes] shown Evade rebuilt`). Checked on save 029: off shows the original game's numbers (65, 21), on shows the fixed ones (63, 34).
 - hp-bar: a shown value of 0 always gets the empty image, so a KO'd member drawn after a living one under 4% no longer inherits its sliver.
 - text: a read that reports more bytes than the file holds is ignored.
+- equip-preview: the ten gear augments are looked up once per stats build, the license table once and each license type once, so a full sweep of every gear item in five slots takes about a second (0 differences, also with all licenses learned).
 
 ## Fixed in the lifter manifest (always on)
 

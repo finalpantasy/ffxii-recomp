@@ -45,3 +45,8 @@ in the sheet's glyph style.
 
 Test screen: main menu > Licenses > a board ("Toggle Board" and "Toggle Zoom" prompts).
 Not done: higher-resolution button art (needs a larger texture through the D3D create path).
+
+## Safety (2026-12-17)
+
+- Switching writes only to the sheet buffer the read hook checked (`g_sheet`); a pointer left after the game frees the file is not written through.
+- When the built pictures could not be placed (another mod filled their space), every set shows the Xbox pictures, because the PlayStation pieces were never moved to palette 15.

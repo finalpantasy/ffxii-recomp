@@ -32,6 +32,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <optional>
 #include <string>
 
 #if defined(_WIN32)
@@ -123,22 +124,43 @@ bool OtherAugment(recomp::Ctx& c, uint64_t rec, int id) {
   if (id < 64)
     if (const uint64_t cls = TableRow(c, 0x2EBF130, Rd<uint8_t>(rec + 4)))
       if ((Rd<uint32_t>(cls + 0x50 + 4 * (id / 32)) >> (id % 32)) & 1) return true;
+  // The table is looked up once and each license type asked once: this runs for
+  // every highlighted item in the Equip list and shops.
+  const uint64_t first = TableRow(c, 0x2EBF038, 0);
+  if (!first) return false;
+  const uint64_t stride = Rd<uint16_t>(Rd<uint64_t>(0x2EBF038) + 8);
+  int8_t kind[256];
+  std::memset(kind, -1, sizeof kind);
   for (uint32_t i = 0; i < 0x169; ++i) {
     if (!((Rd<uint8_t>(rec + 0x194 + i / 8) >> (i % 8)) & 1)) continue;
-    const uint64_t row = TableRow(c, 0x2EBF038, i);
-    if (!row || uint32_t(Call(c, 0x323890, {Rd<uint8_t>(row + 5)})) != 2) continue;
+    const uint64_t row = first + stride * i;
+    const uint8_t type = Rd<uint8_t>(row + 5);
+    if (kind[type] < 0) kind[type] = int8_t(uint32_t(Call(c, 0x323890, {type})) == 2);
+    if (!kind[type]) continue;
     for (int k = 0; k < 8; ++k)
       if (Rd<uint16_t>(row + 8 + 2 * k) == id) return true;
   }
   return false;
 }
 
-// Augment `id` with the gear at `equip` (five item ids) instead of the worn gear.
-bool PreviewAugment(recomp::Ctx& c, uint64_t rec, uint64_t equip, int id) {
+// The augments of the worn gear and of the previewed gear at `equip` (five item
+// ids each), looked up once per stats build.
+struct GearAugments {
+  int worn[5], preview[5];
+  GearAugments(recomp::Ctx& c, uint64_t rec, uint64_t equip) {
+    for (int k = 0; k < 5; ++k) {
+      worn[k] = GearAugment(c, Rd<uint16_t>(rec + 0x50 + 2 * k));
+      preview[k] = GearAugment(c, Rd<uint16_t>(equip + 2 * k));
+    }
+  }
+};
+
+// Augment `id` with the previewed gear instead of the worn gear.
+bool PreviewAugment(recomp::Ctx& c, uint64_t rec, const GearAugments& g, int id) {
   bool worn = false, preview = false;
   for (int k = 0; k < 5; ++k) {
-    worn |= GearAugment(c, Rd<uint16_t>(rec + 0x50 + 2 * k)) == id;
-    preview |= GearAugment(c, Rd<uint16_t>(equip + 2 * k)) == id;
+    worn |= g.worn[k] == id;
+    preview |= g.preview[k] == id;
   }
   if (preview) return true;
   if (!HasAugment(rec, id)) return false;
@@ -148,7 +170,12 @@ bool PreviewAugment(recomp::Ctx& c, uint64_t rec, uint64_t equip, int id) {
 // The same steps as 0x389370 and 0x3896B0. `equip` is previewed gear, or 0 for
 // the worn gear.
 void ShowRealEvade(recomp::Ctx& c, uint64_t rec, uint64_t stats, uint64_t equip = 0) {
-  auto has = [&](int id) { return equip ? PreviewAugment(c, rec, equip, id) : HasAugment(rec, id); };
+  std::optional<GearAugments> gear;
+  auto has = [&](int id) {
+    if (!equip) return HasAugment(rec, id);
+    if (!gear) gear.emplace(c, rec, equip);
+    return PreviewAugment(c, rec, *gear, id);
+  };
   int parry = Rd<uint8_t>(stats + 0xD), shield = Rd<uint8_t>(stats + 0xF);
   const int weapon = Rd<uint8_t>(stats + 0xE);
   // 0x2F8E90 tells guests and summons (classes 0x1B to 0x27) from the six leads.

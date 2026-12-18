@@ -43,6 +43,7 @@ constexpr int kStride = 512;
 
 std::atomic<int> g_set{kXbox};
 std::atomic<uint64_t> g_painted{0};  // guest address of the file buffer that holds our pictures
+std::atomic<uint64_t> g_sheet{0};    // guest address of the last retail sheet the game read
 
 struct Rect {
   int x, y, w, h;
@@ -308,7 +309,10 @@ void Entry(int set, int k, bool painted, uint8_t e[8]) {
   e[4] = uint8_t(r.w), e[5] = uint8_t(hf), e[6] = uint8_t(hf >> 8), e[7] = kTint[-1 - src];
 }
 
+// Without the built pictures (another mod filled their space) the PlayStation
+// pieces were never moved to palette 15, so every set shows the Xbox pictures.
 void Write(const Sheet& s, int set, bool painted) {
+  if (!painted) set = kXbox;
   for (int k = 0; k < 12; k++) Entry(set, k, painted, s.entry(kSwitched[k]));
 }
 
@@ -316,7 +320,9 @@ void Write(const Sheet& s, int set, bool painted) {
 bool Resident(Sheet& s) {
   uint64_t p;
   std::memcpy(&p, G(kSheetPtr), 8);
-  if (p < kTim + 0x10000) return false;
+  // Only the buffer the read hook checked: a pointer left over after the game
+  // freed the file must not be written through.
+  if (p < kTim + 0x10000 || p - kTim != g_sheet.load()) return false;
   s.file = G(p - kTim);
   return std::memcmp(s.file + kTim, "TIM2", 4) == 0;
 }
@@ -333,11 +339,12 @@ void ReadHook(recomp::Ctx& c) {
   if (pos != 0 || got < kClutEnd) return;
   Sheet s{G(dst)};
   if (!Retail(s)) return;
+  g_sheet.store(dst);
   const bool built = Build(s);
   if (built) g_painted.store(dst);
   Write(s, g_set.load(), built);
   std::fprintf(stderr, "[button-icons] sheet at 0x%llX: %s, %s\n", (unsigned long long)dst,
-               built ? "pictures built" : "no free space, PlayStation/Nintendo shoulders keep Xbox pictures",
+               built ? "pictures built" : "no free space, Xbox pictures only",
                Name(g_set.load()));
 }
 
