@@ -1,7 +1,7 @@
 //! `gtx perflab`: what each setting costs, against a budget, and which defaults suit a machine class.
 //!
 //! ```text
-//! gtx perflab run SWEEP.json --game ADAPTER.json [--out DIR] [--max-load 40] [--wait-load SECS=900]
+//! gtx perflab run SWEEP.json --game ADAPTER.json [--out DIR] [--max-load 40] [--wait-load SECS=900] [--resolution WxH]
 //!                  [--only id,id] [--repeat N] [--resume] [--dry-run]
 //! gtx perflab report RESULTS.json [--budget BUDGET.json] [--cost-metric frame_ms_p50] [--md FILE]
 //! gtx perflab check  RESULTS.json --budget BUDGET.json
@@ -15,6 +15,7 @@ mod stats;
 mod sweep;
 
 use budget::Run;
+use gtx_core::load::{self, Gate, Machine};
 use gtx_core::{flag, opt, positional, usage, Game, FINDINGS, PASS, USAGE};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -32,7 +33,7 @@ fn runs_of(results: &Value) -> Vec<Run> {
         .into_iter()
         .flatten()
         .filter(|r| r["error"].is_null())
-        .map(|r| Run { id: r["id"].as_str().unwrap_or("").into(), settings: r["settings"].clone(), metrics: r["metrics"].clone(), noisy: r["noisy"].as_bool().unwrap_or(false) })
+        .map(|r| Run { id: r["id"].as_str().unwrap_or("").into(), settings: r["settings"].clone(), metrics: r["metrics"].clone(), noisy: r["noisy"].as_bool().unwrap_or(false), reps: r["reps"].as_array().into_iter().flatten().filter(|x| x["noisy"] != true).map(|x| x["metrics"].clone()).collect() })
         .collect()
 }
 
@@ -66,8 +67,13 @@ fn cmd_stats(rest: &[String]) -> Result<i32, String> {
 }
 
 fn cmd_run(rest: &[String]) -> Result<i32, String> {
-    let pos = positional(rest, &["--game", "--out", "--max-load", "--wait-load", "--only", "--repeat"]);
-    let spec = read_json(pos.first().ok_or(HELP)?)?;
+    let pos = positional(rest, &["--game", "--out", "--max-load", "--wait-load", "--only", "--repeat", "--resolution"]);
+    let mut spec = read_json(pos.first().ok_or(HELP)?)?;
+    // --resolution moves the whole sweep to another point, e.g. a GPU-bound one.
+    if let Some(r) = opt(rest, "--resolution") {
+        r.split_once('x').filter(|(w, h)| w.parse::<u32>().is_ok() && h.parse::<u32>().is_ok()).ok_or("--resolution WxH")?;
+        spec["baseline"]["res"] = json!(r);
+    }
     let game = Game::load(rest)?;
     let pf = &game.raw["perflab"];
     let driver = spec["driver"].as_str().or(pf["driver"].as_str()).unwrap_or("ffxii-dev").to_string();
@@ -110,79 +116,98 @@ fn cmd_run(rest: &[String]) -> Result<i32, String> {
         return Ok(PASS);
     }
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
-    let (mut results, mut loads) = (vec![], vec![]);
-    let mut failed = 0;
-    // --resume: keep the runs of an earlier results.json that have metrics, run only the rest.
-    let prior: Vec<Value> = if flag(rest, "--resume") { read_json(&out.join("results.json").display().to_string()).ok().and_then(|d| d["runs"].as_array().cloned()).unwrap_or_default() } else { vec![] };
-    for ((id, settings), ap) in planned.iter().zip(&applied) {
-        if let Some(p) = prior.iter().find(|p| p["id"] == id.as_str() && p["error"].is_null() && p["metrics"].is_object()) {
-            results.push(p.clone());
-            loads.push(p["load_pct_before"].as_f64().unwrap_or(-1.0));
-            loads.push(p["load_pct_after"].as_f64().unwrap_or(-1.0));
-            continue;
+    let mut reps: Vec<Vec<Value>> = planned.iter().map(|_| vec![]).collect();
+    let mut errors: Vec<Option<String>> = planned.iter().map(|_| None).collect();
+    let mut loads = vec![];
+    let path = out.join("results.json");
+    // --resume: keep the repeats of an earlier results.json, run only what is missing.
+    if flag(rest, "--resume") {
+        if let Ok(d) = read_json(&path.display().to_string()) {
+            for (i, (id, _)) in planned.iter().enumerate() {
+                if let Some(p) = d["runs"].as_array().into_iter().flatten().find(|p| p["id"] == id.as_str()) {
+                    reps[i] = p["reps"].as_array().cloned().unwrap_or_default().into_iter().filter(|r| r["noisy"] != true).collect();
+                }
+            }
         }
-        let load0 = match runner::wait_for_load(max_load, wait) {
-            Ok(l) => l,
-            Err(l) => {
-                results.push(json!({"id": id, "settings": settings, "error": format!("machine load {l:.0}% stayed over {max_load:.0}% for {wait} s; not run")}));
-                failed += 1;
+    }
+    let gate = Gate::new(max_load, wait as f64);
+    // Rounds over the whole sweep, so a busy or hot spell falls on every setting alike.
+    for round in 0..repeat {
+        for (i, ((id, settings), ap)) in planned.iter().zip(&applied).enumerate() {
+            if reps[i].len() > round {
                 continue;
             }
-        };
-        eprintln!("perflab: {id} (load {load0:.0}%)");
-        let mut reps = vec![];
-        let mut err = None;
-        let mut load1 = -1.0;
-        for k in 0..repeat {
-            // A run is repeated (up to 3 tries) when other work kept the machine busy afterwards: the game
-            // has stopped by then, so that load is not its own and the frame times are suspect.
+            // A noisy run is tried again (3 tries in all); the last try is kept and marked.
             for attempt in 0..3 {
-                let r = match (&cfg, driver.as_str()) {
-                    (Some(c), _) => runner::run_ffxii(&if repeat > 1 { format!("{id}#{}", k + 1) } else { id.clone() }, settings, &sc, c, ap, &out),
-                    (None, "command") => runner::run_command(&command, ap, &out, id),
-                    (None, d) => Err(format!("unknown driver {d}")),
-                };
-                load1 = runner::cpu_load().unwrap_or(-1.0);
-                let noisy = load1 > max_load || r.as_ref().ok().and_then(|m| m["ext_load_pct"].as_f64()).map_or(false, |e| e > max_load);
-                match r {
-                    Ok(m) if !noisy || attempt == 2 => {
-                        reps.push(m);
+                let before = match gate.wait(&mut Machine) {
+                    Ok(l) => l,
+                    Err(e) => {
+                        errors[i] = Some(e);
                         break;
                     }
-                    Ok(_) => eprintln!("perflab: {id}: machine load {load1:.0}% after the run; repeating"),
+                };
+                eprintln!("perflab: {id} run {} of {repeat} (load {:.0}%)", round + 1, before.unwrap_or(-1.0));
+                let tag = if repeat > 1 { format!("{id}#{}", round + 1) } else { id.clone() };
+                let r = match (&cfg, driver.as_str()) {
+                    (Some(c), _) => runner::run_ffxii(&tag, settings, &sc, c, ap, &out),
+                    (None, "command") => runner::run_command(&command, ap, &out, &tag),
+                    (None, d) => Err(format!("unknown driver {d}")),
+                };
+                let after = gtx_core::load::cpu_load(std::time::Duration::from_secs(3));
+                loads.extend(before.into_iter().chain(after));
+                match r {
+                    Ok(mut m) => {
+                        let ext: Vec<f64> = m["ext_load"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default();
+                        let noisy = load::noisy(&ext, max_load) || after.map_or(false, |l| l > max_load);
+                        if let Some(o) = m.as_object_mut() {
+                            o.remove("ext_load");
+                        }
+                        if noisy && attempt < 2 {
+                            eprintln!("perflab: {id}: noisy run; repeating");
+                            continue;
+                        }
+                        reps[i].push(json!({"metrics": m, "noisy": noisy, "load_pct_before": before, "load_pct_after": after}));
+                        break;
+                    }
                     Err(e) => {
                         // a slow boot on a busy machine ends in a timeout: try again before giving up
                         eprintln!("perflab: {id}: {e}");
-                        err = Some(e);
-                        if attempt == 2 {
-                            break;
-                        }
+                        errors[i] = Some(e);
                     }
                 }
-                let _ = runner::wait_for_load(max_load, wait);
             }
+            // keep partial results on disk
+            std::fs::write(&path, serde_json::to_string_pretty(&json!({"runs": fold(&planned, &reps, &errors)})).unwrap()).ok();
         }
-        let noisy = load1 > max_load || reps.last().and_then(|m| m["ext_load_pct"].as_f64()).map_or(false, |e| e > max_load);
-        loads.push(load0);
-        loads.push(load1);
-        if reps.is_empty() {
-            failed += 1;
-            results.push(json!({"id": id, "settings": settings, "error": err.unwrap_or_default(), "load_pct_before": load0, "load_pct_after": load1}));
-        } else {
-            results.push(json!({"id": id, "settings": settings, "metrics": runner::median_metrics(&reps), "repeats": reps.len(), "load_pct_before": load0, "load_pct_after": load1, "noisy": noisy, "evidence": out.join(id.replace('=', "_")).display().to_string()}));
-        }
-        // keep partial results on disk
-        std::fs::write(out.join("results.json"), serde_json::to_string_pretty(&json!({"runs": results})).unwrap()).ok();
     }
+    let results = fold(&planned, &reps, &errors);
+    let failed = results.iter().filter(|r| !r["error"].is_null()).count();
     let known: Vec<f64> = loads.iter().copied().filter(|l| *l >= 0.0).collect();
     let doc = json!({
         "tool": "perflab", "game": game.name, "driver": driver, "spec": spec, "baseline": baseline,
         "machine": {"max_load_gate_pct": max_load, "load_pct_min": known.iter().cloned().fold(f64::INFINITY, f64::min), "load_pct_max": known.iter().cloned().fold(0.0, f64::max)},
         "runs": results,
     });
-    std::fs::write(out.join("results.json"), serde_json::to_string_pretty(&doc).unwrap()).map_err(|e| e.to_string())?;
+    std::fs::write(&path, serde_json::to_string_pretty(&doc).unwrap()).map_err(|e| e.to_string())?;
     println!("{}", serde_json::to_string_pretty(&json!({"tool": "perflab", "ok": failed == 0, "results": out.join("results.json").display().to_string(), "runs": planned.len(), "failed": failed})).unwrap());
     Ok(if failed == 0 { PASS } else { FINDINGS })
+}
+
+/// One record per planned run: medians over its clean repeats (all of them when none is clean).
+fn fold(planned: &[(String, Value)], reps: &[Vec<Value>], errors: &[Option<String>]) -> Vec<Value> {
+    planned
+        .iter()
+        .enumerate()
+        .map(|(i, (id, settings))| {
+            if reps[i].is_empty() {
+                return json!({"id": id, "settings": settings, "error": errors[i].clone().unwrap_or_else(|| "not run".into())});
+            }
+            let clean: Vec<Value> = reps[i].iter().filter(|r| r["noisy"] != true).map(|r| r["metrics"].clone()).collect();
+            let all: Vec<Value> = reps[i].iter().map(|r| r["metrics"].clone()).collect();
+            let used = if clean.is_empty() { &all } else { &clean };
+            json!({"id": id, "settings": settings, "metrics": runner::median_metrics(used), "noisy": clean.is_empty(), "clean_repeats": clean.len(), "repeats": reps[i].len(), "reps": reps[i]})
+        })
+        .collect()
 }
 
 fn md(doc: &Value, costs: &[Value], recs: &[Value], verdicts: &[budget::Verdict], metric: &str) -> String {
@@ -194,10 +219,24 @@ fn md(doc: &Value, costs: &[Value], recs: &[Value], verdicts: &[budget::Verdict]
         doc["machine"]["load_pct_max"].as_f64().unwrap_or(-1.0),
         doc["machine"]["max_load_gate_pct"].as_f64().unwrap_or(0.0)
     );
-    s += "| setting | value | cost ms | frame ms p50 | p95 | fps | busiest thread % | mem MB | note |\n|---|---|---|---|---|---|---|---|---|\n";
+    s += "| setting | value | cost ms | spread ms | game CPU ms/frame | frame ms p50 | p95 | fps | GPU % | mem MB | note |\n|---|---|---|---|---|---|---|---|---|---|---|\n";
     for c in costs {
-        let note = if c["status"].is_string() { "not measured".to_string() } else if c["noisy"] == true { "noisy: other load after the run".into() } else if c["at_cap"] == true { "at cap: cost is a lower bound".into() } else if c["baseline"] == true { "baseline".into() } else { String::new() };
-        s += &format!("| {} | {} | {} | {} | {} | {} | {} | {} | {} |\n", c["axis"].as_str().unwrap_or(""), sweep::show(&c["value"]), f(&c["cost_ms"], 2), f(&c["frame_ms_p50"], 2), f(&c["frame_ms_p95"], 2), f(&c["fps_mean"], 1), f(&c["cpu_t1_pct"], 0), f(&c["mem_mb"], 0), note);
+        let note = if c["status"].is_string() {
+            "not measured".to_string()
+        } else if c["noisy"] == true {
+            "noisy: not judged".into()
+        } else if c["baseline"] == true {
+            "baseline".into()
+        } else if c["at_cap"] == true {
+            "at cap: cost is a lower bound".into()
+        } else if c["resolved"] == true {
+            "beyond the spread".into()
+        } else if c["resolved"] == false {
+            format!("within noise: cost at most {} ms either way", f(&c["bound_ms"], 2))
+        } else {
+            "one run: spread unknown".into()
+        };
+        s += &format!("| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n", c["axis"].as_str().unwrap_or(""), sweep::show(&c["value"]), f(&c["cost_ms"], 2), f(&c["noise_ms"], 2), f(&c["main_ms_per_frame"], 2), f(&c["frame_ms_p50"], 2), f(&c["frame_ms_p95"], 2), f(&c["fps_mean"], 1), f(&c["gpu_util_pct"], 0), f(&c["mem_mb"], 0), note);
     }
     if !recs.is_empty() {
         s += "\n## Suggested defaults per machine class\n\nModel: predicted frame ms = slowdown x (baseline + sum of costs); slowdown is an assumption, not measured.\n\n";

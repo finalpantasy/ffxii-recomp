@@ -18,6 +18,8 @@ pub struct Run {
     pub settings: Value,
     pub metrics: Value,
     pub noisy: bool,
+    /// Metrics of each clean repeat (empty when the run was not repeated or predates repeats).
+    pub reps: Vec<Value>,
 }
 
 pub fn same(a: &Value, b: &Value) -> bool {
@@ -97,6 +99,10 @@ pub fn evaluate(budget: &Value, runs: &[Run], baseline: &Value) -> Vec<Verdict> 
             }
         }
         for (run, value, note) in targets {
+            if runs.iter().any(|r| r.id == run && r.noisy) {
+                out.push(Verdict { id: id.clone(), run, metric: metric.clone(), value, limit: limit.clone(), pass: true, note: "noisy run: not judged".into() });
+                continue;
+            }
             let (pass, note) = match value {
                 None if optional => (true, "not measured (optional)".to_string()),
                 None => (false, if note.is_empty() { "metric missing".into() } else { note }),
@@ -115,7 +121,7 @@ pub fn evaluate(budget: &Value, runs: &[Run], baseline: &Value) -> Vec<Verdict> 
 mod tests {
     use super::*;
     fn run(id: &str, s: Value, m: Value) -> Run {
-        Run { id: id.into(), settings: s, metrics: m, noisy: false }
+        Run { id: id.into(), settings: s, metrics: m, noisy: false, reps: vec![] }
     }
     fn runs() -> (Vec<Run>, Value) {
         let base = json!({"fps": 240, "shadow_scale": 1.0});

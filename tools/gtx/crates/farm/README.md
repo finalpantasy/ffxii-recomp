@@ -7,7 +7,7 @@ each run against its baseline and writes one morning page (HTML and markdown).
 gtx farm gen-story MAPSTAGES.tsv --template SCENARIO.json --out DIR [--secs 90] [--only 100,105] [--game ADAPTER.json]
 gtx farm check SUITE.json
 gtx farm run SUITE.json [--game ADAPTER.json] [--store DIR] [--build TAG] [--budget 3600] [--max-load 60]
-                        [--load-wait 120] [--only a,b] [--limit N] [--yellow-pct 10] [--red-pct 30] [--report-dir DIR]
+                        [--load-wait 120] [--repeat N] [--only a,b] [--limit N] [--yellow-pct 10] [--red-pct 30] [--report-dir DIR]
 gtx farm report SUITE.json | --store DIR [--run ID]     re-render a page from stored data
 gtx farm baseline --store DIR RUN_ID                    pin a run as the baseline (default: newest run that passed that stage)
 gtx farm runs --store DIR
@@ -21,19 +21,28 @@ Exit 0 = no red stage, 1 = at least one red stage, 2 = bad usage or suite.
   `gtx scenario run FILE --game ADAPTER --out STORE/evidence/RUN/STAGE`, so any game with a scenario
   driver (FFXII dev port, `driver: command` for Spira and GAW) uses the same farm. Spira/GAW write their
   own suite file (`examples/spira-suite.json` shows the shape) and adapter.
-- **Budget and load.** Stages run in suite order, never in parallel. Before each stage the farm needs
-  `secs + 60` s left in `--budget`, else the stage and the rest are `skipped` (yellow). The machine CPU load
-  (Windows `GetSystemTimes`) must be at or under `--max-load`; the farm waits up to `--load-wait` s for it
-  to drop, then skips the stage. Each game is limited to the scenario's `secs` (at most 600), launched
-  hidden, muted and BelowNormal by the scenario driver, and killed only by the PID it started. The farm
-  itself kills only its own `gtx scenario` child, on a timeout of `secs + 240`.
+- **Budget.** Stages run one at a time; `--repeat N` runs N rounds over the whole suite so a busy spell
+  falls on every stage alike. Before each run the farm needs `secs + 60` s left in `--budget`, else it is
+  skipped. Each game is limited to the scenario's `secs` (at most 600), launched hidden, muted and BelowNormal
+  by the scenario driver, and killed only by the PID it started. The farm itself kills only its own
+  `gtx scenario` child, on a timeout of `secs + 240`.
+- **Load gate** (`gtx_core::load`, shared with perflab). Before each run the machine CPU load must be at or
+  under `--max-load`, waiting at most `--load-wait` s, then the run is skipped with a timeout message. While
+  the game runs, `gtx scenario` samples the load from *other* work (machine load minus the game's own share).
+  A run is `noisy` when that load averaged over the limit, was over it in more than a fifth of the samples, or
+  the machine was still over it after the game stopped. `load_before`, `load_after`, `ext_load` are stored.
+- **Judging.** Noisy runs never decide a light; a stage with only noisy runs is yellow, "inconclusive" (a
+  fatal line seen in one is named there). Clean runs: a fatal line, or a check failing in most of them, is red.
+  A performance number moves a light only when the median change passes `--yellow-pct` / `--red-pct` **and**
+  exceeds the spread (max - min) of the repeats on both sides, so it needs `--repeat 2` or more; otherwise the
+  page says "within noise" or "unproven". The primary number is game-thread CPU ms per presented frame
+  (busiest thread, thread cycle counter, last 25 s); fps and field time can then only turn a stage yellow.
+  CPU ms per frame is less sensitive to load than fps but not independent of it (shared cores and clocks), and
+  it does not see GPU cost. The last frame is compared only when the baseline frame stayed identical over two
+  or more clean runs of the same build.
 - **History.** `<store>/runs/<run>.json` per run (default store `%LOCALAPPDATA%/gtx-farm/<suite>`, outside git;
-  it holds evidence with frames and logs). Per stage: status, fps mean/min, fatal lines, seconds to field,
-  frames, last-frame hash, failed checks. Verdicts are stored too.
-- **Lights.** Red: scenario failed or could not run, fatal lines, field no longer reached, fps or field time
-  regressed 30% or more against baseline. Yellow: regression of 10-30% (same logic as `gtx perfdiff`,
-  fps higher-is-better), last-frame hash changed, stage skipped. Green otherwise; a stage with no
-  baseline is green with "no baseline yet". Hash changes are yellow, not red, since art changes are expected.
+  it holds evidence with frames and logs). The baseline is the pinned run, else the newest passing clean runs
+  of one build.
 - **Page.** Counts, the first bad stage in suite order (first red, else first yellow), what moved since the
   previous run (lights, build change, new stages) and a table per stage. Output carries stage ids and numbers
   only; the generator uses map codes, not story text.
