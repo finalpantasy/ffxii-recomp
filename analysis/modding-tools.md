@@ -28,7 +28,7 @@ Gaps:
 
 Ops:
 - `tex_list {find, limit, offset}` gives each `.dds.phyre` path with its size, format, mip count and engine hash. The hash is XXH64 over [xxh64(mip0), dxgi, w<<32|h], as in the recomp's texture loader.
-- `tex_export {path, out}` writes mip 0 to a PNG. It decodes ARGB8 and BC1-BC5 as implemented.
+- `tex_export {path, out}` writes mip 0 to a PNG. Only the ARGB8 and BC5 formats are mapped. Other formats get no engine hash and are not exported or imported.
 - `tex_import {mod, path, png}` encodes to the original format with a full mip chain. It writes `<mod>/textures/<hash>.dds` after a snapshot, then runs a texcheck: it parses the DDS again and checks the size, format, mip count and level byte sizes.
 - `tex_diff {a, b}` compares two images per pixel.
 
@@ -36,7 +36,7 @@ Verified by tests: `xxh64_vectors` (published vectors), `op_tex_list`, and `op_t
 
 Gaps:
 - The in-game load of an imported texture was not run by this tool. The loader path was verified before (`lanes/coverage-run/tload4`).
-- The BC encoders are simple: endpoint fit, no cluster search. Quality is not compared with other encoders.
+- Only ARGB8 is covered by the round-trip test. BC5 export and import are untested, and BC1-BC3/BC7 are not supported.
 
 ## Model swap (`models.rs`)
 
