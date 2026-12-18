@@ -350,7 +350,7 @@ fn party(a: &Value) -> Result<Value, String> {
     let mut v = vec![];
     for s in slots {
         let base = PARTY + s * PARTY_STRIDE;
-        let raw = read_mem(&mut c, base, PARTY_STRIDE as usize)?;
+        let raw = read_mem(&mut c, base, PARTY_STRIDE as usize + 8)?; // level (+0x1CA) sits past the stride
         let mut m = serde_json::Map::new();
         m.insert("slot".into(), json!(s));
         m.insert("name".into(), json!(PARTY_NAMES.get(s as usize).copied().unwrap_or("guest")));

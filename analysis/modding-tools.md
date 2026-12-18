@@ -111,6 +111,18 @@ Verified: unit test `mods_profile_parse_and_rank`; `hook_registry.cpp` passes a 
 
 Not verified: the C++ is not built or run, so no Luau overhead numbers exist yet.
 
+
+## Checked in game (2026-12-18)
+
+Hidden, muted runs of `ffxii_recomp-ej.exe` with the `mods-bal` mods, `FFXII_HOOKPROF=1` and `--quick`, driven over the dev port (ports 7861 and 7862). No FATAL.
+
+- `live_status`: frames, battle_pack address, gil 76,845 and ticks read.
+- `live_item_get` / `live_item_set`: Broadsword attack 0 → 99 changed in memory and read back.
+- `live_party`: panicked on the level field (+0x1CA lies past the 0x1C8 stride); it now reads 8 more bytes. Fixed and rechecked: Vaan level 19, HP 1997/1997.
+- `live_read {"at":"gil"}`: 76,845.
+- `text_find` (battle_pack, "Potion"): 13 matches; `text_preview` swapped "Potion" in guest memory (1 copy).
+- `mods_profile`: the balance mods hook only actor init, so the field showed no rows. A dev-port Luau hook on 0x22A580 showed up as owner `dev`, 90 calls in 3 s.
+- Not checked: `live_foes` (needs a battle), `live_write`, `live_item_set keep`, a text preview on a screen that redraws.
 # Asset tools
 
 Tools under `tools/ffxii-mod/src/tools/`. Every action is an op (CLI and MCP). Tests that need the game archive skip when it is missing.
