@@ -945,7 +945,60 @@ void WriteDefaultKeymap() {
   if (WriteKeys(KeymapPath(), kRecompKeys)) std::fprintf(stderr, "[keys] keymap.ini: recomp layout (WASD move, arrows menus, Enter/Backspace)\n");
 }
 
-// keys[set][name] from keymap.ini, or the recomp defaults when the file is missing.
+// Why the game would drop this keymap for its defaults, or "" if it takes it. The same
+// rules as 0x196550 and 0x1965E0: no nonzero code twice in any of the three sets, no code
+// on the refused list (35 dwords at 0x1DF13E0), and every action of [Keyboard1] bound to
+// a code from 1 to 152. (0x1965E0 means to check each set but tests the first one three
+// times, so the second and third sets may leave actions empty.)
+std::string KeymapProblem(const KeySets& k) {
+  auto where = [](int s, int i) { return std::string("[Keyboard") + char('1' + s) + "] " + kKeyNames[i]; };
+  auto key = [](int code) {
+    const std::string n = KeyName(code);
+    return n.rfind("key ", 0) == 0 ? n : n + " (code " + std::to_string(code) + ")";
+  };
+  for (int i = 0; i < kKeyCount; i++)
+    if (k[0][i] < 1 || k[0][i] > 152) return where(0, i) + " has no key; every action in [Keyboard1] needs one";
+  const uint8_t* refused = Guest(0x1DF13E0);
+  for (int s = 0; s < 3; s++)
+    for (int i = 0; i < kKeyCount; i++) {
+      const int code = k[s][i];
+      for (int r = 0; r < 35; r++) {
+        int32_t v;
+        std::memcpy(&v, refused + 4 * r, 4);
+        if (v == code) return where(s, i) + ": the game does not accept " + key(code);
+      }
+      if (!code) continue;
+      for (int s2 = s, i2 = i + 1; s2 < 3; s2++, i2 = 0)
+        for (; i2 < kKeyCount; i2++)
+          if (k[s2][i2] == code)
+            return key(code) + " is on both " + where(s, i) + " and " + where(s2, i2) + "; a key can be used once";
+    }
+  return {};
+}
+
+// keymap.ini as the game took it: problem is empty, or says why the game uses its
+// original keys instead. Worked out once; the game reads the file only at start.
+struct Keymap {
+  KeySets keys{};
+  bool file = false;
+  std::string problem;
+};
+const Keymap& LoadedKeymap() {
+  static const Keymap m = [] {
+    Keymap m;
+    m.file = ReadKeymap(m.keys);
+    if (m.file) m.problem = KeymapProblem(m.keys);
+    if (!m.problem.empty()) {
+      std::fprintf(stderr, "[keys] keymap.ini not accepted, the game uses its original keys: %s\n", m.problem.c_str());
+      m.keys = kRetailKeys;
+    }
+    return m;
+  }();
+  return m;
+}
+
+// The bindings the game uses: keymap.ini, its original keys when it refused the file, or
+// the recomp defaults when the file is missing.
 std::string ControlsText() {
   std::vector<std::pair<std::string, std::vector<int>>> keys;
   auto add = [&](const std::string& name, int code) {
@@ -953,17 +1006,10 @@ std::string ControlsText() {
       if (k.first == name) return k.second.push_back(code);
     keys.push_back({name, {code}});
   };
-  std::ifstream in(KeymapPath());
-  std::string line;
-  while (std::getline(in, line)) {
-    if (!line.empty() && line.back() == '\r') line.pop_back();
-    const size_t eq = line.find('=');
-    if (eq != std::string::npos) add(line.substr(0, eq), std::atoi(line.c_str() + eq + 1));
-  }
-  if (keys.empty())
-    for (const auto& set : kRecompKeys)
-      for (int n = 0; n < kKeyCount; n++)
-        if (set[n]) add(kKeyNames[n], set[n]);
+  const Keymap& map = LoadedKeymap();
+  for (const auto& set : map.file ? map.keys : kRecompKeys)
+    for (int n = 0; n < kKeyCount; n++)
+      if (set[n]) add(kKeyNames[n], set[n]);
   auto list = [&](std::initializer_list<const char*> names, const char* sep) {
     std::string out;
     std::vector<std::string> seen;
@@ -993,6 +1039,20 @@ std::string ControlsText() {
     return r + how + "\n";
   };
   std::string t = "Keyboard controls                      F4 hides this\n\n";
+  if (!map.problem.empty()) {
+    // Wrapped by hand: the panel does not wrap.
+    std::string note = "keymap.ini was not accepted, so these are the game's original keys. " + map.problem + ".";
+    for (size_t at = 0; at < note.size();) {
+      size_t end = std::min(note.size(), at + 72);
+      if (end < note.size()) {
+        const size_t sp = note.rfind(' ', end);
+        if (sp != std::string::npos && sp > at) end = sp;
+      }
+      t += note.substr(at, end - at) + "\n";
+      at = end + (end < note.size() && note[end] == ' ');
+    }
+    t += "\n";
+  }
   t += row("Move", list({"LY_N", "LX_N", "LY_P", "LX_P"}, " ")) ;
   t += row("Walk (hold)", list({"WalkMode"}, " / "));
   t += row("Camera", list({"RX_N", "RX_P"}, " ") + " turn, " + list({"RY_N", "RY_P"}, " ") + " tilt, or the mouse");
@@ -1032,7 +1092,11 @@ void CardKeys() {
   was = down;
   if (!auto_checked) {
     auto_checked = true;
-    if (IniGet("ControlsCard") != "0") {
+    // A refused keymap opens the card every start, so the player learns why keys fail.
+    if (!LoadedKeymap().problem.empty()) {
+      auto_until = now + 30000;
+      toggle = true;
+    } else if (IniGet("ControlsCard") != "0") {
       auto_until = now + 30000;
       IniSet("ControlsCard", "0");
       toggle = true;

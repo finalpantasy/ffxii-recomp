@@ -23,7 +23,7 @@
 
 ## Validation
 
-After reading `keymap.ini` (reader 0x198000 into the live table 0x1F80F90, 3 sets x 28 dwords, called from 0x1950BA), 0x196550 rejects the whole keymap when a nonzero code appears twice or a code is on the refused list at 0x1DF13E0: 2 (middle click), 81 -, 82 =, 84 ], 85 \, 88-90 , . /, 119 Left Alt, 122 Right Alt, 123 `, 125 Left Win, 130-152. 0x1965E0 then needs one fully bound set. A rejected keymap silently falls back to the retail defaults; a first layout with `\` as the main-menu key was dropped that way.
+After reading `keymap.ini` (reader 0x198000 into the live table 0x1F80F90, 3 sets x 28 dwords, called from 0x1950BA), 0x196550 rejects the whole keymap when a nonzero code appears twice or a code is on the refused list at 0x1DF13E0: 2 (middle click), 81 -, 82 =, 84 ], 85 \, 88-90 , . /, 119 Left Alt, 122 Right Alt, 123 `, 125 Left Win, 130-152. 0x1965E0 then needs one fully bound set. A rejected keymap silently falls back to the retail defaults; a first layout with `\` as the main-menu key was dropped that way. 0x1965E0 only checks [Keyboard1] (three times). Since 2026-12-17 `KeymapProblem` applies the same rules on the host: a refused file is logged and the controls card opens with the reason and the keys the game actually uses.
 
 ## Recomp layout
 

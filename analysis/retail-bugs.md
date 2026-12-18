@@ -56,6 +56,12 @@ All on by default. Config > Bug Fixes turns all of them on or off while playing 
 - text: a read that reports more bytes than the file holds is ignored.
 - equip-preview: the ten gear augments are looked up once per stats build, the license table once and each license type once, so a full sweep of every gear item in five slots takes about a second (0 differences, also with all licenses learned).
 
+### keymap: a refused keymap.ini is dropped without a word
+
+- Bug: 0x196550 drops the whole keymap for the original keys when a nonzero code appears twice anywhere in the three sets or is on the refused list (35 dwords at 0x1DF13E0); 0x1965E0 also needs every action of [Keyboard1] bound to a code 1-152 (it means to check all three sets but tests the first one three times). Nothing tells the player, and the F4 card listed the refused file's keys.
+- Fix (`src/config_rows.cpp`, `KeymapProblem`, always on): the same rules on the host. A refused file is logged (`[keys] keymap.ini not accepted ...`), the controls card opens on every start with the reason (which key, which two actions) and lists the keys the game really uses.
+- Checked: Enter on both [Keyboard1] and [Keyboard2] Circle: the log and card named it, and the live table 0x1F80F90 held the original keys (40 79 35 64); a normal start logs nothing (`lanes/btnart/kmap`).
+
 ## Fixed in the lifter manifest (always on)
 
 ### Boot hang at the logos: a lost sound-file load result
@@ -72,7 +78,6 @@ All on by default. Config > Bug Fixes turns all of them on or off while playing 
 | Stale cached stats in menus after equipment or license changes until a refresh | Accurate Menu Stats | change gear, compare menu with combat | likely; load-time recompute exists (`examples/luau-recompute-stats`) | 0x30A69B, 0x30FED0 | S |
 | Turn-ramp time divided by the time scale twice | own code reading (`analysis/frame-timing.md`) | turn ramps 4x longer than intended at 120 fps | proven in code; corrected above 60 fps by `par_turn_2690d0`; at 60 fps it is retail behavior | 0x2690D0, sites 0x2692C4/0x2692FC | S (decide whether 60 fps keeps retail feel) |
 | Save write is not atomic: CopyFileW over the slot, fclose result ignored, slot removed with `_wremove` on failure | own code reading | disk full or crash during save | no: SwARc CopyFile is atomic with `.bak` (`kernel32_file.cpp` 648-697); the ignored fclose remains | 0x866562, 0x866611 | S |
-| Keymap file silently rejected when a key repeats or is on the refused list; no message | own code reading, `analysis/keyboard-controls.md` | put the same key on two actions in keymap.ini: the whole file is dropped | proven (known, documented) | 0x196550, refused list 0x1DF13E0 | S (log or message) |
 | Steal path can read through a null pointer | own code reading | not reachable in normal play | likely unreachable | 0x390390 | S |
 | Debug-menu typos: "satnding", "wehre", "jump to a entered map" | text scan | debug event scripts only | proven in data, invisible to players | evt_t0086, evt_t0096 | S (not worth it) |
 
