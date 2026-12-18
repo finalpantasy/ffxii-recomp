@@ -43,7 +43,7 @@ The gate is `gtx_core::load`, shared with farm: before every run the machine CPU
 `--max-load` (40), waiting at most `--wait-load` seconds, else the run is recorded as timed out. During the
 sampled window the load from other work (machine load minus the game's own share) is read every 2 s. A run is
 `noisy` when that load averaged over the limit, was over it in more than a fifth of the samples, or the machine
-was still over it afterwards; it is retried twice, then kept and marked. `--repeat N` runs N rounds over the
+was still over it afterwards; it is retried twice, then kept and marked (also when a retry cannot start). `--repeat N` runs N rounds over the
 whole sweep. Medians use the clean repeats only; noisy settings are not judged by any budget.
 
 A cost counts as measured only when it exceeds the spread (max - min) of the repeats of both the setting and
@@ -73,8 +73,8 @@ thread CPU time per frame) is the load-tolerant companion to frame time. It does
 - GPU cost per pass is not in the data. The frame-time cost of a GPU setting appears only when the run is
   GPU-bound; on a CPU-bound machine it shows as 0. Use `framegraph` captures for pass detail.
 - `slowdown` values in the example budget are placeholders until a low-end machine is measured.
-- Windowed 1280x720 on the hidden desktop; 4K/8K points need a resolution axis run on a machine that can hold it.
-- `mem_mb` and the thread figures come from PowerShell process queries every 2 s (Windows only).
+- The `party` scene is CPU-limited even at 3840x2160 with render scale 2.0, so GPU settings get bounds, not costs.
+- `mem_mb` and the thread figures are read through Windows APIs (Windows only).
 
 ## Proposed INDEX.md row
 
@@ -82,4 +82,4 @@ thread CPU time per frame) is the load-tolerant companion to frame time. It does
 
 ## Evidence
 
-See the measured sweep section in the commit message and `analysis/perflab-2026-12-17.md`.
+Measured 2026-12-18, v0.4.0, 3840x2160, 3 clean repeats per setting: no setting's cost exceeded the noise. Bounds with the GPU about 86% busy: render scale 1.0 against 2.0 under 1.4 ms, shadow scale 2.0 under 0.8, depth of field under 1.4, character shading under 0.9. Tables and limits: `analysis/perflab-2026-12-18.md`. `examples/ffxii-gpu-bound.json` is that sweep (base at render scale 2.0). Older sweeps: `analysis/perflab-2026-12-17.md`.
