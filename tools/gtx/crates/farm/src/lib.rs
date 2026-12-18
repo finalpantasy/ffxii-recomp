@@ -3,7 +3,7 @@
 //! writes one morning page. See README.md.
 //!
 //!   gtx farm run SUITE.json [--game A.json] [--store DIR] [--build TAG] [--budget SECS] [--max-load PCT]
-//!                           [--only a,b] [--limit N] [--yellow-pct P] [--red-pct P] [--report-dir DIR]
+//!                           [--only a,b] [--limit N] [--repeat N] [--yellow-pct P] [--red-pct P] [--report-dir DIR]
 //!   gtx farm gen-story MAPSTAGES.tsv --template SCENARIO.json --out DIR [--secs N] [--game A.json] [--only 100,105]
 //!   gtx farm check SUITE.json          validate the suite and every scenario file
 //!   gtx farm report SUITE.json|--store DIR [--run ID] [--report-dir DIR]
@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 const HELP: &str = "run SUITE | gen-story TSV --template F --out DIR | check SUITE | report SUITE|--store DIR | baseline --store DIR RUN | runs --store DIR   (see README)";
-const VALUED: &[&str] = &["--game", "--store", "--build", "--budget", "--max-load", "--only", "--limit", "--yellow-pct", "--red-pct", "--report-dir", "--template", "--out", "--secs", "--run", "--load-wait"];
+const VALUED: &[&str] = &["--game", "--store", "--build", "--budget", "--max-load", "--only", "--limit", "--yellow-pct", "--red-pct", "--report-dir", "--template", "--out", "--secs", "--run", "--load-wait", "--repeat"];
 
 fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
@@ -186,6 +186,7 @@ fn cmd_run(args: &[String]) -> i32 {
         game: l.game.clone(),
         only: opt(args, "--only").map(|s| s.split(',').map(String::from).collect()).unwrap_or_default(),
         limit: opt(args, "--limit").and_then(|s| s.parse().ok()),
+        repeat: opt(args, "--repeat").and_then(|s| s.parse().ok()).unwrap_or(1).max(1),
         thresholds: compare::Thresholds { yellow_pct: num("--yellow-pct", 10.0), red_pct: num("--red-pct", 30.0) },
     };
     let started = now();

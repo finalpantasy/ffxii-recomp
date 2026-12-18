@@ -4,6 +4,7 @@
 use crate::compare::{judge, Thresholds};
 use crate::history;
 use crate::model::*;
+use gtx_core::load::{Gate, LoadSource};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -18,6 +19,16 @@ pub trait Env {
     fn sleep(&mut self, secs: f64);
 }
 
+struct Source<'a>(&'a mut dyn Env);
+impl LoadSource for Source<'_> {
+    fn load(&mut self) -> Option<f64> {
+        self.0.load()
+    }
+    fn sleep(&mut self, secs: f64) {
+        self.0.sleep(secs)
+    }
+}
+
 pub struct Opts {
     pub budget_secs: u64,
     pub max_load: f64,
@@ -27,6 +38,8 @@ pub struct Opts {
     pub game: Option<PathBuf>,
     pub only: Vec<String>,
     pub limit: Option<usize>,
+    /// Runs per stage; the light needs the spread of two or more.
+    pub repeat: usize,
     pub thresholds: Thresholds,
 }
 
@@ -41,62 +54,63 @@ pub fn run_suite(suite: &Suite, suite_dir: &Path, store: &Path, run_id: &str, st
     let prior = history::load_all(store);
     let pinned = history::pinned(store);
     let mut run = Run { id: run_id.into(), suite: suite.name.clone(), build: o.build.clone(), started, budget_secs: o.budget_secs, ..Default::default() };
-    let mut picked = 0usize;
+    let mut picked = vec![];
     for st in &suite.stages {
         if !o.only.is_empty() && !o.only.contains(&st.id) {
             continue;
         }
-        if o.limit.map_or(false, |n| picked >= n) {
+        if o.limit.map_or(false, |n| picked.len() >= n) {
             break;
         }
-        picked += 1;
-        let sc = suite_dir.join(&st.scenario);
-        let skip = |note: &str| StageResult { id: st.id.clone(), status: "skipped".into(), note: note.into(), ..Default::default() };
-        let secs = match scenario_secs(&sc) {
-            Ok(s) => s,
-            Err(e) => {
-                run.stages.push(StageResult { id: st.id.clone(), status: "error".into(), note: e, ..Default::default() });
-                continue;
-            }
-        };
-        // Launch, boot and shutdown overhead on top of the scenario's own seconds.
-        let need = secs as f64 + 60.0;
-        if env.elapsed() + need > o.budget_secs as f64 {
-            run.stages.push(skip("time budget used up"));
-            continue;
-        }
-        let mut waited = 0.0;
-        let mut loaded = false;
-        while let Some(l) = env.load() {
-            if l <= o.max_load {
-                break;
-            }
-            if waited >= o.load_wait_secs {
-                loaded = true;
-                break;
-            }
-            env.sleep(10.0);
-            waited += 10.0;
-        }
-        if loaded {
-            run.stages.push(skip(&format!("machine busy (load stayed above {:.0}%)", o.max_load)));
-            continue;
-        }
-        let out = store.join("evidence").join(run_id).join(&st.id);
-        let r = match ex.run(&sc, o.game.as_deref(), &out, secs + 240) {
-            Ok(doc) => from_scenario(&st.id, &doc),
-            Err(e) => StageResult { id: st.id.clone(), status: "error".into(), note: e, evidence: out.display().to_string(), ..Default::default() },
-        };
-        run.stages.push(r);
+        picked.push(st);
     }
+    // Rounds over the whole suite, so a busy spell falls on every stage alike.
+    let mut reps: Vec<Vec<StageResult>> = picked.iter().map(|_| vec![]).collect();
+    for round in 0..o.repeat.max(1) {
+        for (i, st) in picked.iter().enumerate() {
+            let r = run_one(st, suite_dir, store, run_id, round, o, ex, env);
+            reps[i].push(r);
+        }
+    }
+    run.stages = picked.iter().zip(reps).map(|(st, r)| aggregate(&st.id, r)).collect();
     judge_run(&mut run, &prior, pinned.as_deref(), &o.thresholds);
     run
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_one(st: &Stage, suite_dir: &Path, store: &Path, run_id: &str, round: usize, o: &Opts, ex: &mut dyn Exec, env: &mut dyn Env) -> StageResult {
+    let sc = suite_dir.join(&st.scenario);
+    let skip = |note: String| StageResult { id: st.id.clone(), status: "skipped".into(), note, ..Default::default() };
+    let error = |note: String| StageResult { id: st.id.clone(), status: "error".into(), note, ..Default::default() };
+    let secs = match scenario_secs(&sc) {
+        Ok(s) => s,
+        Err(e) => return error(e),
+    };
+    // Launch, boot and shutdown overhead on top of the scenario's own seconds.
+    if env.elapsed() + secs as f64 + 60.0 > o.budget_secs as f64 {
+        return skip("time budget used up".into());
+    }
+    let before = match Gate::new(o.max_load, o.load_wait_secs).wait(&mut Source(env)) {
+        Ok(l) => l,
+        Err(e) => return skip(format!("machine busy: {e}")),
+    };
+    let name = if o.repeat > 1 { format!("{}-{}", st.id, round + 1) } else { st.id.clone() };
+    let out = store.join("evidence").join(run_id).join(name);
+    let mut r = match ex.run(&sc, o.game.as_deref(), &out, secs + 240) {
+        Ok(doc) => from_scenario(&st.id, &doc, o.max_load),
+        Err(e) => StageResult { evidence: out.display().to_string(), ..error(e) },
+    };
+    // The game has stopped: load now belongs to other work.
+    r.load_before = before;
+    r.load_after = env.load();
+    r.noisy |= r.load_after.map_or(false, |l| l > o.max_load);
+    r
 }
 
 pub fn judge_run(run: &mut Run, prior: &[Run], pinned: Option<&str>, t: &Thresholds) {
     for s in &run.stages {
         let b = history::baseline_for(prior, pinned, &s.id);
-        run.verdicts.insert(s.id.clone(), judge(s, b, t));
+        run.verdicts.insert(s.id.clone(), judge(s, &b, t));
     }
 }
 
@@ -155,62 +169,22 @@ impl Exec for RealExec {
 
 pub struct RealEnv {
     t0: std::time::Instant,
-    last: Option<(u64, u64)>,
 }
 impl RealEnv {
     pub fn new() -> RealEnv {
-        RealEnv { t0: std::time::Instant::now(), last: None }
-    }
-}
-
-#[cfg(windows)]
-mod sys {
-    #[repr(C)]
-    #[derive(Default, Clone, Copy)]
-    pub struct FileTime {
-        pub lo: u32,
-        pub hi: u32,
-    }
-    extern "system" {
-        pub fn GetSystemTimes(idle: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
-    }
-    fn q(f: FileTime) -> u64 {
-        ((f.hi as u64) << 32) | f.lo as u64
-    }
-    /// (idle, busy) cumulative 100 ns ticks; kernel time includes idle.
-    pub fn times() -> Option<(u64, u64)> {
-        let (mut i, mut k, mut u) = (FileTime::default(), FileTime::default(), FileTime::default());
-        if unsafe { GetSystemTimes(&mut i, &mut k, &mut u) } == 0 {
-            return None;
-        }
-        Some((q(i), q(k) + q(u) - q(i)))
-    }
-}
-#[cfg(not(windows))]
-mod sys {
-    pub fn times() -> Option<(u64, u64)> {
-        None
+        RealEnv { t0: std::time::Instant::now() }
     }
 }
 
 impl Env for RealEnv {
     fn load(&mut self) -> Option<f64> {
-        let a = self.last.or_else(sys::times)?;
-        std::thread::sleep(std::time::Duration::from_millis(1000));
-        let b = sys::times()?;
-        self.last = Some(b);
-        let (di, db) = (b.0.saturating_sub(a.0) as f64, b.1.saturating_sub(a.1) as f64);
-        if di + db <= 0.0 {
-            return None;
-        }
-        Some(db / (di + db) * 100.0)
+        gtx_core::load::cpu_load(std::time::Duration::from_secs(3))
     }
     fn elapsed(&mut self) -> f64 {
         self.t0.elapsed().as_secs_f64()
     }
     fn sleep(&mut self, secs: f64) {
         std::thread::sleep(std::time::Duration::from_secs_f64(secs));
-        self.last = None;
     }
 }
 
@@ -249,7 +223,7 @@ pub mod tests {
         }
     }
     fn opts() -> Opts {
-        Opts { budget_secs: 400, max_load: 50.0, load_wait_secs: 20.0, build: "b1".into(), game: None, only: vec![], limit: None, thresholds: Thresholds::default() }
+        Opts { budget_secs: 400, max_load: 50.0, load_wait_secs: 20.0, build: "b1".into(), game: None, only: vec![], limit: None, repeat: 1, thresholds: Thresholds::default() }
     }
     fn doc(ok: bool, fps: f64) -> Value {
         json!({"ok": ok, "secs_run": 30.0, "evidence": "e", "checks": [

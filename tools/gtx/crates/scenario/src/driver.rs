@@ -28,6 +28,10 @@ pub trait Driver {
     fn shot(&mut self, path: &Path) -> Result<(), String>;
     fn log(&self) -> String;
     fn stop(&mut self);
+    /// The game's process id, when the driver knows it (for load and CPU sampling).
+    fn pid(&self) -> Option<u32> {
+        None
+    }
 }
 
 pub fn make(sc: &Scenario) -> Result<Box<dyn Driver>, String> {
@@ -205,6 +209,11 @@ impl Driver for Ffxii {
         Err(last)
     }
 
+    fn pid(&self) -> Option<u32> {
+        let t = std::fs::read_to_string(self.run_dir.join(format!("dev-{}.ghostpid", self.sc.ffxii.port))).ok()?;
+        t.split_whitespace().next()?.parse().ok()
+    }
+
     fn log(&self) -> String {
         read_log(&self.run_dir.join(format!("dev-{}.log", self.sc.ffxii.port)))
     }
@@ -283,6 +292,10 @@ impl Driver for Cmd {
 
     fn shot(&mut self, _path: &Path) -> Result<(), String> {
         Err("the command driver cannot take screenshots".into())
+    }
+
+    fn pid(&self) -> Option<u32> {
+        self.child.as_ref().map(|c| c.id())
     }
 
     fn log(&self) -> String {

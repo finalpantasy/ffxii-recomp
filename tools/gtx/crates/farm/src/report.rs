@@ -69,6 +69,10 @@ fn f1(v: Option<f64>) -> String {
     v.map_or("-".into(), |x| format!("{x:.1}"))
 }
 
+fn noisy_of(s: &StageResult) -> String {
+    format!("{}/{}", s.samples().iter().filter(|r| r.noisy).count(), s.samples().len())
+}
+
 pub fn markdown(run: &Run, prev: Option<&Run>) -> String {
     let s = summarize(run, prev);
     let mut o = format!("# Regression farm: {} ({})\n\nBuild `{}`, started {}. {} red, {} yellow, {} green of {} stages.\n\n", run.suite, run.id, run.build, utc(run.started), s.red, s.yellow, s.green, run.stages.len());
@@ -96,10 +100,10 @@ pub fn markdown(run: &Run, prev: Option<&Run>) -> String {
             o += "\n";
         }
     }
-    o += "## Stages\n\n| Stage | Light | Fps mean | Fps min | Field at (s) | Fatals | Notes |\n|---|---|---|---|---|---|---|\n";
+    o += "## Stages\n\n| Stage | Light | Game CPU ms/frame | Fps mean | Fps min | Field at (s) | Noisy runs | Fatals | Notes |\n|---|---|---|---|---|---|---|---|---|\n";
     for st in &run.stages {
         let v = &run.verdicts[&st.id];
-        o += &format!("| {} | {} | {} | {} | {} | {} | {} |\n", st.id, v.light.name(), f1(st.fps_mean), f1(st.fps_min), f1(st.field_at), st.fatals, v.reasons.join("; "));
+        o += &format!("| {} | {} | {} | {} | {} | {} | {} | {} | {} |\n", st.id, v.light.name(), f1(st.cpu_ms), f1(st.fps_mean), f1(st.fps_min), f1(st.field_at), noisy_of(st), st.fatals, v.reasons.join("; "));
     }
     o
 }
@@ -133,10 +137,10 @@ pub fn html(run: &Run, prev: Option<&Run>) -> String {
             o += "</ul>";
         }
     }
-    o += "</div><h2>Stages</h2><table><tr><th>Stage<th>Light<th>Fps mean<th>Fps min<th>Field at (s)<th>Fatals<th>Notes</tr>";
+    o += "</div><h2>Stages</h2><table><tr><th>Stage<th>Light<th>Game CPU ms/frame<th>Fps mean<th>Fps min<th>Field at (s)<th>Noisy runs<th>Fatals<th>Notes</tr>";
     for st in &run.stages {
         let v = &run.verdicts[&st.id];
-        o += &format!("<tr><td>{}<td><span class='pill {}'>{}</span><td>{}<td>{}<td>{}<td>{}<td>{}</tr>", esc(&st.id), v.light.name(), v.light.name(), f1(st.fps_mean), f1(st.fps_min), f1(st.field_at), st.fatals, esc(&v.reasons.join("; ")));
+        o += &format!("<tr><td>{}<td><span class='pill {}'>{}</span><td>{}<td>{}<td>{}<td>{}<td>{}<td>{}<td>{}</tr>", esc(&st.id), v.light.name(), v.light.name(), f1(st.cpu_ms), f1(st.fps_mean), f1(st.fps_min), f1(st.field_at), noisy_of(st), st.fatals, esc(&v.reasons.join("; ")));
     }
     o += "</table>";
     o

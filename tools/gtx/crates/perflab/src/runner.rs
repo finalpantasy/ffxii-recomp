@@ -4,6 +4,7 @@
 //!   frame times come from its `bench.tsv`; process CPU per thread and memory are sampled from outside.
 //! * `command`: any program (Spira `ST bench`, GAW); the numeric leaves of its JSON stdout are the metrics.
 use crate::{stats, sweep::Applied};
+use gtx_core::load::Monitor;
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -11,41 +12,19 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-fn ps(script: &str) -> Option<String> {
-    let mut c = Command::new("powershell");
-    c.args(["-NoProfile", "-NonInteractive", "-Command", script]).stdin(Stdio::null());
+/// GPU use and memory of the whole machine from nvidia-smi (other programs included), when present.
+fn gpu_sample() -> Option<(f64, f64)> {
+    let mut c = Command::new("nvidia-smi");
+    c.args(["--query-gpu=utilization.gpu,memory.used", "--format=csv,noheader,nounits"]).stdin(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         c.creation_flags(0x0800_0000);
     }
     let o = c.output().ok()?;
-    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
-}
-
-/// Average CPU load of the machine in percent (three samples one second apart); None when it cannot be read.
-pub fn cpu_load() -> Option<f64> {
-    let s = ps("1..3 | % { (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average; Start-Sleep -Milliseconds 700 }")?;
-    let v: Vec<f64> = s.lines().filter_map(|l| l.trim().parse().ok()).collect();
-    (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
-}
-
-/// Waits until the load is at or under `max` (up to `wait` seconds). Ok(load) to go, Err(load) when it stayed over.
-pub fn wait_for_load(max: f64, wait: u64) -> Result<f64, f64> {
-    let t0 = Instant::now();
-    loop {
-        match cpu_load() {
-            None => return Ok(-1.0),
-            Some(l) if l <= max => return Ok(l),
-            Some(l) => {
-                if t0.elapsed().as_secs() >= wait {
-                    return Err(l);
-                }
-                eprintln!("machine load {l:.0}% is over {max:.0}%, waiting");
-                std::thread::sleep(Duration::from_secs(20));
-            }
-        }
-    }
+    let s = String::from_utf8_lossy(&o.stdout).into_owned();
+    let mut f = s.lines().next()?.split(',').map(|x| x.trim().parse::<f64>().ok());
+    Some((f.next()??, f.next()??))
 }
 
 /// Numeric leaves of a JSON value as `a.b.c` -> number; arrays of objects are keyed by name/id/case/label.
@@ -71,36 +50,6 @@ pub fn flatten(v: &Value, prefix: &str, out: &mut Map<String, Value>) {
 
 pub fn parse_ready(line: &str) -> Option<f64> {
     line.trim().strip_prefix("ready after ")?.strip_suffix(" s")?.trim().parse().ok()
-}
-
-/// Per-thread busy percentages from two samples of `tid cpu-seconds` taken `dt` wall seconds apart, busiest first.
-pub fn thread_busy(a: &[(u64, f64)], b: &[(u64, f64)], dt: f64) -> Vec<f64> {
-    let mut v: Vec<f64> = b.iter().filter_map(|(t, s)| a.iter().find(|(x, _)| x == t).map(|(_, s0)| ((s - s0) / dt * 100.0).max(0.0))).collect();
-    v.sort_by(|x, y| y.partial_cmp(x).unwrap_or(std::cmp::Ordering::Equal));
-    v
-}
-
-struct Sample {
-    at: Instant,
-    ws_mb: f64,
-    threads: Vec<(u64, f64)>,
-}
-
-fn sample_pid(pid: u32) -> Option<Sample> {
-    let s = ps(&format!(
-        "$p=Get-Process -Id {pid} -ErrorAction Stop; 'ws '+$p.WorkingSet64; $p.Threads | % {{ 't '+$_.Id+' '+$_.TotalProcessorTime.TotalSeconds.ToString([cultureinfo]::InvariantCulture) }}"
-    ))?;
-    let mut ws = 0.0;
-    let mut th = vec![];
-    for l in s.lines() {
-        let p: Vec<&str> = l.split_whitespace().collect();
-        match p.as_slice() {
-            ["ws", n] => ws = n.parse::<f64>().ok()? / 1048576.0,
-            ["t", id, c] => th.push((id.parse().ok()?, c.parse().ok()?)),
-            _ => {}
-        }
-    }
-    Some(Sample { at: Instant::now(), ws_mb: ws, threads: th })
 }
 
 pub struct FfxiiCfg {
@@ -170,8 +119,8 @@ pub fn run_ffxii(id: &str, settings: &Value, sc: &Value, cfg: &FfxiiCfg, ap: &Ap
     let t0 = Instant::now();
     let limit = Duration::from_secs_f64(secs + settle + 240.0);
     let pidfile = scen_root.join(&name).join(format!("dev-{}.ghostpid", cfg.port));
-    let mut samples: Vec<Sample> = vec![];
-    let mut load_during: Option<f64> = None;
+    let mut monitor: Option<Monitor> = None;
+    let mut gpu: Vec<(f64, f64)> = vec![];
     let mut failed = None;
     loop {
         match child.try_wait() {
@@ -197,14 +146,12 @@ pub fn run_ffxii(id: &str, settings: &Value, sc: &Value, cfg: &FfxiiCfg, ap: &Ap
             let since = at.elapsed().as_secs_f64();
             // the sampling window: after the settle time, until the bench window would end
             if since >= settle + 6.0 && since <= settle + secs + 2.0 {
-                if let Some(pid) = std::fs::read_to_string(&pidfile).ok().and_then(|s| s.split_whitespace().next().and_then(|x| x.parse().ok())) {
-                    if let Some(s) = sample_pid(pid) {
-                        samples.push(s);
-                        // one machine-wide load reading in the middle of the window, for the external-load check
-                        if samples.len() == 2 && load_during.is_none() {
-                            load_during = cpu_load();
-                        }
-                    }
+                if monitor.is_none() {
+                    monitor = std::fs::read_to_string(&pidfile).ok().and_then(|s| s.split_whitespace().next().and_then(|x| x.parse().ok())).map(Monitor::new);
+                }
+                if let Some(m) = monitor.as_mut() {
+                    m.tick(None);
+                    gpu.extend(gpu_sample());
                 }
             }
         }
@@ -230,27 +177,32 @@ pub fn run_ffxii(id: &str, settings: &Value, sc: &Value, cfg: &FfxiiCfg, ap: &Ap
     if let Ok(md) = std::fs::metadata(&cfg.exe) {
         m["exe_mb"] = json!(md.len() as f64 / 1048576.0);
     }
-    if samples.len() >= 2 {
-        let (f, l) = (&samples[0], samples.last().unwrap());
-        let dt = l.at.duration_since(f.at).as_secs_f64();
-        if dt >= 4.0 {
-            let busy = thread_busy(&f.threads, &l.threads, dt);
-            let tot: f64 = l.threads.iter().filter_map(|(t, s)| f.threads.iter().find(|(x, _)| x == t).map(|(_, s0)| s - s0)).sum();
-            m["cpu_cores"] = json!(tot / dt);
+    if let Some(mon) = &monitor {
+        if let Some(c) = mon.cpu(0.0) {
+            m["cpu_cores"] = json!(c.process_ms / 1000.0 / c.secs);
             for (i, k) in ["cpu_t1_pct", "cpu_t2_pct", "cpu_t3_pct"].iter().enumerate() {
-                if let Some(b) = busy.get(i) {
-                    m[*k] = json!(b);
+                if let Some(t) = c.threads_ms.get(i) {
+                    m[*k] = json!(t / c.secs / 10.0);
                 }
             }
-            m["sample_window_s"] = json!(dt);
-            if let Some(ld) = load_during {
-                // machine load minus this game's own share = what other work was taking
-                let ncpu = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
-                m["ext_load_pct"] = json!((ld - tot / dt / ncpu * 100.0).max(0.0));
-                m["load_during_pct"] = json!(ld);
+            // busiest thread's CPU time per presented frame: ms of CPU per second over frames per second
+            if let (Some(t), Some(fps)) = (c.threads_ms.first(), m["fps_mean"].as_f64()) {
+                m["main_ms_per_frame"] = json!(t / c.secs / fps);
             }
+            m["sample_window_s"] = json!(c.secs);
         }
-        m["mem_mb"] = json!(samples.iter().map(|s| s.ws_mb).fold(0.0, f64::max));
+        let ext = mon.ext_load();
+        if !ext.is_empty() {
+            m["ext_load_pct"] = json!(ext.iter().sum::<f64>() / ext.len() as f64);
+            m["ext_load"] = json!(ext);
+        }
+        if let Some(mb) = mon.peak_mb() {
+            m["mem_mb"] = json!(mb);
+        }
+    }
+    if !gpu.is_empty() {
+        m["gpu_util_pct"] = json!(gtx_core::load::stat(&gpu.iter().map(|g| g.0).collect::<Vec<_>>()).map(|s| s.median));
+        m["gpu_mem_mb"] = json!(gpu.iter().map(|g| g.1).fold(0.0, f64::max));
     }
     let _ = settings;
     Ok(m)
@@ -318,14 +270,6 @@ mod tests {
     fn ready_line() {
         assert_eq!(parse_ready("ready after 31 s"), Some(31.0));
         assert_eq!(parse_ready("lua: ready after 3 s"), None);
-    }
-    #[test]
-    fn busy_per_thread() {
-        let a = [(1, 10.0), (2, 5.0), (3, 1.0)];
-        let b = [(1, 18.0), (2, 9.0), (3, 1.0), (4, 2.0)];
-        let v = thread_busy(&a, &b, 10.0);
-        assert_eq!(v.len(), 3); // thread 4 is new: no baseline
-        assert!((v[0] - 80.0).abs() < 1e-9 && (v[1] - 40.0).abs() < 1e-9 && v[2] == 0.0);
     }
     #[test]
     fn median_across_repeats() {

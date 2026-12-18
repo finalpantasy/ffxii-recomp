@@ -4,6 +4,7 @@
 //! exit 0 = pass, 1 = the tool ran and found problems, 2 = bad usage or unreadable input.
 //! A game is described by an adapter file (`--game FILE.json`) so one tool serves the FFXII
 //! recomp, Spira Engine and GAW; see `Game`.
+pub mod load;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 

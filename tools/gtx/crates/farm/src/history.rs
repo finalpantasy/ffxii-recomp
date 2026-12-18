@@ -44,13 +44,28 @@ pub fn pin(store: &Path, run_id: &str) -> Result<(), String> {
     std::fs::write(store.join("baseline.txt"), run_id).map_err(|e| e.to_string())
 }
 
-/// Baseline result for a stage: the pinned run's, else the newest earlier run that passed that stage
-/// (so a failing or skipped run never becomes the yardstick). `prior` is oldest first.
-pub fn baseline_for<'a>(prior: &'a [Run], pinned: Option<&str>, stage: &str) -> Option<&'a crate::model::StageResult> {
+/// Baseline runs for a stage: the clean single runs of the pinned run, else of the newest earlier run that
+/// passed it, plus those of older passing runs of the same build (they only add to the known spread and
+/// stillness). A failing, skipped or noisy run never becomes the yardstick. `prior` is oldest first.
+pub fn baseline_for<'a>(prior: &'a [Run], pinned: Option<&str>, stage: &str) -> Vec<&'a crate::model::StageResult> {
+    let usable = |s: &'a crate::model::StageResult| s.clean().into_iter().filter(|r| r.status == "pass").collect::<Vec<_>>();
     if let Some(p) = pinned {
-        return prior.iter().find(|r| r.id == p).and_then(|r| r.get(stage));
+        return prior.iter().find(|r| r.id == p).and_then(|r| r.get(stage)).map(usable).unwrap_or_default();
     }
-    prior.iter().rev().filter_map(|r| r.get(stage)).find(|s| s.status == "pass")
+    let mut out = vec![];
+    let mut build: Option<&str> = None;
+    for run in prior.iter().rev() {
+        if build.map_or(false, |b| b != run.build) {
+            continue;
+        }
+        let Some(s) = run.get(stage).filter(|s| s.status == "pass") else { continue };
+        let got = usable(s);
+        if !got.is_empty() {
+            build.get_or_insert(&run.build);
+            out.extend(got);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -69,12 +84,15 @@ mod tests {
         }
         let all = load_all(&d);
         assert_eq!(all.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["r1", "r2", "r3"]);
-        assert_eq!(baseline_for(&all, None, "a").unwrap().status, "pass");
+        assert_eq!(baseline_for(&all, None, "a").len(), 1);
         pin(&d, "r2").unwrap();
         assert_eq!(pinned(&d).as_deref(), Some("r2"));
-        assert_eq!(baseline_for(&all, pinned(&d).as_deref(), "a").unwrap().status, "fail");
+        assert!(baseline_for(&all, pinned(&d).as_deref(), "a").is_empty(), "a failed pinned run is no yardstick");
         assert!(pin(&d, "nope").is_err());
-        assert!(baseline_for(&all, None, "zzz").is_none());
+        assert!(baseline_for(&all, None, "zzz").is_empty());
+        let mut noisy = run("r4", 40, "a", "pass");
+        noisy.stages[0].noisy = true;
+        assert_eq!(baseline_for(&[noisy], None, "a").len(), 0);
         std::fs::remove_dir_all(&d).ok();
     }
 }

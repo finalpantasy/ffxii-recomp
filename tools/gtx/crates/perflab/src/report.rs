@@ -11,6 +11,7 @@
 //! class's pin (or the baseline) and are not stepped.
 use crate::budget::{same, Run};
 use crate::sweep::show;
+use gtx_core::load::compare;
 use serde_json::{json, Value};
 
 pub fn metric(r: &Run, m: &str) -> Option<f64> {
@@ -32,10 +33,20 @@ pub fn costs(spec: &Value, runs: &[Run], cost_metric: &str) -> Vec<Value> {
                 continue;
             };
             let cost = metric(run, cost_metric).zip(metric(base, cost_metric)).map(|(a, b)| a - b);
+            // With repeats on both sides the spread says whether the difference is real, and bounds it when not.
+            let of = |r: &Run, m: &str| r.reps.iter().filter_map(|x| x[m].as_f64()).collect::<Vec<_>>();
+            let ch = (!is_base).then(|| compare(&of(base, cost_metric), &of(run, cost_metric))).flatten().filter(|c| c.measured);
+            let cpu = (!is_base).then(|| compare(&of(base, "main_ms_per_frame"), &of(run, "main_ms_per_frame"))).flatten().filter(|c| c.measured);
+            let usable = !run.noisy && !base.noisy;
+            let resolved = ch.filter(|_| usable).map(|c| c.beyond);
+            let bound = ch.filter(|_| usable).map(|c| c.delta.abs() + c.noise());
             let cap = run.settings["fps"].as_f64();
             let at_cap = cap.zip(metric(run, "fps_mean")).map_or(false, |(c, f)| f >= c * 0.97);
             out.push(json!({
                 "axis": name, "value": v, "baseline": is_base, "cost_ms": cost, "at_cap": at_cap,
+                "resolved": resolved, "noise_ms": ch.map(|c| c.noise()), "bound_ms": bound,
+                "cpu_cost_ms": cpu.map(|c| c.delta), "cpu_noise_ms": cpu.map(|c| c.noise()), "main_ms_per_frame": metric(run, "main_ms_per_frame"),
+                "gpu_util_pct": metric(run, "gpu_util_pct"),
                 "fps_mean": metric(run, "fps_mean"), "frame_ms_p50": metric(run, "frame_ms_p50"), "frame_ms_p95": metric(run, "frame_ms_p95"),
                 "noisy": run.noisy, "cpu_t1_pct": metric(run, "cpu_t1_pct"), "cpu_t2_pct": metric(run, "cpu_t2_pct"), "mem_mb": metric(run, "mem_mb"),
                 "pin": ax["pin"].as_bool().unwrap_or(false),
@@ -115,7 +126,7 @@ pub fn recommend(spec: &Value, runs: &[Run], class: &Value, cost_metric: &str) -
 mod tests {
     use super::*;
     fn r(id: &str, s: Value, p50: f64) -> Run {
-        Run { id: id.into(), settings: s, metrics: json!({"frame_ms_p50": p50, "fps_mean": 1000.0 / p50}), noisy: false }
+        Run { id: id.into(), settings: s, metrics: json!({"frame_ms_p50": p50, "fps_mean": 1000.0 / p50}), noisy: false, reps: vec![] }
     }
     fn fixture() -> (Value, Vec<Run>) {
         let spec = json!({"baseline": {"fps": 240, "render_scale": 1.0, "shadow_scale": 1.0},
@@ -134,6 +145,29 @@ mod tests {
             r("shadow_scale=2.0", s("shadow_scale", 2.0), 5.0),
         ];
         (spec, runs)
+    }
+    #[test]
+    fn repeats_resolve_or_bound_a_cost() {
+        let (spec, mut runs) = fixture();
+        let reps = |v: [f64; 3]| v.iter().map(|x| json!({"frame_ms_p50": x})).collect::<Vec<_>>();
+        for r in runs.iter_mut() {
+            r.reps = match r.id.as_str() {
+                "base" => reps([4.0, 4.4, 4.2]),
+                "render_scale=2.0" => reps([10.0, 10.3, 10.1]),
+                "shadow_scale=2.0" => reps([4.3, 4.9, 4.4]),
+                _ => vec![],
+            };
+        }
+        let c = costs(&spec, &runs, "frame_ms_p50");
+        let get = |a: &str, v: f64| c.iter().find(|x| x["axis"] == a && same(&x["value"], &json!(v))).unwrap().clone();
+        assert_eq!(get("render_scale", 2.0)["resolved"], true);
+        let s = get("shadow_scale", 2.0);
+        assert_eq!(s["resolved"], false);
+        assert!(s["bound_ms"].as_f64().unwrap() > 0.6);
+        // a noisy side decides nothing
+        runs.iter_mut().find(|r| r.id == "render_scale=2.0").unwrap().noisy = true;
+        let c = costs(&spec, &runs, "frame_ms_p50");
+        assert!(c.iter().find(|x| x["axis"] == "render_scale" && same(&x["value"], &json!(2.0))).unwrap()["resolved"].is_null());
     }
     #[test]
     fn costs_are_deltas_and_baseline_is_zero() {
