@@ -1,4 +1,4 @@
-From 31a3ffe58fbd3e0a8cea1d4dc393601f9293bdb4 Mon Sep 17 00:00:00 2001
+From 742a531e2b3808328585d5421e4d8275ba50a8ae Mon Sep 17 00:00:00 2001
 From: finalpantasy <finalpantasy@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 00:45:45 -0500
 Subject: [PATCH] Guest clock hook: x86/guest_clock.h lets a project make the

@@ -1,4 +1,4 @@
-From 3ceeada610ec35e99e20bd716704d48c69a02b3a Mon Sep 17 00:00:00 2001
+From 05c6ee7c66693e833138a4d7b0a5869413752f13 Mon Sep 17 00:00:00 2001
 From: finalpantasy <finalpantasy@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 23:50:54 -0500
 Subject: [PATCH] mmdevapi: project output options (mix channel count,

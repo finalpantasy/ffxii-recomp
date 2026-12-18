@@ -1,4 +1,4 @@
-From 90cc8af783cfc3b146bd3b41c9ab30a1f83b9b45 Mon Sep 17 00:00:00 2001
+From b0852f131b717c3bb2dc43f1335697afb51ccacf Mon Sep 17 00:00:00 2001
 From: finalpantasy <finalpantasy@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 00:00:17 -0500
 Subject: [PATCH] Sharp text: optional replacement of the game's font shader
@@ -11,10 +11,10 @@ magnified, otherwise identical to the shader it replaces. Off by default.
  1 file changed, 136 insertions(+)
 
 diff --git a/platforms/win32/src/win32/d3d11.cpp b/platforms/win32/src/win32/d3d11.cpp
-index 3c6a4ee..cd21c69 100644
+index 6fcd87d..5a87ed4 100644
 --- a/platforms/win32/src/win32/d3d11.cpp
 +++ b/platforms/win32/src/win32/d3d11.cpp
-@@ -929,6 +929,7 @@ void Dump() {
+@@ -930,6 +930,7 @@ void Dump() {
  // shader also draws the zero-width side strips, which stay.
  }  // namespace
  int g_no_letterbox = -1;  // -1: the environment decides
@@ -22,7 +22,7 @@ index 3c6a4ee..cd21c69 100644
  // <ID>_D3D_HIDE_UI=1, or recomp::hle::g_hide_ui (the model viewer): skip the 2D HUD drawn over the
  // finished frame (draws with the 2D vertex shader FC8DBDDC3FA2F656, except its two scene-pass uses).
  int g_hide_ui = -1;  // -1: the environment decides
-@@ -1272,6 +1273,135 @@ bool Draw(gaddr ctx, uint32_t count, uint32_t start, int32_t base) {
+@@ -1273,6 +1274,135 @@ bool Draw(gaddr ctx, uint32_t count, uint32_t start, int32_t base) {
  }
  }  // namespace subtitles
  
@@ -158,21 +158,25 @@ index 3c6a4ee..cd21c69 100644
  // <ID>_D3D_SHADOW_SCALE=k (0.5-4): render the game's shadow atlas at k times
  // its size. Matches 2D textures shaped like that atlas (width 3x height,
  // height 512/768/1024/2048, render-target or depth, one mip, one layer, one
-@@ -1547,6 +1677,7 @@ uint32_t CreateShader(Ctx& c, uint32_t stage) {
-   if (SUCCEEDED(hr)) letterbox::OnShader(host, code, size);
+@@ -1549,6 +1679,7 @@ uint32_t CreateShader(Ctx& c, uint32_t stage) {
    if (SUCCEEDED(hr) && stage == 2) charpbr::OnShader(device, host, code, size);
+   if (SUCCEEDED(hr) && stage == 2) postfx::OnShader(device, host, code, size);
    if (SUCCEEDED(hr) && stage == 2) subtitles::OnShader(device, host, code, size);
 +  if (SUCCEEDED(hr) && stage == 2) hdtext::OnShader(device, host, code, size);
    // <ID>_D3D_DUMP_SHADERS=1: write each new shader blob to sh-<stage>-<hash>.dxbc.
    static const bool dump = [] {
      const char* e = Env("D3D_DUMP_SHADERS");
-@@ -2657,7 +2788,12 @@ void CheckWorkSize(const char* method, const Ctx& c, int nargs, uint64_t limit)
+@@ -2685,11 +2816,16 @@ void CheckWorkSize(const char* method, const Ctx& c, int nargs, uint64_t limit)
      if (#method[4] == 'I' && !#method[11] &&                                          \
          subtitles::Draw(Arg(c, 0), uint32_t(Arg(c, 1)), uint32_t(Arg(c, 2)), int32_t(Arg(c, 3)))) \
        return 0;                                                                          \
 +    ID3D11PixelShader* hd = hdtext::Pick(letterbox::g_ps, subtitles::g_srv0);            \
 +    if (hd) Rec(Arg(c, 0), &ID3D11DeviceContext::PSSetShader, hd, nullptr, 0u);          \
      RecCall(Arg(c, 0), &ID3D11DeviceContext::method) args;                                \
+     if (#method[1] == 'r' && postfx::BeginMask(HostContext(Arg(c, 0)), !g_rec.deferred)) { \
+       RecCall(Arg(c, 0), &ID3D11DeviceContext::method) args;                              \
+       postfx::EndMask(HostContext(Arg(c, 0)));                                             \
+     }                                                                                      \
 +    if (hd)                                                                              \
 +      Rec(Arg(c, 0), &ID3D11DeviceContext::PSSetShader,                                  \
 +          static_cast<ID3D11PixelShader*>(const_cast<void*>(letterbox::g_ps)), nullptr, 0u); \

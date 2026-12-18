@@ -1,4 +1,4 @@
-From 72c5fcaf083d25e05e3853ff55eb70ed854acc11 Mon Sep 17 00:00:00 2001
+From 2a740f7b31cb89ef06a1b768e9b009b626fdebf4 Mon Sep 17 00:00:00 2001
 From: finalpantasy <finalpantasy@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 00:40:28 -0500
 Subject: [PATCH] D3D interpolation: FFXII_D3D_INTERP=0 means off for blending
@@ -10,10 +10,10 @@ Subject: [PATCH] D3D interpolation: FFXII_D3D_INTERP=0 means off for blending
  2 files changed, 3 insertions(+), 2 deletions(-)
 
 diff --git a/platforms/win32/src/win32/d3d11.cpp b/platforms/win32/src/win32/d3d11.cpp
-index cd21c69..c4eaa3d 100644
+index 5a87ed4..91019e3 100644
 --- a/platforms/win32/src/win32/d3d11.cpp
 +++ b/platforms/win32/src/win32/d3d11.cpp
-@@ -528,7 +528,7 @@ void StartRecording(ID3D11Device* device, ID3D11DeviceContext* immediate) {
+@@ -529,7 +529,7 @@ void StartRecording(ID3D11Device* device, ID3D11DeviceContext* immediate) {
      std::fprintf(stderr, "[d3d11] driver command lists %d, concurrent creates %d, flags 0x%X\n",
                   int(th.DriverCommandLists), int(th.DriverConcurrentCreates),
                   device->GetCreationFlags());
@@ -23,10 +23,10 @@ index cd21c69..c4eaa3d 100644
      if (SUCCEEDED(device->CreateDeferredContext(0, &blend)) && blend) {
        g_rec.blend = blend;
 diff --git a/platforms/win32/src/win32/dxgi.cpp b/platforms/win32/src/win32/dxgi.cpp
-index 2746663..251fd8b 100644
+index c7e01dd..805338a 100644
 --- a/platforms/win32/src/win32/dxgi.cpp
 +++ b/platforms/win32/src/win32/dxgi.cpp
-@@ -1173,7 +1173,8 @@ void PresenterWaitTaken() {
+@@ -1184,7 +1184,8 @@ void PresenterWaitTaken() {
  bool PacingOn() {
    static const bool on = [] {
      const char* v = Env("D3D_PACE");

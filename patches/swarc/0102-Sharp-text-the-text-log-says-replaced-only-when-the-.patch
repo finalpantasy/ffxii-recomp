@@ -1,4 +1,4 @@
-From 953d09be84de59a67ca6bff77e8a352e5522c091 Mon Sep 17 00:00:00 2001
+From c9df723986205a5aadef11bbeb5d6b9978219b44 Mon Sep 17 00:00:00 2001
 From: finalpantasy <finalpantasy@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 01:11:47 -0500
 Subject: [PATCH] Sharp text: the text log says replaced only when the
@@ -9,10 +9,10 @@ Subject: [PATCH] Sharp text: the text log says replaced only when the
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/platforms/win32/src/win32/d3d11.cpp b/platforms/win32/src/win32/d3d11.cpp
-index c4eaa3d..841dd0d 100644
+index 91019e3..c1cae9b 100644
 --- a/platforms/win32/src/win32/d3d11.cpp
 +++ b/platforms/win32/src/win32/d3d11.cpp
-@@ -1395,7 +1395,7 @@ ID3D11PixelShader* Pick(const void* ps, ID3D11ShaderResourceView* srv) {
+@@ -1396,7 +1396,7 @@ ID3D11PixelShader* Pick(const void* ps, ID3D11ShaderResourceView* srv) {
      std::lock_guard<std::mutex> lock(g_mu);
      if (seen.insert({hash, (uint64_t(d.Width) << 32) | d.Height}).second)
        WarnF("[hdtext] ps %016llx draws %ux%u format %d%s\n", static_cast<unsigned long long>(hash), d.Width,

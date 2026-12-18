@@ -1,4 +1,4 @@
-From d5babc844e312d9aede873ae70a1e146c7216b5d Mon Sep 17 00:00:00 2001
+From 197ceb7aa872fb266c8f46efd33eb0f663869509 Mon Sep 17 00:00:00 2001
 From: finalpantasy <finalpantasy@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 01:25:36 -0500
 Subject: [PATCH] d3d11: shader create stats (ID_D3D_SHADER_STATS) and shader
@@ -13,10 +13,10 @@ instead of calling the driver again.
  1 file changed, 121 insertions(+)
 
 diff --git a/platforms/win32/src/win32/d3d11.cpp b/platforms/win32/src/win32/d3d11.cpp
-index 3c6a4ee..5e5a4bb 100644
+index c1cae9b..73bbf1a 100644
 --- a/platforms/win32/src/win32/d3d11.cpp
 +++ b/platforms/win32/src/win32/d3d11.cpp
-@@ -1517,6 +1517,114 @@ uint32_t CreateTexture3D(Ctx& c) {
+@@ -1648,6 +1648,114 @@ uint32_t CreateTexture3D(Ctx& c) {
    return uint32_t(hr);
  }
  
@@ -131,7 +131,7 @@ index 3c6a4ee..5e5a4bb 100644
  uint32_t CreateShader(Ctx& c, uint32_t stage) {
    gaddr out = stage == 0 ? Arg(c, 4) : stage == 1 ? Arg(c, 4) : Arg(c, 4);
    if (!Arg(c, 1) || !Arg(c, 2) || !out) return kEInvalidArg;
-@@ -1527,6 +1635,17 @@ uint32_t CreateShader(Ctx& c, uint32_t stage) {
+@@ -1658,6 +1766,17 @@ uint32_t CreateShader(Ctx& c, uint32_t stage) {
    IUnknown* host = nullptr;
    GUID iid{};
    HRESULT hr = E_FAIL;
@@ -149,7 +149,7 @@ index 3c6a4ee..5e5a4bb 100644
    if (stage == 0) {
      ID3D11VertexShader* shader = nullptr;
      hr = device->CreateVertexShader(code, size, linkage, &shader);
-@@ -1543,6 +1662,8 @@ uint32_t CreateShader(Ctx& c, uint32_t stage) {
+@@ -1674,6 +1793,8 @@ uint32_t CreateShader(Ctx& c, uint32_t stage) {
      host = shader;
      iid = __uuidof(ID3D11PixelShader);
    }

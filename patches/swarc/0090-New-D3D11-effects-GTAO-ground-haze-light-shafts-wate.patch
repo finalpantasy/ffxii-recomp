@@ -1,4 +1,4 @@
-From 75025e26148e6895996784c51dfea70025d08824 Mon Sep 17 00:00:00 2001
+From c2ba0ded9e58d5218a87946ee8ed71e48e131f36 Mon Sep 17 00:00:00 2001
 From: finalpantasy <finalpantasy@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 00:27:02 -0500
 Subject: [PATCH] New D3D11 effects: GTAO, ground haze, light shafts, water
