@@ -107,6 +107,8 @@ All on by default. Config > Bug Fixes turns all of them on or off while playing 
 
 Auto pause on focus loss (No Auto Pause), experience only for the active party (Full Party Experience Share), bazaar loot consumption (Thrifty Bazaar), damage and inventory caps (Inventory Unleashed), gambit count. These belong to options or mods, not to retail fixes.
 
+Overhead HP bar steps: the bar has 26 pictures in 4% steps. The three `divss` by 26.0 (0x916484) at 0x2C5FC9, 0x2C605B and 0x2C60ED map a picture index to its place in the strip; 99% HP picks picture 24, not the full one, so the bar does not look full at 99%. Accurate Overhead HP Bars changes the divisor to 101 because it ships 101 pictures (1% steps): finer steps, not a fix. The low end (empty bar while alive) is fixed above.
+
 ## Exploits: leave alone
 
 Popular exploits (for example chain farming, Henne Mines license-point farming and treasure-RNG manipulation) are not removed.
