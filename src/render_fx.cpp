@@ -12,6 +12,8 @@ extern std::atomic<int> g_ao, g_fog, g_shafts, g_ssr, g_sky;
 }
 namespace recomp::hle::hdr {
 extern std::atomic<int> g_hdr;
+// Every flip swap chain is made 10-bit so HDR can be switched by colour space alone.
+extern std::atomic<bool> g_live;
 }
 
 namespace ffxii::render_fx {
@@ -33,8 +35,8 @@ const Option kOptions[kCount] = {
     {"Sky", "FFXII_FX_SKY", "--sky", "Drifting clouds",
      "A moving cloud layer over the game's sky.", {"off", "on"}, {"Off", "On"}, true},
     {"HDR", "FFXII_HDR", "--hdr", "HDR output",
-     "Brighter highlights on an HDR display with Windows HDR on. Applies at the next start.",
-     {"off", "on", "force"}, {"Off", "On", "Force"}, false},
+     "Brighter highlights on an HDR display with Windows HDR on.",
+     {"off", "on", "force"}, {"Off", "On", "Force"}, true},
 };
 
 std::atomic<int>* Live(int i) {
@@ -95,6 +97,7 @@ int ParseFlag(const std::string& flag, const std::string& word) {
 }
 
 void ApplyIni() {
+  ::recomp::hle::hdr::g_live.store(true);
   // HDR brightness in nits, for hand editing.
   const char* const nits[2][2] = {{"HDRPaperWhite", "FFXII_HDR_PAPER"}, {"HDRPeak", "FFXII_HDR_PEAK"}};
   for (const auto& n : nits) {

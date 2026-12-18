@@ -16,12 +16,12 @@
       "kind": "git-fork",
       "upstream_url": "https://github.com/JTM-rootstorm/SwARc.git",
       "upstream_base": "9170ecc1ebea55ef48a0a7b9c10882711dd3c213",
-      "required_head": "675c49903c85ce970404cad7a18b316bd662a376",
-      "commits_after_base": 96,
+      "required_head": "e45d359db24719b0f97ff167873dfdfbed31c69e",
+      "commits_after_base": 98,
       "patch_directory": "patches/swarc",
-      "patch_count": 96,
-      "last_patch": "0160-mmdevapi-live-output-options-change-the-output-chann.patch",
-      "patched_tree": "cea7ac3921e7d0838206f530229b967caaacb3e1",
+      "patch_count": 98,
+      "last_patch": "0162-d3d11-dxgi-switch-interpolated-frames-on-and-off-at-.patch",
+      "patched_tree": "8094027396b96a264d48d5a1827672618213b334",
       "publication_required": false
     },
     "wasmtime": {

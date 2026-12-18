@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <type_traits>
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -106,7 +107,91 @@ void LoadHook(recomp::Ctx& c) {
   }
 }
 
+// Settings written at run time (Write: Luau ffxii.settings.set, dev port opt)
+// only store the value; the renderer reads most of them when it builds its
+// resources. The retail Config page applies a change right after its setter
+// (0x1D1660: Shadows at 0x1D49C1, MSAA 0x1D4A3D, Post AA 0x1D4A8A, Quality
+// 0x1D4B7D through 0x1D5120). Frame() repeats those steps on the game thread.
+std::atomic<std::uint32_t> g_pending{0};
+std::atomic<std::int32_t> g_pending_quality{-1};
+
+constexpr std::uint32_t kQuality = 3, kAnisotropic = 6, kShadow = 7, kMsaa = 8, kPostAa = 9,
+                        kWaterQuality = 16;
+constexpr std::uint32_t kApplied = (1u << kQuality) | (1u << kAnisotropic) | (1u << kShadow) |
+                                   (1u << kMsaa) | (1u << kPostAa) | (1u << kWaterQuality);
+// Rows the retail page marks as a custom preset (Quality = 3) after a change.
+constexpr std::uint32_t kCustomRows = (1u << kAnisotropic) | (1u << kShadow) | (1u << kMsaa) |
+                                      (1u << kPostAa) | (1u << 10) | (1u << 12) | (1u << 13) | (1u << 15);
+
+std::uint32_t U32(std::uint64_t va) { return *guest::At<std::uint32_t>(va); }
+std::uint64_t U64(std::uint64_t va) { return *guest::At<std::uint64_t>(va); }
+
+void Apply(recomp::Ctx& c, std::uint32_t mask, std::int32_t quality) {
+  const std::uint64_t s = guest::kSettings.Get();
+  if (!s) return;
+  if (mask & (1u << kQuality)) {
+    // 0x1DE4F0 fills the preset's fields and returns early when the stored
+    // value already equals the new one, which Write has just made true.
+    *guest::At<std::int32_t>(s + kQuality * 4) = -1;
+    recomp::CallGuest(c, 0x1DE4F0, {s, std::uint64_t(std::uint32_t(quality))});
+    mask |= kApplied;  // 0x1D5120 then applies every subsystem
+  } else if (mask & kCustomRows) {
+    *guest::At<std::int32_t>(s + kQuality * 4) = 3;
+  }
+  if (mask & (1u << kAnisotropic)) {
+    recomp::CallGuest(c, 0x18AC50, {U64(0x1F7E340)});
+    const std::uint64_t o = recomp::CallGuest(c, 0x1BDAB0, {});
+    recomp::CallGuest(c, 0x1BD940, {o});
+  }
+  if (mask & (1u << kWaterQuality)) {
+    const std::uint64_t o = recomp::CallGuest(c, 0x1A9930, {});
+    recomp::CallGuest(c, 0x1A5B00, {o, U32(s + kWaterQuality * 4)});
+  }
+  if (mask & (1u << kShadow)) {
+    const std::uint32_t wh = std::uint32_t(recomp::CallGuest(c, 0x1DE5A0, {s}));
+    const std::uint64_t obj = recomp::CallGuest(c, 0x1F0850, {});
+    if (obj)
+      recomp::CallGuest(c, 0x1EF520, {obj, std::uint64_t(std::int64_t(std::int32_t(wh) >> 16)),
+                                      std::uint64_t(std::int64_t(std::int16_t(wh & 0xFFFF)))});
+  }
+  if (mask & (1u << kMsaa)) {
+    std::uint64_t o = recomp::CallGuest(c, 0x189120, {});
+    *guest::At<std::uint8_t>(o + 0xDBA) = U32(s + kMsaa * 4) != 0;
+    const std::uint64_t v = std::uint32_t(recomp::CallGuest(c, 0x1DE570, {s}));
+    o = recomp::CallGuest(c, 0x189120, {});
+    recomp::CallGuest(c, 0x189520, {o, v});
+  }
+  if (mask & (1u << kPostAa)) {
+    const std::uint64_t o = recomp::CallGuest(c, 0x193D50, {});
+    *guest::At<std::uint8_t>(o + 0x4A3) = U32(s + kPostAa * 4) == 1;
+  }
+  std::fprintf(stderr, "[settings] applied live (mask %05X, quality %d)\n", mask & kApplied,
+               *guest::At<std::int32_t>(s + kQuality * 4));
+}
+
 }  // namespace
+
+thread_local recomp::Ctx* t_limiter = nullptr;
+
+void Frame(recomp::Ctx& c) {
+  if (!g_pending.load(std::memory_order_relaxed)) return;
+  const std::uint32_t mask = g_pending.exchange(0);
+  const std::int32_t quality = g_pending_quality.exchange(-1);
+  // CallGuest loads the argument registers and the callees clobber the
+  // volatile ones; the limiter's caller may still read them.
+  const std::uint64_t rax = c.rax, rcx = c.rcx, rdx = c.rdx, r8 = c.r8, r9 = c.r9, r10 = c.r10, r11 = c.r11;
+  std::remove_cvref_t<decltype(c.xmm[0])> x[6];
+  for (int i = 0; i < 6; i++) x[i] = c.xmm[i];
+  Apply(c, mask, quality);
+  c.rax = rax; c.rcx = rcx; c.rdx = rdx; c.r8 = r8; c.r9 = r9; c.r10 = r10; c.r11 = r11;
+  for (int i = 0; i < 6; i++) c.xmm[i] = x[i];
+}
+
+void BeginFrame(recomp::Ctx& c) {
+  t_limiter = &c;
+  Frame(c);
+}
+void EndFrame() { t_limiter = nullptr; }
 
 bool Read(std::string_view name, const std::int32_t*& value, std::string& error) {
   std::uint32_t index;
@@ -139,6 +224,9 @@ bool Write(std::string_view name, std::string_view requested, std::string& error
       if (override.index != index) continue;
       *guest::At<std::uint32_t>(settings + index * sizeof(std::uint32_t)) = override.value;
       Log(override);
+      if (index == kQuality) g_pending_quality.store(std::int32_t(override.value));
+      g_pending.fetch_or(1u << index);
+      if (t_limiter) Frame(*t_limiter);  // inside the limiter (dev port, paused or not)
       break;
     }
   }

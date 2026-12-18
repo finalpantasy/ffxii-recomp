@@ -45,8 +45,8 @@ localized labels), 4 Ultra (game High, atlas x2). The game setting stays 0-2; th
 change of the game value is one retail step the original step function makes. The layer scales
 2D render/depth textures shaped like the atlas (W = 3H, H in 512/768/1024/2048, 1 mip, 1 layer,
 1 sample; clamped to 16384) and the viewports and scissors set while one is bound (re-sent when
-the bound targets change scale). Retail builds the atlas only at start, so every Shadows change
-applies at the next start, as before.
+the bound targets change scale). Correction (12-18): retail rebuilds the atlas live, not only
+at start; since 12-18 every Shadows change applies at once (see "Live render options" below).
 
 Verified (hidden, muted): the row shows "Ultra (4096 x 4096)" and "Lowest (256 x 256)", stays at
 the ends, writes `ShadowScale` (c6505); restarts made 768x256 at Lowest (c6506) and 12288x4096 at
@@ -194,3 +194,56 @@ level is the one named Minimum. Number choices (16x, 200%, 240 FPS, MSAA 8x) kee
   read Minimum/Maximum too.
 Verified (hidden, muted, runs mx1/mx2): Graphical Quality Minimum and Maximum, Water Shader
 Maximum, Shadows Maximum (4096 x 4096), Character Shading Maximum; no FATAL.
+
+## Live render options (2026-12-18)
+Shadows, HDR and Frame Interpolation now change without a restart, from their menu rows, the
+launcher/ini path and the dev port (`ffxii-dev opt <IniKey> <value>`: ShadowScale 0.5|1|2,
+RenderScale 0.5-2, HDR 0|1|2, Interpolation 0|1; it calls the same functions as the rows).
+- **Shadows.** The shadow object (made by 0x1F0850, global 0x1F82EA8) rebuilds its atlas on the
+  next shadow update 0x1F0AD0 when byte +0xAFE is set: it flushes the renderer, resizes both cascade
+  targets through 0x1EEE80 to 3 * [+0xB00] x [+0xB04], copies the size to +0x844/+0x848 and clears
+  the flag. The retail Shadows step asks for it the same way (0x1EF520, from 0x1D4A1E), so the
+  retail row was live already. `SetShadowScale` (`src/config_rows.cpp`) sets the flag with the
+  current size; SwARc creates the new textures at the new scale, and `PatchConstants` follows the
+  newest atlas.
+- **HDR** (SwARc 0161). With `hdr::g_live` (set by `render_fx::ApplyIni`) every flip swap chain is
+  10-bit from the start, so a switch is `SetColorSpace1` plus the PQ pass, with no ResizeBuffers.
+  `FFXII_HDR_LIVE=0` keeps the old start-only chain.
+- **Frame Interpolation** (SwARc 0162). `g_interp_live` switches at the end of a present: on, two
+  deferred contexts get the immediate context's whole state and dynamic buffers are seeded from
+  their kept shadows; off, the presenter finishes, the main list runs and its state goes back to
+  the immediate context. Only at 60 fps or less, as before. `--interp-no-pace` and a bare
+  `FFXII_D3D_RECORD` keep the fixed start-only setup.
+- **Render Scale above 100% stays a next-start setting.** It works by making the game's resolution
+  k times the window, and the game never rebuilds its swap chain or screen-sized targets at run
+  time: storing a new mode index (0x1DC920, display object from 0x1DDAB0: mode list at +0x28,
+  windowed index +0x24, fullscreen index +0x38) or rewriting Resolution/WindowSize and posting the
+  app's display event 5 (0x7A03D0) changed nothing (render-fx exe, 1280x720 windowed). A live
+  version would have to resize the swap chain and every screen-sized target behind the game.
+  0.5-1.0 was live already.
+
+Verified (hidden, muted, 1280x720, Dalmasca Westersand, `lanes/live-render-run`):
+- run3, game running, field then a battle (Attack and Lunge actions counted): each option switched
+  6 times in each place, interpolation 6 on and 6 off; frames 4,126 to 8,081; no FATAL.
+- run4, the same with `FFXII_D3D_DEBUG=1` and without interpolation: no FATAL, and the debug layer
+  printed only the 6 frame-0 warnings every start prints.
+- run5 (`FFXII_DUMP_BLENDED=1`): blended frames after switching interpolation on at run time,
+  twice, show the whole scene.
+- Same-frame pairs (paused; a second shot of the unchanged scene is the noise floor, 0.81% of
+  pixels changed): ShadowScale 2 changed 3.0% and 0.5 changed 4.3%, on ground-shadow edges and
+  self-shadowing; RenderScale 0.5 changed 17.7% (floor 0.74%); HDR Force changed the whole frame.
+
+Not verified: HDR on an HDR display (this PC's display is SDR; only Force was seen), clicking the
+rows in the menu (the dev port calls the same setters), GPU cost of the 10-bit chain. Interpolation
+with the D3D debug layer was not tested: the process ends without a message within about 600 frames
+even on the unmodified exe (render-fx build) when started with `FFXII_D3D_DEBUG=1 --interp`.
+
+### Game settings changed at run time (2026-12-18)
+
+`ffxii.settings.set` (Luau) and the dev port `opt` used to store Shadow, Quality, MSAA, Post AA,
+Anisotropic and Water values without applying them. `src/settings_runtime.cpp` now queues the
+change and, on the game thread, repeats the steps the retail Config page runs after its setter
+(0x1D1660: Shadows 0x1D49C1, MSAA 0x1D4A3D, Post AA 0x1D4A8A, Quality 0x1D4B7D through
+0x1D5120). Quality first resets the stored value so the preset fill 0x1DE4F0 does not return
+early. Checked with stepped screenshots: Shadow and Quality change live with no fatal. MSAA is
+not checked visually, and draw distance far-horizon is not checked.
