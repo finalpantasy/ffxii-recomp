@@ -26,6 +26,7 @@ mod gui_board;
 mod gui_place;
 mod gui_equip;
 mod gui_save;
+mod gui_tools;
 mod save;
 mod faces;
 mod game;

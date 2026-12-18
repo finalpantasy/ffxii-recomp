@@ -50,6 +50,7 @@ impl Tool {
             "gambits" => Surface::Gambits,
             "layers" => Surface::Diff,
             "find" => Surface::Find,
+            "tools" => Surface::Tools,
             "actions" => Surface::Actions,
             "live" => Surface::Viewport,
             k => Surface::Table(k.into()),

@@ -44,6 +44,7 @@ pub enum Surface {
     Diff,
     Viewport,
     Actions,
+    Tools,
 }
 
 impl Surface {
@@ -61,6 +62,7 @@ impl Surface {
             Surface::Diff => "Changes and conflicts".into(),
             Surface::Viewport => "Live game".into(),
             Surface::Actions => "Actions and presets".into(),
+            Surface::Tools => "Modding tools".into(),
         }
     }
     pub fn rail(&self) -> Rail {
@@ -72,6 +74,7 @@ impl Surface {
             Surface::Randomizer | Surface::Balancer | Surface::Placement | Surface::Viewport => Rail::World,
             Surface::Diff => Rail::Mods,
             Surface::Actions => Rail::Ai,
+            Surface::Tools => Rail::Ai,
         }
     }
     /// The op behind the surface, for tooltips.
@@ -89,6 +92,7 @@ impl Surface {
             Surface::Diff => "diff",
             Surface::Viewport => "ffxii-dev shot",
             Surface::Actions => "(replays ops)",
+            Surface::Tools => "(every tool op)",
         }
     }
 }
@@ -288,6 +292,7 @@ impl Studio {
             "placement" => Surface::Placement,
             "diff" => Surface::Diff,
             "find" => Surface::Find,
+            "tools" => Surface::Tools,
             "actions" => Surface::Actions,
             "viewport" => Surface::Viewport,
             "" if env("FFXII_MOD_MODE") == "review" => Surface::Diff,
@@ -1167,6 +1172,7 @@ impl Studio {
             Surface::Diff => crate::gui_deck::diff_surface(self, ui),
             Surface::Viewport => crate::gui_deck::viewport_surface(self, ui),
             Surface::Actions => crate::gui_deck::actions_surface(self, ui),
+            Surface::Tools => crate::gui_tools::tools_surface(self, ui),
         }
     }
 

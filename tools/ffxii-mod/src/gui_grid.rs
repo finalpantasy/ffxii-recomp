@@ -573,6 +573,7 @@ fn context_inspector(s: &mut Studio, ui: &mut egui::Ui, sf: &Surface) {
         Surface::Diff => ("Every field the visible layers change against vanilla, with each layer's operation, and the conflicts.", &["diff", "layers"]),
         Surface::Viewport => ("The running game through the dev port (FFXII_DEVPORT=7750). Use ffxii-dev to launch it hidden.", &["ffxii-dev shot", "ffxii-dev ping"]),
         Surface::Actions => ("Recorded steps and built-in presets. Playing one runs its ops on the active mod, undone in one step.", &["(any op)"]),
+        Surface::Tools => ("The twenty modding tools. Each one is a set of ops, the same in the CLI, MCP and the JSON API; click an op to fill in its form.", &["(every tool op)"]),
         Surface::Table(_) => ("", &[]),
     };
     ui.label(RichText::new(what).color(th::TEXT_DIM));

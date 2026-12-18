@@ -17,6 +17,10 @@ macro_rules! tools {
             $(v.extend($m::catalog());)*
             v
         }
+        /// Each tool module with the names of its ops, in registry order (Mod Studio's tools page).
+        pub fn groups() -> Vec<(&'static str, Vec<&'static str>)> {
+            vec![$((stringify!($m), $m::catalog().into_iter().map(|c| c.0).collect())),*]
+        }
         pub fn call(ctx: &mut Ctx, op: &str, a: &Value) -> Option<Result<Value, String>> {
             $(if let Some(r) = $m::call(ctx, op, a) { return Some(r); })*
             None
