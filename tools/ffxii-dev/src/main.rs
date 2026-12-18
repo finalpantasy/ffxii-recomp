@@ -800,6 +800,7 @@ fn main() {
                 "ping" | "pause" | "resume" | "pos" | "npcs" => c.req(&cmd, None),
                 "trace" => c.req(&format!("trace {}", need(0, "out.tsv")), None),
                 "find" => c.req(&format!("find {}", args.join(" ")), None),
+                "fx" => c.req(&format!("fx {}", args.join(" ")).trim_end().to_string(), None),
                 "tp" => (|| -> Result<String, String> {
                     let n =
                         |i: usize, w: &str| need(i, w).parse::<f64>().map_err(|e| e.to_string());

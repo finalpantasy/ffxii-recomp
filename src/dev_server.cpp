@@ -75,6 +75,7 @@ using Sock = int;
 #include "entry_trace.h"
 #include "hook_registry.h"
 #include "luau_mods.h"
+#include "render_fx.h"
 #include "viewer.h"
 #include "runtime/env.h"
 #include "runtime/log.h"
@@ -546,6 +547,26 @@ bool Handle(Reader& r, const std::string& line) {
     double secs = 0.15;
     if (std::sscanf(args, "%63s %lf", name, &secs) < 1) return Reply(s, false, "usage: key <name> [secs]\n");
     return recomp::PushTestKey(name, secs) ? Reply(s, true, "") : Reply(s, false, "unknown key name\n");
+  }
+  if (c == "fx") {
+    // Live render-effect switch for same-frame before/after shots:
+    // fx <Key> <value>, Key as in ffxii_recomp.ini (AmbientOcclusion, ...); no args lists them.
+    char key[64] = {};
+    int v = 0;
+    if (std::sscanf(args, "%63s %d", key, &v) < 2) {
+      std::string out;
+      for (int i = 0; i < render_fx::kCount; i++)
+        out += std::string(render_fx::At(i).key) + " " + std::to_string(render_fx::Value(i)) +
+               (render_fx::At(i).live ? "\n" : " (next start)\n");
+      return Reply(s, true, out);
+    }
+    for (int i = 0; i < render_fx::kCount; i++) {
+      if (std::string(render_fx::At(i).key) != key) continue;
+      if (!render_fx::At(i).live) return Reply(s, false, "applies at the next start only\n");
+      render_fx::Set(i, v);
+      return Reply(s, true, std::string(key) + " " + std::to_string(render_fx::Value(i)) + "\n");
+    }
+    return Reply(s, false, "unknown effect\n");
   }
   if (c == "shot") {
     if (!*args) return Reply(s, false, "usage: shot <path>\n");
