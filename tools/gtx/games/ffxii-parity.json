@@ -1,0 +1,22 @@
+{
+  "name": "ffxii",
+  "root": "A:/dev/worktree/final-fantasy-xii/gtx-parity-71e8bb",
+  "scenario": {
+    "exe": "A:/AI/ffxii-win/gtx-scenario/ffxii_recomp.exe",
+    "game_dir": "E:/SteamLibrary/steamapps/common/FINAL FANTASY XII THE ZODIAC AGE",
+    "data": "A:/AI/ffxii-win/gtx-scenario/data",
+    "dev_tool": "A:/AI/ffxii-win/gtx-scenario/ffxii-dev.exe"
+  },
+  "parity": {
+    "header": "src/guest_globals.h",
+    "exclude": ["kHalfRateParity", "kFrameRepeat", "kSaveBlock", "kInventoryWords", "kTicks", "kVbfManager", "kSettings", "kTimingObjA", "kTimingObjB"],
+    "regions": [
+      {"name": "char_table_a", "va": "0x2166480", "len": 18160, "ignore_stride": {"start": "0x13C", "len": 4, "stride": "0x1C8", "count": 40}},
+      {"name": "char_table_b", "va": "0x21B290C", "len": 18160, "ignore_stride": {"start": "0x13C", "len": 4, "stride": "0x1C8", "count": 40}},
+      {"name": "view_matrix", "va": "0x2097560", "len": 64, "kind": "f32", "tol": 0.0001}
+    ],
+    "override": {
+      "kView": {"tol": 0.0001}, "kCameraWorld": {"tol": 0.0001}, "kRenderView": {"tol": 0.0001}, "kRenderView2": {"tol": 0.0001}
+    }
+  }
+}

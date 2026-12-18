@@ -28,6 +28,7 @@ gtx-assetlab = { path = "crates/assetlab" }
 gtx-perflab = { path = "crates/perflab" }
 gtx-evscript = { path = "crates/evscript" }
 gtx-doctor = { path = "crates/doctor" }
+gtx-parity = { path = "crates/parity" }
 
 [profile.release]
 opt-level = 3
