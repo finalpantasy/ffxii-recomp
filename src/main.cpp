@@ -487,11 +487,16 @@ int main(int argc, char** argv) {
     // For launchers: the mods the game would load, which file each one
     // serves, conflicts and manifest errors, without starting the game.
     const char* dir = std::getenv("FFXII_MODS_DIR");
-    const char* off = std::getenv("FFXII_MODS_DISABLE");
+    // The saved profile and its off list, as a normal start applies them.
+    if (const std::string p = ffxii::config_rows::IniValue("Profile"); !std::getenv("FFXII_PROFILE") && !p.empty())
+      ffxii::mods::SetProfile(p);
+    const char* flag = std::getenv("FFXII_MODS_DISABLE");
+    const std::string off =
+        flag ? flag : ffxii::config_rows::IniValue(ffxii::mods::DisabledKey(ffxii::mods::Profile()));
     const std::string root = ffxii::mods::ResolveRoot(dir ? dir : "", recomp::platform::ExeDir(),
                                                       game_dir.string());
     const ffxii::mods::Index index =
-        ffxii::mods::Build(root, ffxii::mods::ParseIdList(off ? off : ""));
+        ffxii::mods::Build(root, ffxii::mods::ParseIdList(off));
     // Text merging reads the originals from the archive.
     ffxii::vbf::Archive archive;
     std::string verr;

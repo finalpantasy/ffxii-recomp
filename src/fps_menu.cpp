@@ -33,7 +33,6 @@ std::vector<uint8_t> g_term;               // the unit's terminator bytes
 // ("Graphical Qua" + garbage, 2026-12-16): write only while it still matches.
 std::vector<uint8_t> g_now;
 
-std::string IniPath() { return recomp::platform::ExeDir() + "/ffxii_recomp.ini"; }
 
 std::string Label(int fps) { return std::to_string(fps) + " FPS"; }
 
@@ -97,37 +96,9 @@ bool RebuildFitting(const char* what, int table, const text::Bytes& original, te
 
 }  // namespace
 
-int SavedRate() {
-  std::ifstream in(IniPath());
-  std::string line;
-  while (std::getline(in, line)) {
-    const size_t eq = line.find('=');
-    if (eq == std::string::npos) continue;
-    std::string k = line.substr(0, eq);
-    while (!k.empty() && (k.back() == ' ' || k.back() == '\t')) k.pop_back();
-    if (k == kKey) return std::atoi(line.c_str() + eq + 1);
-  }
-  return 0;
-}
+int SavedRate() { return std::atoi(config_rows::IniValue(kKey).c_str()); }
 
-void SaveRate(int fps) {
-  std::vector<std::string> lines;
-  {
-    std::ifstream in(IniPath());
-    std::string line;
-    while (std::getline(in, line)) {
-      if (!line.empty() && line.back() == '\r') line.pop_back();
-      const size_t eq = line.find('=');
-      std::string k = eq == std::string::npos ? "" : line.substr(0, eq);
-      while (!k.empty() && (k.back() == ' ' || k.back() == '\t')) k.pop_back();
-      if (k != kKey) lines.push_back(line);
-    }
-  }
-  lines.push_back(std::string(kKey) + " = " + std::to_string(fps));
-  std::ofstream out(IniPath(), std::ios::binary | std::ios::trunc);
-  for (const std::string& l : lines) out << l << "\n";
-  if (!out) std::fprintf(stderr, "[fps_menu] cannot write %s\n", IniPath().c_str());
-}
+void SaveRate(int fps) { config_rows::SetIniValue(kKey, std::to_string(fps)); }
 
 int Choice(bool game_field_60, int running_fps) {
   std::lock_guard lock(g_mu);

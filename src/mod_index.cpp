@@ -7,8 +7,10 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <sstream>
 
+#include "safe_write.h"
 #include "section_container.h"
 
 namespace fs = std::filesystem;
@@ -59,7 +61,7 @@ void Collect(const fs::path& dir, const fs::path& base, size_t m,
     const fs::path rel = it->path().lexically_relative(base);
     const std::string key = Normalize(Utf8(rel));
     if (skip_top && (key == "mods-report.txt" || key == "mod.ini" ||
-                         key == "resource-ids.ini" || key == "resource-ids.ini.tmp")) continue;
+                         key == "resource-ids.ini" || key == "resource-ids.ini.tmp" || key == "resource-ids.ini.bad")) continue;
     cand[key].push_back({m, Utf8(it->path())});
   }
 }
@@ -322,7 +324,11 @@ std::string SettingValue(const ModInfo& m, const std::string& key) {
   return s->def;
 }
 
-bool SetSettingValue(const ModInfo& m, const std::string& key, const std::string& value) {
+bool SetSettingValue(const ModInfo& m, const std::string& key, const std::string& raw) {
+  static std::mutex mu;
+  std::lock_guard<std::mutex> lock(mu);
+  std::string value = raw;  // a line break would start another setting
+  std::replace_if(value.begin(), value.end(), [](char c) { return c == '\n' || c == '\r'; }, ' ');
   const fs::path p = fs::u8path(m.root) / "settings.ini";
   std::istringstream in(ReadText(p));
   std::string line, out;
@@ -338,9 +344,7 @@ bool SetSettingValue(const ModInfo& m, const std::string& key, const std::string
     out += line + "\n";
   }
   if (!done) out += key + " = " + value + "\n";
-  std::ofstream f(p, std::ios::binary | std::ios::trunc);
-  f << out;
-  return bool(f);
+  return ffxii::WriteFileSafely(p, out);
 }
 
 int CompareVersions(const std::string& a, const std::string& b) {
@@ -789,8 +793,12 @@ std::unordered_set<std::string> ParseIdList(const std::string& list) {
 
 std::string ResolveRoot(const std::string& flag_dir, const std::string& exe_dir,
                         const std::string& game_dir) {
-  if (!flag_dir.empty()) return flag_dir;
   std::error_code ec;
+  if (!flag_dir.empty()) {
+    // Absolute, so a mod's DLL loads whatever the current folder is.
+    const fs::path full = fs::absolute(fs::u8path(flag_dir), ec);
+    return ec ? flag_dir : ffxii::Utf8(full);
+  }
   if (fs::is_directory(fs::u8path(exe_dir + "/mods"), ec)) return exe_dir + "/mods";
   return game_dir + "/mods";
 }
@@ -805,7 +813,7 @@ uint64_t TreeSignature(const std::string& root_s) {
        !ec && it != end; it.increment(ec)) {
     if (!it->is_regular_file(ec)) continue;
     const std::string rel = it->path().lexically_relative(root).generic_string();
-    if (rel == "mods-report.txt" || rel == "resource-ids.ini" || rel == "resource-ids.ini.tmp") continue;
+    if (rel == "mods-report.txt" || rel == "resource-ids.ini" || rel == "resource-ids.ini.tmp" || rel == "resource-ids.ini.bad") continue;
     const uintmax_t size = it->file_size(ec);
     const auto mtime = it->last_write_time(ec).time_since_epoch().count();
     rows.push_back(rel + '\n' + std::to_string(size) + '\n' + std::to_string(mtime));

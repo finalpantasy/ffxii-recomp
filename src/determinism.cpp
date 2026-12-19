@@ -382,6 +382,8 @@ void TaskRun(recomp::Ctx& c) {
   std::fprintf(stderr, "[replay] reloading map %X entrance %u\n", map, ent);
 }
 
+bool On() { return g_on; }
+
 void BeginBody() {
   if (!g_on && !g_log) return;
   t_sim = true;

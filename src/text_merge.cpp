@@ -125,6 +125,10 @@ bool ParseSectionLine(const std::string& t, Patch& out, std::string& err) {
     const size_t at = t.find("file") + 4;
     f.path = Trim(t.substr(at));
     if (f.path.empty()) return err = "'e <section> file' needs a path", false;
+    // Same rule as mod.ini paths: no drive, no root, no parent step.
+    if (f.path.find(':') != std::string::npos || f.path[0] == '/' || f.path[0] == '\\' ||
+        f.path.find("..") != std::string::npos)
+      return err = "the file of an 'e <section> file' line must stay inside the mod folder", false;
     f.text = t;
     out.section_files.push_back(std::move(f));
     return true;

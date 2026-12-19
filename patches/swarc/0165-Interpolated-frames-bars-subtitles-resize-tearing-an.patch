@@ -1,0 +1,189 @@
+From 7e796a72e510f0e68a12d8675b8254a4f7f5babd Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 23:51:57 -0500
+Subject: [PATCH] Interpolated frames: bars, subtitles, resize, tearing and
+ released buffers
+
+While recording, dynamic buffers report their bytes to the bar and subtitle
+checks; buffers the game released are dropped from both tracking tables; a
+resize first runs the blend list, which holds the back buffer; the presenter
+thread allows tearing like the direct path and passes on a failed present.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ platforms/win32/src/win32/d3d11.cpp | 33 ++++++++++++++++++++++++-
+ platforms/win32/src/win32/dxgi.cpp  | 37 +++++++++++++++++++----------
+ 2 files changed, 56 insertions(+), 14 deletions(-)
+
+diff --git a/platforms/win32/src/win32/d3d11.cpp b/platforms/win32/src/win32/d3d11.cpp
+index 65192ca..ece6668 100644
+--- a/platforms/win32/src/win32/d3d11.cpp
++++ b/platforms/win32/src/win32/d3d11.cpp
+@@ -488,6 +488,20 @@ struct QueuedWrite {
+   }
+ };
+ 
++// Drops a dynamic buffer the game has released: only the two tracking tables
++// (this one and g_dyn) still hold it.
++struct QueuedForget {
++  ID3D11Resource* res;  // g_dyn keeps it alive until a later sweep
++  explicit QueuedForget(ID3D11Resource* r) : res(r) {}
++  void operator()(ID3D11DeviceContext*, uint8_t*) {
++    auto it = g_ws.dyn.find(res);
++    if (it == g_ws.dyn.end()) return;
++    g_ws.dyn.erase(it);
++    g_ws.discarded.erase(res);
++    res->Release();
++  }
++};
++
+ // The host context itself, after running what was recorded: for calls a
+ // deferred context cannot make (GetData, reading maps, Flush).
+ ID3D11DeviceContext* SyncContext(gaddr guest, int why) {
+@@ -1036,6 +1050,11 @@ void OnBufferData(const void* res, const uint8_t* data, size_t size) {
+   std::lock_guard<std::mutex> lock(g_mu);
+   g_vb_data[res] = {data, size};
+ }
++// The bytes given for `res` are about to be freed.
++void OnBufferGone(const void* res) {
++  std::lock_guard<std::mutex> lock(g_mu);
++  g_vb_data.erase(res);
++}
+ void OnVb(const void* vb, uint32_t stride, uint32_t off) { g_vb = vb, g_vb_stride = stride, g_vb_off = off; }
+ // A UI draw of black full-width strips that touch the top or bottom edge: the story-scene bars.
+ bool UiBar() {
+@@ -2187,6 +2206,9 @@ uint32_t Unmap(Ctx& c) {
+         it2->second.size = mapping.size;
+         it2->second.list = g_rec.list;
+         keep_shadow = true;
++        // While recording, this copy stands in for the persistent shadow the
++        // bar and subtitle checks read.
++        letterbox::OnBufferData(resource, static_cast<const uint8_t*>(GPtr(mapping.guest_data)), mapping.size);
+       }
+       if (g_rec.blend && context == g_rec.deferred) {
+         const bool buffer = dim == D3D11_RESOURCE_DIMENSION_BUFFER;
+@@ -2361,7 +2383,15 @@ ID3D11CommandList* D3d11FinishMain() {
+   if (g_rec.list % 600 == 0) {
+     for (auto it = g_dyn.begin(); it != g_dyn.end();) {
+       it->first->AddRef();
+-      if (it->first->Release() == 1) {
++      const ULONG refs = it->first->Release();
++      // The blend worker's table holds the second reference; it lets go now
++      // and the next sweep frees the buffer.
++      if (refs == 2 && g_rec.blend) {
++        g_worker.Emplace<QueuedForget>(0, it->first);
++        g_worker.Commit();
++      }
++      if (refs == 1) {
++        letterbox::OnBufferGone(it->first);
+         it->first->Release();
+         if (it->second.data) HeapFreeProcess(it->second.data);
+         it = g_dyn.erase(it);
+@@ -2595,6 +2625,7 @@ bool D3d11InterpSwitch(bool on) {
+   g_ws.dyn.clear();
+   g_ws.discarded.clear();
+   for (auto& [res, d] : g_dyn) {
++    letterbox::OnBufferGone(res);
+     if (d.data) HeapFreeProcess(d.data);
+     res->Release();
+   }
+diff --git a/platforms/win32/src/win32/dxgi.cpp b/platforms/win32/src/win32/dxgi.cpp
+index db8111d..a2948be 100644
+--- a/platforms/win32/src/win32/dxgi.cpp
++++ b/platforms/win32/src/win32/dxgi.cpp
+@@ -570,6 +570,15 @@ bool FlipFind(IDXGISwapChain* s, FlipSwap* out) {
+   *out = it->second;
+   return true;
+ }
++// Tearing (and VRR) needs the flag on every interval-0 present of a windowed
++// flip swap chain; DXGI_PRESENT_TEST presents show nothing.
++uint32_t PresentFlags(IDXGISwapChain* swap, uint32_t interval, uint32_t flags) {
++  FlipSwap flip;
++  if (interval == 0 && !(flags & DXGI_PRESENT_TEST) && FlipFind(swap, &flip) && flip.tearing &&
++      !flip.fullscreen)
++    flags |= DXGI_PRESENT_ALLOW_TEARING;
++  return flags;
++}
+ }  // namespace
+ 
+ void DxgiLogSwapDesc(const char* where, const DXGI_SWAP_CHAIN_DESC& d, long hr) {
+@@ -1097,6 +1106,7 @@ struct Presenter {
+   ID3D11CommandList* main = nullptr;
+   bool show_blend = false;
+   uint32_t interval = 0, flags = 0;
++  std::atomic<HRESULT> failed{S_OK};  // the last present that failed, for the game's next call
+   double half_ns = 8.33e6;  // half the measured frame interval
+   std::chrono::steady_clock::time_point last;
+   uint64_t frames = 0, late = 0;
+@@ -1137,7 +1147,9 @@ void PresenterLoop() {
+       if (g_present_overlay) g_present_overlay(swap);
+       hdr::Draw(swap);
+         if (dump_blend) DumpFrame(swap);
+-        swap->Present(0, flags);
++        // With VSync on, the blended frame must not tear either.
++        const HRESULT hr = swap->Present(0, interval ? flags : PresentFlags(swap, 0, flags));
++        if (FAILED(hr)) g_pres.failed = hr;
+         PaceStatsRecord();
+       }
+     }
+@@ -1156,8 +1168,9 @@ void PresenterLoop() {
+       if (g_present_overlay) g_present_overlay(swap);
+       hdr::Draw(swap);
+       if (!dump_blend) DumpFrame(swap);
+-      swap->Present(interval, flags);
+-    PaceStatsRecord();
++      const HRESULT hr = swap->Present(interval, PresentFlags(swap, interval, flags));
++      if (FAILED(hr)) g_pres.failed = hr;
++      PaceStatsRecord();
+     }
+     g_pres.t_main += (std::chrono::steady_clock::now() - t1).count();
+     swap->Release();
+@@ -1263,7 +1276,7 @@ HLE_NAMED_X(kDll, "IDXGISwapChain::Present", DxgiSwapPresent, kCdecl, true) {
+     g_pres.flags = uint32_t(Arg(c, 2));
+     g_pres.queued = true;
+     g_pres.cv.notify_all();
+-    return 0;
++    return uint32_t(g_pres.failed.exchange(S_OK));
+   }
+   if (D3d11ExecuteBlended()) {
+     if (dump_blend) DumpFrame(swap);
+@@ -1272,7 +1285,8 @@ HLE_NAMED_X(kDll, "IDXGISwapChain::Present", DxgiSwapPresent, kCdecl, true) {
+         TextPanelDraw(swap);
+       if (g_present_overlay) g_present_overlay(swap);
+       hdr::Draw(swap);
+-    swap->Present(0, uint32_t(Arg(c, 2)));
++    const uint32_t flags = uint32_t(Arg(c, 2));
++    swap->Present(0, interval ? flags : PresentFlags(swap, 0, flags));
+     PaceStatsRecord();
+   }
+   D3d11FlushRecorded();
+@@ -1293,14 +1307,8 @@ HLE_NAMED_X(kDll, "IDXGISwapChain::Present", DxgiSwapPresent, kCdecl, true) {
+             requested_interval, uint32_t(Arg(c, 2)), (unsigned long long)Rd64(c.rsp));
+     }
+   }
+-  uint32_t present_flags = uint32_t(Arg(c, 2));
+-  FlipSwap flip;
+-  // Tearing (and VRR) needs the flag on every interval-0 present of a
+-  // windowed flip swap chain; DXGI_PRESENT_TEST presents show nothing.
+-  if (interval == 0 && !(present_flags & DXGI_PRESENT_TEST) && FlipFind(swap, &flip) &&
+-      flip.tearing && !flip.fullscreen)
+-    present_flags |= DXGI_PRESENT_ALLOW_TEARING;
+-  const HRESULT hr = swap->Present(interval, present_flags);
++  const HRESULT hr =
++      swap->Present(interval, PresentFlags(swap, interval, uint32_t(Arg(c, 2))));
+   PaceStatsRecord();
+   return uint32_t(hr);
+ }
+@@ -1346,6 +1354,9 @@ HLE_NAMED_X(kDll, "IDXGISwapChain::GetDesc", DxgiSwapGetDesc, kCdecl, true) {
+ }
+ HLE_NAMED_X(kDll, "IDXGISwapChain::ResizeBuffers", DxgiSwapResizeBuffers, kCdecl, true) {
+   if (PacingOn()) PresenterWaitIdle();
++  // The blend list refers to the back buffer too, and the resize fails while
++  // anything does.
++  D3d11ExecuteBlended();
+   std::lock_guard<std::recursive_mutex> imm(D3d11ImmediateLock());
+   D3d11FlushRecorded();
+   IDXGISwapChain* swap = DxvkHost<IDXGISwapChain>(Arg(c, 0));
+-- 
+2.51.0.windows.1
+

@@ -9,6 +9,7 @@
 
 #include "hook_registry.h"
 #include "render_scale.h"
+#include "config_rows.h"
 
 #include <cmath>
 #include <cstdint>
@@ -79,39 +80,12 @@ int NearestChoice(float s) {
 }
 
 void SaveIni(float s) {
-  const std::string path = recomp::platform::ExeDir() + "/ffxii_recomp.ini";
-  std::vector<std::string> lines;
-  {
-    std::ifstream in(path);
-    std::string line;
-    while (std::getline(in, line)) {
-      if (!line.empty() && line.back() == '\r') line.pop_back();
-      const size_t eq = line.find('=');
-      std::string k = eq == std::string::npos ? "" : line.substr(0, eq);
-      while (!k.empty() && (k.back() == ' ' || k.back() == '\t')) k.pop_back();
-      if (k != "RenderScale") lines.push_back(line);
-    }
-  }
   char buf[32];
-  std::snprintf(buf, sizeof buf, "RenderScale = %g", s);
-  lines.push_back(buf);
-  std::ofstream out(path, std::ios::binary | std::ios::trunc);
-  for (const std::string& l : lines) out << l << "\n";
-  if (!out) std::fprintf(stderr, "[render_scale] cannot write %s\n", path.c_str());
+  std::snprintf(buf, sizeof buf, "%g", s);
+  config_rows::SetIniValue("RenderScale", buf);
 }
 
-std::string IniValue() {
-  std::ifstream in(recomp::platform::ExeDir() + "/ffxii_recomp.ini");
-  std::string line;
-  while (std::getline(in, line)) {
-    const size_t eq = line.find('=');
-    if (eq == std::string::npos) continue;
-    std::string k = line.substr(0, eq);
-    while (!k.empty() && (k.back() == ' ' || k.back() == '\t')) k.pop_back();
-    if (k == "RenderScale") return line.substr(eq + 1);
-  }
-  return {};
-}
+std::string IniValue() { return config_rows::IniValue("RenderScale"); }
 
 }  // namespace
 

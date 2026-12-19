@@ -34,6 +34,7 @@
 #endif
 
 #include "render_scale.h"
+#include "safe_write.h"
 #include "retail_fixes.h"
 #include "button_icons.h"
 #include "dxvk_embed.h"
@@ -136,6 +137,8 @@ std::string IniGet(const std::string& key) {
 }
 
 void IniSet(const std::string& key, const std::string& value) {
+  static std::mutex mu;  // the menus, hotkeys and the dev port may save at the same moment
+  std::lock_guard<std::mutex> lock(mu);
   std::vector<std::string> lines;
   {
     std::ifstream in(IniPath());
@@ -149,9 +152,10 @@ void IniSet(const std::string& key, const std::string& value) {
     }
   }
   lines.push_back(key + " = " + value);
-  std::ofstream out(IniPath(), std::ios::binary | std::ios::trunc);
-  for (const std::string& l : lines) out << l << "\n";
-  if (!out) std::fprintf(stderr, "[config_rows] cannot write %s\n", IniPath().c_str());
+  std::string text;
+  for (const std::string& l : lines) text += l + "\n";
+  if (!ffxii::WriteFileSafely(std::filesystem::u8path(IniPath()), text))
+    std::fprintf(stderr, "[config_rows] cannot write %s\n", IniPath().c_str());
 }
 
 // The switch (command line or environment) wins over the ini, as everywhere.
@@ -1765,7 +1769,7 @@ text::Replacements HelpStrings(const std::string& lang) {
        "Above 100% takes effect at the next start.",
        "Show the frame rate in the top-left corner.",
        "Show a blended frame between each two frames, doubling the frame rate "
-       "shown at a Frame Rate Limit of 60 or less.",
+       "shown at a Frame Rate Limit of 60 or less. Fog, light shafts, reflections and the new sky are off with it.",
        "Widen the camera's view. 100% is the original game.",
        "Soften or sharpen shadow edges. Original is the game's own edge.",
        "Show or hide the black bars at the top and bottom of story scenes.",

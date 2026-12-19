@@ -626,6 +626,8 @@ static void SectionsAndRemovals() {
       "e 2 0 = 00\n"
       "e 3 1 = 0g\n"
       "e 4 file x.bin\n"
+      "e 5 file ../x.bin\n"
+      "e 5 file C:/x.bin\n"
       "e 3 = 01\n"
       "remove s 1\n"
       "remove w 0 1\n"
@@ -635,7 +637,7 @@ static void SectionsAndRemovals() {
   CHECK(p.section_edits.size() == 1 && p.section_edits[0].section == 3 && p.section_edits[0].offset == 2 &&
         p.section_edits[0].bytes == (Bytes{1, 2, 0xFF}));
   CHECK(p.section_files.size() == 1 && p.section_files[0].section == 4 && p.section_files[0].path == "sec 4.bin");
-  CHECK(errs.size() == 5);  // section 2, bad hex, file twice, no offset, bad remove
+  CHECK(errs.size() == 7);  // section 2, bad hex, file twice, two paths outside the mod, no offset, bad remove
   CHECK(p.string_removes == (std::vector<std::string>{"s 1", "w 0 1", "p 2 s 3"}));
   std::string err;
   MergeResult r;

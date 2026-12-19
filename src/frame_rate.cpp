@@ -301,7 +301,7 @@ void SetFrameGlobals(int fps) {
 
 void f_001EDDC0(::recomp::Ctx& c) {
   const bool fps60 = uint32_t(c.rcx) != 0;
-  if (fps60 && EnvRate() <= 0) {
+  if (fps60 && EnvRate() <= 0 && !::ffxii::determinism::On()) {
     const int saved = ::ffxii::fps_menu::SavedRate();
     if (saved > 60 && ::ffxii::fps_menu::IsMenuRate(saved)) g_menu_rate = saved;
   }

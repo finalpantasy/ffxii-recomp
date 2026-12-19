@@ -198,6 +198,7 @@ constexpr const char* kSpeakerLabels[] = {"Auto", "Stereo", "5.1", "7.1", "Headp
 struct Options {
   KvFile gs;
   std::vector<std::pair<int, int>> modes;
+  int other_rate = 0;  // a saved rate the buttons do not offer, kept until one is picked
   int mode = 0, res = 0, rate = 1, vsync = 1, lang = 0, brightness = 50;
   int aniso = 2, shadow = 2, sharp = 1, msaa = 2, postaa = 1, hdao = 1, renderer = 0, decide = 0;
   int dof = 3;  // 0 off, 1 story scenes, 2 subtle, 3 on
@@ -285,11 +286,13 @@ void Load(Options& o) {
   o.shadow = sh == "Low" ? (scale < 1.0f ? 0 : 1) : sh == "High" ? (scale > 1.0f ? 4 : 3) : 2;
 
   int rate = std::atoi(config_rows::IniValue("FrameRate").c_str());
+  const int saved_rate = rate;
   if (o.gs.Get("FrameLimit", "60") == "30") rate = 30;
   if (rate < 30) rate = 60;
   o.rate = 1;
   for (int i = 0; i < int(std::size(kRates)); i++)
     if (kRates[i] == rate) o.rate = i;
+  o.other_rate = rate != 30 && saved_rate > 60 && saved_rate != kRates[o.rate] ? saved_rate : 0;
 
   o.renderer = config_rows::IniValue("Renderer") == "vulkan" ? 1 : 0;
   o.render_scale = IniFloat("RenderScale", 1.0f);
@@ -324,6 +327,11 @@ void Save(Options& o) {
   g.Set("ScreenMode", kModeKeys[o.mode]);
   g.Set("Brightness", std::to_string(o.brightness));
   g.Set("VSync", kVsyncKeys[o.vsync]);
+  // The settings the game's Graphical Quality presets cover.
+  static constexpr const char* kPreset[] = {"Anisotropic", "Shadow", "MSAA", "PostAA", "HDAO", "DepthofField",
+                                            "Glare", "SoftParticle", "CharacterSelfShadow", "WaterQuality"};
+  std::vector<std::string> before;
+  for (const char* k : kPreset) before.push_back(g.Get(k, ""));
   g.Set("Anisotropic", kAnisoKeys[o.aniso]);
   g.Set("Shadow", o.shadow <= 1 ? "Low" : o.shadow == 2 ? "Medium" : "High");
   g.Set("MSAA", kMsaaKeys[o.msaa]);
@@ -339,11 +347,12 @@ void Save(Options& o) {
   g.Set("DecideButton", kDecideKeys[o.decide]);
   g.Set("FrameLimit", kRates[o.rate] == 30 ? "30" : "60");
   // Single settings change the preset row to Custom in game; do the same here.
-  g.Set("Quality", "VQ_CUSTOM");
+  for (size_t i = 0; i < std::size(kPreset); i++)
+    if (g.Get(kPreset[i], "") != before[i]) g.Set("Quality", "VQ_CUSTOM");
   if (!g.Save()) std::fprintf(stderr, "[launcher] cannot write %s\n", U8(g.path).c_str());
 
   using config_rows::SetIniValue;
-  SetIniValue("FrameRate", std::to_string(kRates[o.rate]));
+  SetIniValue("FrameRate", std::to_string(o.other_rate ? o.other_rate : kRates[o.rate]));
   SetIniValue("ShadowScale", o.shadow == 0 ? "0.5" : o.shadow == 4 ? "2" : "1");
   SetIniValue("ShadowSharpness", std::to_string(kSharpOrder[o.sharp]));
   SetIniValue("Renderer", o.renderer ? "vulkan" : "d3d11");
@@ -1190,7 +1199,7 @@ void PageDisplay(Options& o) {
   }
   EndRow();
   BeginRow("Frame rate", "Every frame is a real game update, at normal speed.", 0.6f);
-  Segmented("rate", &o.rate, kRateNames);
+  if (Segmented("rate", &o.rate, kRateNames)) o.other_rate = 0;
   EndRow();
   BeginRow("V-Sync");
   Segmented("vsync", &o.vsync, kVsyncNames);
@@ -1233,7 +1242,7 @@ void PageDisplay(Options& o) {
 
   BeginCard("Smoothness");
   ImGui::BeginDisabled(kRates[o.rate] > 60);
-  BeginRow("Frame interpolation", "A blended frame between each two, at 30 and 60 fps.");
+  BeginRow("Frame interpolation", "A blended frame between each two, at 30 and 60 fps. Turns fog, shafts, reflections and sky off.");
   Toggle("##interp", &o.interp);
   EndRow();
   ImGui::EndDisabled();

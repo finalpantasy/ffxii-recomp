@@ -1,6 +1,7 @@
 // Mod text merging over the index and the archive (text_mods.h).
 
 #include "text_mods.h"
+#include "safe_write.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -83,7 +84,7 @@ ModTextMerges MergeModText(const mods::Index& ix, vbf::Archive& archive, Resourc
         for (const auto& er : errs) problem(s.mod + " patch " + er);
         // Section files sit beside the patch; a missing one is noted by the merge.
         for (auto& f : s.patch.section_files)
-          f.loaded = ReadHost((std::filesystem::path(e.host).parent_path() / f.path).string(), f.bytes);
+          f.loaded = ReadHost(Utf8(std::filesystem::u8path(e.host).parent_path() / std::filesystem::u8path(f.path)), f.bytes);
       }
     }
     Bytes base;

@@ -85,6 +85,7 @@ bool g_root_set = false;
 bool g_enabled = false;
 std::string g_off_override;  // SetDisabled; "\x01" when unset
 bool g_off_set = false;
+std::mutex g_off_mu;  // the two above
 std::mutex g_stable_mu;
 std::map<std::string, std::uint32_t> g_stable_ids;
 
@@ -132,8 +133,15 @@ void SyncTextureDirs(const ffxii::mods::Index& index) {
 
 // Scans g_root, merges mod text, logs the report and writes mods-report.txt.
 ffxii::mods::Index BuildIndex(ffxii::text::ModTextMerges& text) {
+  // One build at a time: the folder watcher, the Mods menu and the first open
+  // may all ask. The lock order is g_mu, then this one (Init holds g_mu), so
+  // nothing in here takes g_mu.
+  static std::mutex build_mu;
+  std::lock_guard<std::mutex> build(build_mu);
   const char* d = recomp::Env("MODS_DISABLE");
+  std::unique_lock<std::mutex> off_lock(g_off_mu);
   const std::unordered_set<std::string> off = ffxii::mods::ParseIdList(g_off_set ? g_off_override : d ? d : "");
+  off_lock.unlock();
   ffxii::mods::Index index = ffxii::mods::Build(g_root, off);
   text = {};
   ffxii::text::ResourceRegistry resources;
@@ -144,7 +152,12 @@ ffxii::mods::Index BuildIndex(ffxii::text::ModTextMerges& text) {
     std::string error;
     if (!resources.Load(g_root + "/resource-ids.ini", error)) {
       ++text.problems;
-      resource_report = "  resource registry: " + error + "\n";
+      // Saving below replaces the file; keep the unreadable one for repair.
+      std::error_code ec;
+      const std::filesystem::path file = std::filesystem::u8path(g_root + "/resource-ids.ini");
+      std::filesystem::copy_file(file, std::filesystem::u8path(g_root + "/resource-ids.ini.bad"),
+                                 std::filesystem::copy_options::overwrite_existing, ec);
+      resource_report = "  resource registry: " + error + " (old file kept as resource-ids.ini.bad)\n";
     }
   }
   if (!index.copies.empty() || !index.patches.empty()) {
@@ -389,8 +402,11 @@ void ffxii::mods::SetDisabled(const std::string& ids) {
   {
     std::lock_guard lock(g_mu);
     Init();
-    g_off_override = ids;
-    g_off_set = true;
+    {
+      std::lock_guard off_lock(g_off_mu);
+      g_off_override = ids;
+      g_off_set = true;
+    }
     root = g_root;
   }
   if (root.empty()) return;
