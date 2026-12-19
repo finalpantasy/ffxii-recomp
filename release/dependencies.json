@@ -16,12 +16,12 @@
       "kind": "git-fork",
       "upstream_url": "https://github.com/JTM-rootstorm/SwARc.git",
       "upstream_base": "9170ecc1ebea55ef48a0a7b9c10882711dd3c213",
-      "required_head": "7e796a72e510f0e68a12d8675b8254a4f7f5babd",
-      "commits_after_base": 101,
+      "required_head": "f48567328cbc1dd484dd5a5be71cc233b637dc5c",
+      "commits_after_base": 105,
       "patch_directory": "patches/swarc",
-      "patch_count": 101,
-      "last_patch": "0165-Interpolated-frames-bars-subtitles-resize-tearing-an.patch",
-      "patched_tree": "7358971fc479bb89fd7df21ce5cc25d304e963b7",
+      "patch_count": 105,
+      "last_patch": "0169-Render-effects-no-clouds-when-the-whole-backdrop-is-.patch",
+      "patched_tree": "77b7da1ba9828c921bdfd2ff7b5ab1bba0479e20",
       "publication_required": false
     },
     "wasmtime": {

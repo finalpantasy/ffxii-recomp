@@ -1,0 +1,48 @@
+From f48567328cbc1dd484dd5a5be71cc233b637dc5c Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 01:41:19 -0500
+Subject: [PATCH] Render effects: no clouds when the whole backdrop is one flat
+ color
+
+---
+ platforms/win32/src/win32/post_fx_hlsl.h | 17 ++++++++++++++---
+ 1 file changed, 14 insertions(+), 3 deletions(-)
+
+diff --git a/platforms/win32/src/win32/post_fx_hlsl.h b/platforms/win32/src/win32/post_fx_hlsl.h
+index 3841b60..74c81ed 100644
+--- a/platforms/win32/src/win32/post_fx_hlsl.h
++++ b/platforms/win32/src/win32/post_fx_hlsl.h
+@@ -260,6 +260,19 @@ float3 sky(float3 base, float3 dir, float3 sun) {
+   return lerp(base, lit + silver, density * fade * open * 0.93);
+ }
+ 
++// 0 when the whole backdrop is one flat color: that is the cleared screen of an indoor
++// map (sewers, towers), not a sky.
++float realSky(float3 c) {
++  float most = 0;
++  [loop] for (int i = 0; i < 24; i++) {
++    float2 uv = float2((i % 6 + 0.5) / 6.0, (i / 6 + 0.35) / 4.0);
++    if (!isSky(depthAt(uv)) || LOADD(tWater, depthPixel(uv)) > 0.1) continue;
++    float3 d = abs(tColor.SampleLevel(sLinear, uv, 0).rgb - c);
++    most = max(most, max(d.r, max(d.g, d.b)));
++  }
++  return smoothstep(0.012, 0.035, most);
++}
++
+ float4 reflectWater(float3 color, float2 uv, float waterZ, float3 up) {
+   float3 P = posAt(uv, waterZ);
+   float3 V = normalize(P);
+@@ -363,9 +376,7 @@ float4 scenePs(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+     fogColor = saturate(fogColor);
+     fogged = fogVec.z > 0;  // z = 1 / (end - start), w = end
+   }
+-  // A backdrop in exactly the fog color is the cleared screen, not a sky: sewers, towers.
+-  float3 plain = abs(c - fogColor);
+-  if (on.w > 0 && skyPx && !(fogged && max(plain.r, max(plain.g, plain.b)) < 0.012)) c = sky(c, dir, sun);
++  if (on.w > 0 && skyPx && dir.y < -0.01) c = lerp(c, sky(c, dir, sun), realSky(c));
+   float toSun = saturate(dot(dir, sun));
+   float3 sunTint = lerp(float3(1.0, 0.88, 0.66), fogColor, 0.25);
+   if (on.x > 0 && fogged) {
+-- 
+2.51.0.windows.1
+

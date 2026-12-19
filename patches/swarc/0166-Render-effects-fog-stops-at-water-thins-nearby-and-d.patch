@@ -1,0 +1,93 @@
+From 4fb6f27b225b8e263747012726afd4065e5d0eff Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 00:54:18 -0500
+Subject: [PATCH] Render effects: fog stops at water, thins nearby and
+ downward; no clouds in closed rooms
+
+Water writes no depth, so the fog treated pools with nothing under them as open
+sky and painted them gray. The water mask is now drawn for the fog too.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ platforms/win32/src/win32/post_fx.cpp    |  6 +++---
+ platforms/win32/src/win32/post_fx_hlsl.h | 18 ++++++++++++------
+ 2 files changed, 15 insertions(+), 9 deletions(-)
+
+diff --git a/platforms/win32/src/win32/post_fx.cpp b/platforms/win32/src/win32/post_fx.cpp
+index 010ad9e..5798fd7 100644
+--- a/platforms/win32/src/win32/post_fx.cpp
++++ b/platforms/win32/src/win32/post_fx.cpp
+@@ -486,9 +486,9 @@ void RunScene(ID3D11DeviceContext* ctx) {
+   if (ok) {
+     static const auto start = std::chrono::steady_clock::now();
+     const float seconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - start).count();
+-    const bool water = Ssr() && S.mask_cleared;
++    const bool water = S.mask_cleared;
+     const float cb[16] = {float(S.w), float(S.h), 1.0f / S.w, 1.0f / S.h,
+-                          float(Fog() != 0), float(Shafts() != 0), float(water), float(Sky() != 0),
++                          float(Fog() != 0), float(Shafts() != 0), float(water && Ssr()), float(Sky() != 0),
+                           seconds, float(S.amt.debug), float(S.cur_world.fog_vec),
+                           float(S.cur_world.fog_color),
+                           S.amt.fog, S.amt.shafts, S.amt.ssr, S.amt.sky};
+@@ -696,7 +696,7 @@ void BeforeDraw(ID3D11DeviceContext* ctx, bool immediate) {
+ 
+ bool BeginMask(ID3D11DeviceContext* ctx, bool immediate) {
+   if (immediate) TimeEnd(ctx, 0);
+-  if (!immediate || !S.captured || S.ran || !S.cur || !Ssr()) return false;
++  if (!immediate || !S.captured || S.ran || !S.cur || !(Ssr() || Fog())) return false;
+   std::lock_guard<std::mutex> lock(S.mu);
+   const auto water = S.water.find(S.cur);
+   if (water == S.water.end() || !EnsureScene(S.samples > 1)) return false;
+diff --git a/platforms/win32/src/win32/post_fx_hlsl.h b/platforms/win32/src/win32/post_fx_hlsl.h
+index 73177ba..8c52674 100644
+--- a/platforms/win32/src/win32/post_fx_hlsl.h
++++ b/platforms/win32/src/win32/post_fx_hlsl.h
+@@ -251,6 +251,9 @@ float3 sky(float3 base, float3 dir, float3 sun) {
+   // Only over the game's own sky: caves and forest canopies leave dark or green
+   // background pixels at the far plane.
+   float open = smoothstep(0.05, 0.16, dot(base, float3(0.299, 0.587, 0.114))) * saturate((base.b - base.g) * 10.0 + 1.0);
++  // The same test relative to brightness: dim green or brown fog in closed rooms
++  // passed the absolute one and got clouds.
++  open *= saturate(1.2 + (base.b - base.g) / max(dot(base, float3(0.299, 0.587, 0.114)), 0.02) * 4.0);
+   return lerp(base, lit + silver, density * fade * open * 0.93);
+ }
+ 
+@@ -321,10 +324,11 @@ float4 scenePs(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+   float3 viewDir = normalize(posAt(uv, 1));
+   float3 dir = toWorld(viewDir);
+   float3 sun = sunWorld();
+-  bool skyPx = isSky(z);
++  // Water writes no depth: without its own, pools with nothing under them count as sky.
++  float waterZ = LOADD(tWater, depthPixel(uv));
++  bool skyPx = isSky(z) && waterZ <= 0.1;
+   if (on.w > 0 && skyPx) c = sky(c, dir, sun);
+ 
+-  float waterZ = on.z > 0 || info.y == 2 ? LOADD(tWater, depthPixel(uv)) : 0;
+   if (on.z > 0 && waterZ > 0.1) {
+     float3 up = toView(float3(0, -1, 0));
+     // Only near-flat surfaces reflect: falls and glass share these shaders.
+@@ -362,15 +366,17 @@ float4 scenePs(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+   float3 sunTint = lerp(float3(1.0, 0.88, 0.66), fogColor, 0.25);
+   if (on.x > 0 && fogged) {
+     float start = fogVec.w - 1.0 / fogVec.z;
+-    float dist = min(skyPx ? fogVec.w * 1.5 : z / max(viewDir.z, 0.2), 600.0);
++    float fogZ = waterZ > 0.1 ? min(z, waterZ) : z;
++    float dist = min(skyPx ? fogVec.w * 1.5 : fogZ / max(viewDir.z, 0.2), 600.0);
+     // Height fog: thickest at the ground under the camera, thinning upwards.
+     const float H = 9.0;
+     float ky = -dir.y / H;
+-    float travel = max(dist - max(start, 4.0) * 0.35, 0);
+-    float column = abs(ky) < 1e-4 ? travel : (1 - exp(-min(travel * ky, 40.0))) / ky;
++    float travel = max(dist - max(start, 4.0) * 0.5, 0);
++    // Downwards it stops thickening soon and thins out, or gaps in a floor fill with fog.
++    float column = abs(ky) < 1e-4 ? travel : (1 - exp(-clamp(travel * ky, -1.0, 40.0))) / ky;
+     float density = clamp(fogVec.z, 0.002, 0.05) * 0.9;
+     float fog = 1 - exp(-density * column * exp(-2.0 / H));
+-    fog = min(fog, 0.6) * amount.x;
++    fog = min(fog, 0.45) * amount.x * saturate(1.3 - max(dir.y, 0) * 3.0);
+     if (skyPx) fog *= 0.6 * saturate(1.0 + dir.y * 4.0);
+     float3 inscatter = fogColor * 1.04 + sunTint * pow(toSun, 6) * 0.35;
+     c = lerp(c, saturate(inscatter), fog);
+-- 
+2.51.0.windows.1
+

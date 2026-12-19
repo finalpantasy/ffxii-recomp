@@ -1,0 +1,27 @@
+From f6b40350ea6e679bd002f5fde28396fd6f43b712 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 01:19:33 -0500
+Subject: [PATCH] Render effects: dark fog no longer puts out lamps in dim
+ halls
+
+---
+ platforms/win32/src/win32/post_fx_hlsl.h | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/platforms/win32/src/win32/post_fx_hlsl.h b/platforms/win32/src/win32/post_fx_hlsl.h
+index 0b076c5..3841b60 100644
+--- a/platforms/win32/src/win32/post_fx_hlsl.h
++++ b/platforms/win32/src/win32/post_fx_hlsl.h
+@@ -382,6 +382,9 @@ float4 scenePs(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+     float fog = 1 - exp(-density * column * exp(-2.0 / H));
+     fog = min(fog, 0.45) * amount.x * saturate(1.3 - max(dir.y, 0) * 3.0);
+     if (skyPx) fog *= 0.6 * saturate(1.0 + dir.y * 4.0);
++    // Dark fog has nothing to add: at full strength it only put out the lamps of dim halls.
++    const float3 kLum = float3(0.299, 0.587, 0.114);
++    fog *= lerp(0.2, 1.0, smoothstep(0.05, 0.3, dot(fogColor, kLum)));
+     float3 inscatter = fogColor * 1.04 + sunTint * pow(toSun, 6) * 0.35;
+     c = lerp(c, saturate(inscatter), fog);
+   }
+-- 
+2.51.0.windows.1
+

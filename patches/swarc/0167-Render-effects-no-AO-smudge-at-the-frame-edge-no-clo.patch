@@ -1,0 +1,51 @@
+From 089d2eb19bbbdc22e6b831c826b6df91182cb637 Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 01:16:12 -0500
+Subject: [PATCH] Render effects: no AO smudge at the frame edge, no clouds on
+ a plain fog backdrop
+
+---
+ platforms/win32/src/win32/post_fx_hlsl.h | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/platforms/win32/src/win32/post_fx_hlsl.h b/platforms/win32/src/win32/post_fx_hlsl.h
+index 8c52674..0b076c5 100644
+--- a/platforms/win32/src/win32/post_fx_hlsl.h
++++ b/platforms/win32/src/win32/post_fx_hlsl.h
+@@ -82,10 +82,13 @@ float4 main(float4 pos : SV_Position, float2 unused : TEXCOORD0, float2 uv : TEX
+       for (int i = 0; i < kSteps; i++) {
+         float t = (i + frac(rnd.z + ign)) / kSteps;
+         float2 o = dir * (sgn * (t * t * radiusPx + 1.0));
+-        float3 S = viewPos(uv + o * px) - P;
++        float2 su = uv + o * px;
++        float3 S = viewPos(su) - P;
+         float dist = length(S);
+         float c = dot(S / max(dist, 1e-4), V);
+         float w = saturate((1.0 - dist / (radius * 1.5)) * 3.0);
++        // The outermost rows can hold stale near depth: it darkened the corners.
++        if (any(su < g_maskBorder.x + 4 * px) || any(su > g_maskBorder.y - 4 * px)) w = 0;
+         hor = max(hor, lerp(low, c, w));
+       }
+       h[side] = n + clamp(sgn * acos(clamp(hor, -1, 1)) - n, -1.5707963, 1.5707963);
+@@ -327,8 +330,6 @@ float4 scenePs(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+   // Water writes no depth: without its own, pools with nothing under them count as sky.
+   float waterZ = LOADD(tWater, depthPixel(uv));
+   bool skyPx = isSky(z) && waterZ <= 0.1;
+-  if (on.w > 0 && skyPx) c = sky(c, dir, sun);
+-
+   if (on.z > 0 && waterZ > 0.1) {
+     float3 up = toView(float3(0, -1, 0));
+     // Only near-flat surfaces reflect: falls and glass share these shaders.
+@@ -362,6 +363,9 @@ float4 scenePs(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+     fogColor = saturate(fogColor);
+     fogged = fogVec.z > 0;  // z = 1 / (end - start), w = end
+   }
++  // A backdrop in exactly the fog color is the cleared screen, not a sky: sewers, towers.
++  float3 plain = abs(c - fogColor);
++  if (on.w > 0 && skyPx && !(fogged && max(plain.r, max(plain.g, plain.b)) < 0.012)) c = sky(c, dir, sun);
+   float toSun = saturate(dot(dir, sun));
+   float3 sunTint = lerp(float3(1.0, 0.88, 0.66), fogColor, 0.25);
+   if (on.x > 0 && fogged) {
+-- 
+2.51.0.windows.1
+
