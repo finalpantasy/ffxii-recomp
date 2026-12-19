@@ -172,6 +172,10 @@ Format notes: [VBF archive](analysis/formats/vbf.md), [game text](analysis/forma
 - Character Shading (Config, `--char-pbr`): physically based highlights on the cast, with optional roughness and parallax maps from texture mods.
 - Play profiles: Vanilla (cosmetic mods only), Modded, Classic, or your own, from the Mods menu or `--profile`.
 - Launcher with a mod manager, and an in-game Mods menu.
+- Most options apply while you play, with no restart.
+- Water Shader Maximum: clearer shallows, sun glints, light patterns and shore foam.
+- Render effects (experimental): ambient occlusion, fog, clouds, light shafts and water reflections.
+- 5.1 and 7.1 sound, a headphones mode and a night mode.
 - Subtitle size, background box and outline.
 - HD texture folders per mod, with live reload while the game runs.
 - Player support: log file, game version check, crash message, Steam save import.
@@ -189,14 +193,14 @@ Format notes: [VBF archive](analysis/formats/vbf.md), [game text](analysis/forma
 - One-exe first-run builder: the same exe builds the game from your installation on first start, then plays.
 
 **Planned** (the graphics order is in [analysis/next-gen-graphics-plan.md](analysis/next-gen-graphics-plan.md))
-- New skies and volumetric clouds, better ambient occlusion and HDR output.
-- Physically based world shading, roughness and height maps for the world, better water.
+- Volumetric clouds and new skies beyond today's cloud layer.
+- Physically based world shading, roughness and height maps for the world.
 - Motion vectors, then DLSS/DLAA, FSR and XeSS upscaling.
 - Ray-traced shadows, ambient occlusion and reflections, then a path-traced photo mode.
 - Classic mode: the original PS2 rules and look in one switch.
 - HD and UI fonts, text colors and outlines across the whole UI.
 - Native Vulkan renderer with replaceable render passes.
-- Replaceable audio engine with real 5.1/7.1, Windows Spatial Sound and headphone modes.
+- Replaceable audio engine with Windows Spatial Sound.
 - Open content formats and a total-conversion layer: new maps, enemies, abilities and game modes without the campaign's rules.
 - Linux and Steam Deck builds.
 - Ports of popular existing mods, rewritten on the new mod API.

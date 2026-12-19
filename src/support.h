@@ -7,7 +7,7 @@
 
 namespace ffxii::support {
 
-inline constexpr const char* kVersion = "0.4.0-dev.1";
+inline constexpr const char* kVersion = "0.6.0-dev.1";
 
 // Double-clicked (the console belongs to this process): hide the console and
 // write stdout and stderr to <exe dir>/ffxii_recomp.log (the last run is kept
