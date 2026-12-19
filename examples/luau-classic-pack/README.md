@@ -1,7 +1,8 @@
 # Classic Pack
 
 For the `classic` profile. Changes toward the original release, each with its own
-switch in the Mods menu, all on by default and safe to change while playing:
+switch in the Mods menu and safe to change while playing. All are on by default
+except Guests act on their own, whose leader switch has not been tested yet:
 
 - **One shared licence board.** Every job board is replaced in memory by one
   board that holds every job's licences (the first job's layout, the rest added
@@ -13,7 +14,7 @@ switch in the Mods menu, all on by default and safe to change while playing:
   Focus, Serenity, Spellbreaker, Souleater), weaker Horology and Charge, weaker
   Wither and Addle that can miss, the older Shades of Black odds, and Offering
   at five times the gil.
-- **Guests and Espers.** They act on their own, their gambits are locked, guests
+- **Guests and Espers.** They can act on their own, their gambits are locked, guests
   take no experience, items they use are not taken from your stock, and they can
   act without enough MP.
 - **Treasure and shops.** A chest rolls again only after three other locations,
