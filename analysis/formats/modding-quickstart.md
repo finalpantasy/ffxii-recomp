@@ -216,7 +216,7 @@ end)
 Values may be nil, booleans, finite numbers, strings or nested tables. `on_load` receives this mod's stored `save_version`; `on_save` runs before the sidecar is serialized, so its writes are included. `on_new_game` clears the session's old mod state before its callback.
 
 
-`ffxii.mod.setting('length')` returns the player's value for one of the mod's own `setting =` lines: a boolean for a toggle, a number for a slider, the choice text otherwise (a choice that looks like a number, such as `24`, comes back as that string; use `tonumber`). `ffxii.mod.on_change(function(key) ... end)`, registered when the script loads, runs when the player changes a value; it runs on the present thread with no `cpu`, so keep it short and leave guest calls to the next hook that has one. `ffxii.mod.set_setting(key, value)` stores a value without calling `on_change` (to undo a choice the mod refuses). `ffxii.ui.notice(text)` shows a short message at the top of the screen. `examples/luau-gambits-plus` uses all four.
+`ffxii.mod.setting('length')` returns the player's value for one of the mod's own `setting =` lines: a boolean for a toggle, a number for a slider, the choice text otherwise (a choice that looks like a number, such as `24`, comes back as that string; use `tonumber`). `ffxii.mod.on_change(function(key) ... end)`, registered when the script loads, runs when the player changes a value; it runs on the present thread with no `cpu`, so keep it short and leave guest calls to the next hook that has one. `ffxii.mod.set_setting(key, value)` stores a value without calling `on_change` (to undo a choice the mod refuses). `ffxii.mod.on_unload(function() ... end)`, also registered when the script loads, runs once when the mod is turned off or reloaded during play: undo there whatever the mod wrote into live game memory. `ffxii.ui.notice(text)` shows a short message at the top of the screen. `examples/luau-gambits-plus` uses all four.
 
 Numbers are Luau doubles, so register and memory values above 2^53 lose their low bits. Game addresses (below 2^32) are exact.
 
@@ -240,7 +240,8 @@ First results (Ryzen 9 9950X3D2, machine at 100% CPU from other work, 1,000,000 
 | `ffxii.hud.add(item)` | a short-lived item (`ttl` seconds, default 1) |
 | `ffxii.input.pad()` | returns XInput buttons, lx, ly, rx, ry, left trigger, right trigger |
 | `ffxii.input.key(vk)` | is a Windows virtual key down |
-| `ffxii.input.capture(on)` | keep the pad and keys away from the game |
+| `ffxii.input.capture(on)` | keep the pad and keys away from the game. One mod holds them at a time: returns false, and changes nothing, while another mod's screen has them |
+| `ffxii.input.busy()` | another mod's screen (or the F5 Mods menu) has the pad and keys, or let go of them within the last 0.3 s. Check it before opening a screen |
 | `ffxii.camera(command)` | the free orbit camera: `on`, `off`, `set yaw= pitch= dist= height=`, `target player`, `hud on`, `hud off`; call from a hook. Returns ok, reply |
 | `ffxii.backups(keep)` | keep this many dated copies of each save slot in `autosave-backups` (0 turns it off) |
 

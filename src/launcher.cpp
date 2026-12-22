@@ -32,13 +32,18 @@
 #include "button_icons.h"
 #include "config_rows.h"
 #include "extra_jobs.h"
+#include "fps_menu.h"
 #include "render_fx.h"
 #include "imgui.h"
+#include "imgui_internal.h"
 #include "imgui_impl_dx11.h"
 #include "imgui_impl_win32.h"
 #include "mod_index.h"
 #include "runtime/platform.h"
 #include "safe_write.h"
+#include "report.h"
+#include "screen_rate.h"
+#include "support.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 
@@ -179,8 +184,8 @@ constexpr const char* kLangNames[] = {"English", "Japanese", "French", "German",
                                       "Spanish", "Korean", "Chinese (Traditional)", "Chinese (Simplified)"};
 constexpr const char* kModeKeys[] = {"SM_BORDERLESS", "SM_FULLSCREEN", "SM_WINDOW"};
 constexpr const char* kModeNames[] = {"Borderless window", "Fullscreen", "Window"};
-constexpr int kRates[] = {30, 60, 90, 120, 144, 165, 240};
-constexpr const char* kRateNames[] = {"30", "60", "90", "120", "144", "165", "240"};
+constexpr int kRates[] = {fps_menu::kMatchScreen, 30, 60, 90, 120, 144, 165, 240};
+constexpr const char* kRateNames[] = {"Auto", "30", "60", "90", "120", "144", "165", "240"};
 constexpr const char* kVsyncKeys[] = {"Off", "On", "Adaptive"};
 constexpr const char* kAnisoKeys[] = {"1", "2", "4", "8", "16"};
 constexpr const char* kAnisoNames[] = {"Off", "2x", "4x", "8x", "16x"};
@@ -201,6 +206,7 @@ struct Options {
   KvFile gs;
   std::vector<std::pair<int, int>> modes;
   int other_rate = 0;  // a saved rate the buttons do not offer, kept until one is picked
+  int screen_hz = 0;
   int mode = 0, res = 0, rate = 1, vsync = 1, lang = 0, brightness = 50;
   int aniso = 2, shadow = 2, sharp = 1, msaa = 2, postaa = 1, hdao = 1, renderer = 0, decide = 0;
   int dof = 3;  // 0 off, 1 story scenes, 2 subtle, 3 on
@@ -271,7 +277,7 @@ void Load(Options& o) {
   o.brightness = std::atoi(o.gs.Get("Brightness", "50").c_str());
   o.aniso = IndexOf(kAnisoKeys, o.gs.Get("Anisotropic", "4"), 2);
   o.msaa = IndexOf(kMsaaKeys, o.gs.Get("MSAA", "MSAA4X"), 2);
-  o.postaa = IndexOf(kPostAaKeys, o.gs.Get("PostAA", "SMAA_1x"), 1);
+  o.postaa = config_rows::IniValue("TemporalAA") == "1" ? 2 : IndexOf(kPostAaKeys, o.gs.Get("PostAA", "SMAA_1x"), 1);
   o.hdao = IndexOf(kHdaoKeys, o.gs.Get("HDAO", "HalfResolution"), 1);
   o.decide = IndexOf(kDecideKeys, o.gs.Get("DecideButton", "Circle"), 0);
   {
@@ -287,14 +293,14 @@ void Load(Options& o) {
   const float scale = IniFloat("ShadowScale", 1.0f);
   o.shadow = sh == "Low" ? (scale < 1.0f ? 0 : 1) : sh == "High" ? (scale > 1.0f ? 4 : 3) : 2;
 
-  int rate = std::atoi(config_rows::IniValue("FrameRate").c_str());
-  const int saved_rate = rate;
+  int rate = fps_menu::SavedChoice();
+  if (!rate) rate = fps_menu::kMatchScreen;
   if (o.gs.Get("FrameLimit", "60") == "30") rate = 30;
-  if (rate < 30) rate = 60;
-  o.rate = 1;
+  o.rate = -1;  // none lit for a saved rate without a button
+  o.other_rate = rate;
   for (int i = 0; i < int(std::size(kRates)); i++)
-    if (kRates[i] == rate) o.rate = i;
-  o.other_rate = rate != 30 && saved_rate > 60 && saved_rate != kRates[o.rate] ? saved_rate : 0;
+    if (kRates[i] == rate) o.rate = i, o.other_rate = 0;
+  o.screen_hz = screen_rate::RefreshHz();
 
   o.renderer = config_rows::IniValue("Renderer") == "vulkan" ? 1 : 0;
   o.render_scale = IniFloat("RenderScale", 1.0f);
@@ -337,7 +343,8 @@ void Save(Options& o) {
   g.Set("Anisotropic", kAnisoKeys[o.aniso]);
   g.Set("Shadow", o.shadow <= 1 ? "Low" : o.shadow == 2 ? "Medium" : "High");
   g.Set("MSAA", kMsaaKeys[o.msaa]);
-  g.Set("PostAA", kPostAaKeys[o.postaa]);
+  g.Set("PostAA", kPostAaKeys[std::min(o.postaa, 1)]);
+  config_rows::SetIniValue("TemporalAA", o.postaa == 2 ? "1" : "0");  // the game stays on SMAA
   g.Set("HDAO", kHdaoKeys[o.hdao]);
   g.Set("DepthofField", o.dof ? "On" : "Off");
   config_rows::SetIniValue("DepthOfField", o.dof == 0 ? "off" : o.dof == 1 ? "story" : o.dof == 2 ? "subtle" : "on");
@@ -347,14 +354,15 @@ void Save(Options& o) {
   g.Set("WaterQuality", o.water_high ? "High" : "Low");
   g.Set("CameraRevise", o.camera_revise ? "On" : "Off");
   g.Set("DecideButton", kDecideKeys[o.decide]);
-  g.Set("FrameLimit", kRates[o.rate] == 30 ? "30" : "60");
+  const int rate = o.other_rate ? o.other_rate : kRates[o.rate];
+  g.Set("FrameLimit", rate == 30 ? "30" : "60");
   // Single settings change the preset row to Custom in game; do the same here.
   for (size_t i = 0; i < std::size(kPreset); i++)
     if (g.Get(kPreset[i], "") != before[i]) g.Set("Quality", "VQ_CUSTOM");
   if (!g.Save()) std::fprintf(stderr, "[launcher] cannot write %s\n", U8(g.path).c_str());
 
   using config_rows::SetIniValue;
-  SetIniValue("FrameRate", std::to_string(o.other_rate ? o.other_rate : kRates[o.rate]));
+  SetIniValue("FrameRate", rate == fps_menu::kMatchScreen ? fps_menu::kMatchName : std::to_string(rate));
   SetIniValue("ShadowScale", o.shadow == 0 ? "0.5" : o.shadow == 4 ? "2" : "1");
   SetIniValue("ShadowSharpness", std::to_string(kSharpOrder[o.sharp]));
   SetIniValue("Renderer", o.renderer ? "vulkan" : "d3d11");
@@ -643,6 +651,23 @@ Pixels Sky() {
   return px;
 }
 
+// Cuts the clear border off, so the logo centers by what is visible.
+Pixels Trim(const Pixels& src) {
+  int x0 = src.w, y0 = src.h, x1 = -1, y1 = -1;
+  for (int y = 0; y < src.h; y++)
+    for (int x = 0; x < src.w; x++)
+      if (src.rgba[(size_t(y) * src.w + x) * 4 + 3] > 16)
+        x0 = std::min(x0, x), x1 = std::max(x1, x), y0 = std::min(y0, y), y1 = std::max(y1, y);
+  if (x1 < x0) return src;
+  Pixels out;
+  out.w = x1 - x0 + 1, out.h = y1 - y0 + 1;
+  for (int y = y0; y <= y1; y++) {
+    const auto row = src.rgba.begin() + (size_t(y) * src.w + x0) * 4;
+    out.rgba.insert(out.rgba.end(), row, row + size_t(out.w) * 4);
+  }
+  return out;
+}
+
 // <exe dir>/launcher/hero.jpg and logo.png replace the art; otherwise Steam's library
 // images for app 595520, which Steam keeps on this PC. Nothing is shipped with the exe.
 void LoadArt() {
@@ -662,7 +687,7 @@ void LoadArt() {
   if (!hero.w) hero = Sky();
   g_hero = Upload(hero);
   g_blur = Upload(Frost(hero));
-  g_logo = Upload(find({"logo.png"}, "595520_logo.png"));
+  g_logo = Upload(Trim(find({"logo.png"}, "595520_logo.png")));
 }
 
 void FreeArt() {
@@ -728,6 +753,21 @@ ImVec2 TextSize(ImFont* f, const char* s, float wrap = 0) {
   return f->CalcTextSizeA(f->FontSize, FLT_MAX, wrap, s);
 }
 
+// The y that puts a line's capitals and digits in the middle of cy. Centering the font's line
+// box instead leaves the letters too high (Palatino) or too low.
+float CapTop(ImFont* f, float size, float cy) {
+  const ImFontGlyph* g = f->FindGlyph('H');
+  if (!g) return cy - size * 0.5f;
+  return std::round(cy - (g->Y0 + g->Y1) * 0.5f * size / f->FontSize);
+}
+
+// A rounded fill that eases from one colour at the top to another at the bottom.
+void Gradient(ImDrawList* d, ImVec2 a, ImVec2 b, ImU32 top, ImU32 bottom, float r) {
+  const int v0 = d->VtxBuffer.Size;
+  d->AddRectFilled(a, b, top, r);
+  ImGui::ShadeVertsLinearColorGradientKeepAlpha(d, v0, d->VtxBuffer.Size, a, {a.x, b.y}, top, bottom);
+}
+
 // Where the key art sits this frame (cover, anchored right, drifting slowly).
 ImVec4 g_bg;  // x, y, w, h
 void PlaceBackground(const ImVec2& size, float t) {
@@ -746,8 +786,6 @@ void Glass(ImDrawList* d, ImVec2 a, ImVec2 b, float r, float tint = 0.52f, float
     d->AddImageRounded(Tex(g_blur), a, b, uv0, uv1, Col(255, 255, 255), r);
   }
   d->AddRectFilled(a, b, Col(int(14 + 20 * lift), int(20 + 22 * lift), int(32 + 26 * lift), tint), r);
-  d->AddRectFilled(a, {b.x, a.y + std::min(b.y - a.y, r * 2.4f)}, Col(255, 255, 255, 0.025f), r,
-                   ImDrawFlags_RoundCornersTop);
   d->AddRect(a, b, Col(255, 255, 255, 0.11f + 0.08f * lift), r, 0, 1.0f);
   const float m = r + 2;
   d->AddRectFilledMultiColor({a.x + m, a.y}, {(a.x + b.x) * 0.5f, a.y + 1.2f}, Col(255, 255, 255, 0),
@@ -759,7 +797,7 @@ void Glass(ImDrawList* d, ImVec2 a, ImVec2 b, float r, float tint = 0.52f, float
 void Style(float scale) {
   ImGuiStyle& s = ImGui::GetStyle();
   s.WindowRounding = 0;
-  s.FrameRounding = 9;
+  s.FrameRounding = 10;
   s.ChildRounding = 14;
   s.PopupRounding = 12;
   s.GrabRounding = 8;
@@ -953,26 +991,31 @@ void Crystal(ImDrawList* d, ImVec2 c, float h, float t) {
 // A settings row: label and an optional description on the left, the control on the right.
 struct Row {
   ImVec2 start;
-  float height, ctrl_w;
+  float w, height, ctrl_w;
 };
 std::vector<Row> g_rows;
+constexpr float kCtrlH = 34;        // every control's height
+constexpr float kRowGap = 8;        // space above and below the line between rows
+constexpr float kSwitchCol = 0.16f; // control column of a row that only has a switch
+constexpr float kStacked = 1.0f;    // the control goes under the text, across the whole card
 
 float BeginRow(const char* label, const char* desc = nullptr, float ctrl_frac = 0.54f) {
   const float s = g_scale;
   const ImVec2 p = ImGui::GetCursorScreenPos();
   const float w = ImGui::GetContentRegionAvail().x;
-  const float ctrl_w = std::floor(w * ctrl_frac);
-  const float label_w = w - ctrl_w - 16 * s;
+  const bool stacked = ctrl_frac >= kStacked;
+  const float ctrl_w = stacked ? w : std::floor(w * ctrl_frac);
+  const float label_w = stacked ? w : w - ctrl_w - 16 * s;
   ImDrawList* d = ImGui::GetWindowDrawList();
   const float lh = g_semi->FontSize;
   float desc_h = desc ? g_small->CalcTextSizeA(g_small->FontSize, FLT_MAX, label_w, desc).y : 0;
   const float text_h = lh + (desc ? desc_h + 1 * s : 0);
-  const float h = std::max(text_h, 34 * s);
-  const float ty = p.y + (h - text_h) * 0.5f;
+  const float h = stacked ? text_h + (10 + kCtrlH) * s : std::max(text_h, kCtrlH * s);
+  const float ty = stacked ? p.y : desc ? p.y + (h - text_h) * 0.5f : CapTop(g_semi, lh, p.y + h * 0.5f);
   d->AddText(g_semi, g_semi->FontSize, {p.x, ty}, TextCol(), label);
   if (desc) d->AddText(g_small, g_small->FontSize, {p.x, ty + lh + 1 * s}, Muted(), desc, nullptr, label_w);
-  g_rows.push_back({p, h, ctrl_w});
-  ImGui::SetCursorScreenPos({p.x + w - ctrl_w, p.y + (h - 34 * s) * 0.5f});
+  g_rows.push_back({p, w, h, ctrl_w});
+  ImGui::SetCursorScreenPos({p.x + w - ctrl_w, stacked ? p.y + h - kCtrlH * s : p.y + (h - kCtrlH * s) * 0.5f});
   ImGui::SetNextItemWidth(ctrl_w);
   return ctrl_w;
 }
@@ -981,14 +1024,11 @@ void EndRow(bool line = true) {
   const Row r = g_rows.back();
   g_rows.pop_back();
   const float s = g_scale;
-  const float w = ImGui::GetContentRegionAvail().x;
   ImGui::SetCursorScreenPos({r.start.x, r.start.y + r.height});
-  const float gap = 9 * s;
-  if (line) {
-    const float y = r.start.y + r.height + gap;
-    ImGui::GetWindowDrawList()->AddLine({r.start.x, y}, {r.start.x + w, y}, Col(255, 255, 255, 0.06f));
-  }
-  ImGui::Dummy({w, 2 * gap - ImGui::GetStyle().ItemSpacing.y + 1});
+  if (!line) return ImGui::Dummy({r.w, 0});  // the last row: the card's own padding follows
+  const float gap = kRowGap * s, y = std::floor(r.start.y + r.height + gap) + 0.5f;
+  ImGui::GetWindowDrawList()->AddLine({r.start.x, y}, {r.start.x + r.w, y}, Col(255, 255, 255, 0.08f));
+  ImGui::Dummy({r.w, 2 * gap - ImGui::GetStyle().ItemSpacing.y + 1});
 }
 
 // Pill switch, right-aligned in its row.
@@ -1022,26 +1062,36 @@ bool Segmented(const char* id, int* v, const char* const (&items)[N], float widt
   ImGui::PushID(id);
   const float w = width > 0 ? width : (g_rows.empty() ? ImGui::GetContentRegionAvail().x : g_rows.back().ctrl_w);
   const ImVec2 p = ImGui::GetCursorScreenPos();
-  const float h = 34 * s, seg = w / float(N);
+  const float h = kCtrlH * s, fs = g_small->FontSize * 1.04f;
+  // Equal parts, unless a label would crowd its part: then every label gets the same padding.
+  float text_w[N], left[N + 1] = {}, sum = 0, widest = 0;
+  for (size_t i = 0; i < N; i++) {
+    text_w[i] = g_semi->CalcTextSizeA(fs, FLT_MAX, 0, items[i]).x;
+    sum += text_w[i], widest = std::max(widest, text_w[i]);
+  }
+  const bool equal = widest + 22 * s <= w / float(N);
+  for (size_t i = 0; i < N; i++) left[i + 1] = left[i] + (equal ? w / float(N) : text_w[i] + (w - sum) / float(N));
   ImDrawList* d = ImGui::GetWindowDrawList();
   d->AddRectFilled(p, {p.x + w, p.y + h}, Col(0, 0, 0, 0.22f), 10 * s);
   d->AddRect(p, {p.x + w, p.y + h}, Col(255, 255, 255, 0.07f), 10 * s);
   const float at = Anim(ImGui::GetID("sel"), float(*v), 18.0f);
-  const ImVec2 a{p.x + at * seg + 3 * s, p.y + 3 * s}, b{a.x + seg - 6 * s, p.y + h - 3 * s};
-  d->AddRectFilled(a, b, Gold(), 8 * s);
-  d->AddRectFilled(a, {b.x, (a.y + b.y) * 0.5f}, GoldLight(0.55f), 8 * s, ImDrawFlags_RoundCornersTop);
+  if (at >= 0) {  // -1: nothing chosen
+    const size_t i0 = std::min(size_t(at), N - 1), i1 = std::min(i0 + 1, N - 1);
+    const float f = at - float(i0);
+    const float l = left[i0] + (left[i1] - left[i0]) * f, e = left[i0 + 1] + (left[i1 + 1] - left[i0 + 1]) * f;
+    Gradient(d, {p.x + l + 3 * s, p.y + 3 * s}, {p.x + e - 3 * s, p.y + h - 3 * s}, GoldLight(), Gold(), 8 * s);
+  }
   bool changed = false;
-  const float fs = g_small->FontSize * 1.04f;
   for (size_t i = 0; i < N; i++) {
-    ImGui::SetCursorScreenPos({p.x + seg * i, p.y});
+    const float seg = left[i + 1] - left[i];
+    ImGui::SetCursorScreenPos({p.x + left[i], p.y});
     ImGui::PushID(int(i));
     if (ImGui::InvisibleButton("s", {seg, h}) && *v != int(i)) *v = int(i), changed = true;
     const bool hover = ImGui::IsItemHovered();
     ImGui::PopID();
-    const ImVec2 ts = g_semi->CalcTextSizeA(fs, FLT_MAX, 0, items[i]);
     const float sel = std::clamp(1.0f - std::fabs(at - float(i)), 0.0f, 1.0f);
     const ImU32 col = Mix(hover ? TextCol() : Muted(), Col(36, 26, 10), sel);
-    d->AddText(g_semi, fs, {p.x + seg * i + (seg - ts.x) * 0.5f, p.y + (h - ts.y) * 0.5f}, col, items[i]);
+    d->AddText(g_semi, fs, {p.x + left[i] + (seg - text_w[i]) * 0.5f, CapTop(g_semi, fs, p.y + h * 0.5f)}, col, items[i]);
   }
   ImGui::SetCursorScreenPos({p.x, p.y + h});
   ImGui::PopID();
@@ -1053,11 +1103,11 @@ bool Slider(const char* id, float* v, float lo, float hi, const char* text) {
   const float s = g_scale;
   const float w = g_rows.empty() ? ImGui::GetContentRegionAvail().x : g_rows.back().ctrl_w;
   const ImVec2 p = ImGui::GetCursorScreenPos();
-  const float value_w = 88 * s, h = 34 * s;
+  const float value_w = 58 * s, h = kCtrlH * s;
   const float tw = w - value_w;
   ImGui::InvisibleButton(id, {tw, h});
   const bool active = ImGui::IsItemActive(), hover = ImGui::IsItemHovered();
-  const float x0 = p.x + 10 * s, x1 = p.x + tw - 10 * s;
+  const float x0 = p.x + 8 * s, x1 = p.x + tw - 8 * s;
   bool changed = false;
   if (active) {
     const float t = std::clamp((ImGui::GetIO().MousePos.x - x0) / (x1 - x0), 0.0f, 1.0f);
@@ -1073,7 +1123,7 @@ bool Slider(const char* id, float* v, float lo, float hi, const char* text) {
   d->AddCircleFilled({x, cy}, (11 + 3 * k) * s, Gold(0.20f * k));
   d->AddCircleFilled({x, cy}, 8 * s, GoldLight());
   const ImVec2 ts = TextSize(g_semi, text);
-  d->AddText(g_semi, g_semi->FontSize, {p.x + w - ts.x, cy - ts.y * 0.5f}, TextCol(), text);
+  d->AddText(g_semi, g_semi->FontSize, {p.x + w - ts.x, CapTop(g_semi, g_semi->FontSize, cy)}, TextCol(), text);
   ImGui::SetCursorScreenPos({p.x, p.y + h});
   return changed;
 }
@@ -1082,18 +1132,18 @@ bool GlassButton(const char* label, ImVec2 size = {0, 0}, bool accent = false) {
   const float s = g_scale;
   const ImVec2 ts = TextSize(g_semi, label);
   if (size.x <= 0) size.x = ts.x + 30 * s;
-  if (size.y <= 0) size.y = 36 * s;
+  if (size.y <= 0) size.y = kCtrlH * s;
   const ImVec2 a = ImGui::GetCursorScreenPos(), b{a.x + size.x, a.y + size.y};
   const bool click = ImGui::InvisibleButton(label, size);
   const float k = Anim(ImGui::GetItemID(), ImGui::IsItemHovered() ? 1.0f : 0.0f);
   ImDrawList* d = ImGui::GetWindowDrawList();
   if (accent) {
-    d->AddRectFilled(a, b, Mix(Gold(0.85f), GoldLight(), k), 10 * s);
+    Gradient(d, a, b, GoldLight(), Mix(Gold(), GoldLight(), k), 10 * s);
   } else {
     d->AddRectFilled(a, b, Col(255, 255, 255, 0.08f + 0.07f * k), 10 * s);
     d->AddRect(a, b, Col(255, 255, 255, 0.12f + 0.10f * k), 10 * s);
   }
-  d->AddText(g_semi, g_semi->FontSize, {a.x + (size.x - ts.x) * 0.5f, a.y + (size.y - ts.y) * 0.5f},
+  d->AddText(g_semi, g_semi->FontSize, {a.x + (size.x - ts.x) * 0.5f, CapTop(g_semi, g_semi->FontSize, (a.y + b.y) * 0.5f)},
              accent ? Col(36, 26, 10) : TextCol(), label);
   return click;
 }
@@ -1137,13 +1187,26 @@ void BeginCard(const char* title, const char* subtitle = nullptr) {
                     ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoBackground);
 }
 
-void EndCard() {
+// Evens out the two columns: the last card in the shorter one grows to meet the longer one,
+// using the heights measured on the frame before.
+struct ColumnFit {
+  float y0 = 0, tallest = 0, target = 0;
+};
+std::map<std::string, ColumnFit> g_fits;
+ColumnFit* g_fit = nullptr;
+
+// last: the card closes its column.
+void EndCard(bool last = false) {
   const float s = g_scale;
   ImGui::EndChild();
   ImGui::EndGroup();
   const Card c = g_cards.back();
   g_cards.pop_back();
-  const float bottom = ImGui::GetItemRectMax().y + 16 * s;
+  float bottom = ImGui::GetItemRectMax().y + 20 * s;
+  if (last && g_fit) {
+    g_fit->tallest = std::max(g_fit->tallest, bottom - g_fit->y0);
+    bottom = std::max(bottom, g_fit->y0 + g_fit->target);
+  }
   ImDrawList* d = ImGui::GetWindowDrawList();
   ImDrawListSplitter& sp = g_splitters[g_cards.size() % 8];
   sp.SetCurrentChannel(d, 0);
@@ -1154,9 +1217,27 @@ void EndCard() {
   ImGui::Dummy({c.w, 16 * s - ImGui::GetStyle().ItemSpacing.y});
 }
 
+// A drop-down as tall as the other controls, with a light chevron.
+bool BeginGlassCombo(const char* id, const char* preview) {
+  const float s = g_scale, w = ImGui::CalcItemWidth(), h = kCtrlH * s;
+  const ImVec2 p = ImGui::GetCursorScreenPos();
+  const ImVec2 c{p.x + w - 18 * s, p.y + h * 0.5f};
+  const ImVec2 v[] = {{c.x - 5 * s, c.y - 2.5f * s}, {c.x, c.y + 2.5f * s}, {c.x + 5 * s, c.y - 2.5f * s}};
+  ImGui::GetWindowDrawList()->AddPolyline(v, 3, Muted(), 0, 1.6f * s);
+  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2{14 * s, (h - ImGui::GetFontSize()) * 0.5f});
+  const bool open = ImGui::BeginCombo(id, preview, ImGuiComboFlags_NoArrowButton);
+  ImGui::PopStyleVar();
+  return open;
+}
+
 template <size_t N>
 bool Combo(const char* id, int* v, const char* const (&items)[N]) {
-  return ImGui::Combo(id, v, items, int(N));
+  if (!BeginGlassCombo(id, items[*v])) return false;
+  bool changed = false;
+  for (int i = 0; i < int(N); i++)
+    if (ImGui::Selectable(items[i], i == *v)) *v = i, changed = true;
+  ImGui::EndCombo();
+  return changed;
 }
 
 // Two-column layout of cards.
@@ -1166,6 +1247,15 @@ void Columns(const char* id) {
   ImGui::TableSetupColumn("b");
   ImGui::TableNextRow();
   ImGui::TableNextColumn();
+  g_fit = &g_fits[id];
+  g_fit->y0 = ImGui::GetCursorScreenPos().y;
+  g_fit->tallest = 0;
+}
+
+void EndColumns() {
+  ImGui::EndTable();
+  g_fit->target = g_fit->tallest;
+  g_fit = nullptr;
 }
 
 std::string g_toast;
@@ -1173,6 +1263,55 @@ double g_toast_time = -100;
 void Toast(const std::string& text) {
   g_toast = text;
   g_toast_time = ImGui::GetTime();
+}
+
+// Paints the background back over a strip, from clear at y0 to full at y1, so a page that scrolls
+// fades out instead of ending in a cut. The three dark layers of Background share one colour, so
+// one dark layer (p) and the picture (q) reproduce them exactly.
+void FadeEdge(ImDrawList* d, const ImVec2& size, float x0, float x1, float y0, float y1, float strength) {
+  constexpr int kX = 24, kY = 6;
+  auto alpha = [&](float x, float y, bool art) {
+    const float f = strength * std::clamp((y - y0) / (y1 - y0), 0.0f, 1.0f);
+    const float left = 235 / 255.0f * std::clamp(1 - x / (size.x * 0.62f), 0.0f, 1.0f);
+    const float low = 200 / 255.0f * std::clamp((y / size.y - 0.45f) / 0.55f, 0.0f, 1.0f);
+    const float dark = g_hero.srv ? 1 - (1 - left) * (1 - low) * (1 - 70 / 255.0f) : 1.0f;
+    const float q = f * (1 - dark);
+    return art ? q : q < 1 ? f * dark / (1 - q) : 0.0f;
+  };
+  for (const bool art : {false, true}) {
+    if (art && !g_hero.srv) break;
+    if (art) d->PushTextureID(Tex(g_hero));
+    const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
+    d->PrimReserve(kX * kY * 6, (kX + 1) * (kY + 1));
+    const unsigned base = d->_VtxCurrentIdx;
+    for (int j = 0; j < kY; j++)
+      for (int i = 0; i < kX; i++) {
+        const unsigned v = base + unsigned(j * (kX + 1) + i);
+        for (unsigned k : {v, v + 1, v + kX + 2, v, v + kX + 2, v + kX + 1}) d->PrimWriteIdx(ImDrawIdx(k));
+      }
+    for (int j = 0; j <= kY; j++)
+      for (int i = 0; i <= kX; i++) {
+        const ImVec2 p{x0 + (x1 - x0) * float(i) / kX, y0 + (y1 - y0) * float(j) / kY};
+        const ImVec2 uv = art ? ImVec2{(p.x - g_bg.x) / g_bg.z, (p.y - g_bg.y) / g_bg.w} : white;
+        const int a = int(std::lround(255 * alpha(p.x, p.y, art)));
+        d->PrimWriteVtx(p, uv, art ? IM_COL32(255, 255, 255, a) : IM_COL32(6, 9, 16, a));
+      }
+    if (art) d->PopTextureID();
+  }
+}
+
+// Fades the cut edges of the child that just ended. x0-x1, y0-y1: its area on screen. Drawn in a
+// child of its own, so it covers the page but stays under open drop-downs.
+void FadeScroll(const char* id, float x0, float x1, float y0, float y1, float above, float below) {
+  if (above <= 0 && below <= 0) return;
+  const float h = 36 * g_scale;
+  const ImVec2 size = ImGui::GetIO().DisplaySize;
+  ImGui::SetCursorScreenPos({x0, y0});
+  ImGui::BeginChild(id, {x1 - x0, y1 - y0}, 0, ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground);
+  ImDrawList* d = ImGui::GetWindowDrawList();
+  if (below > 0) FadeEdge(d, size, x0, x1, y1 - h, y1, std::min(1.0f, below / h));
+  if (above > 0) FadeEdge(d, size, x0, x1, y0 + h, y0, std::min(1.0f, above / h));
+  ImGui::EndChild();
 }
 
 // --- Pages ---
@@ -1183,42 +1322,52 @@ constexpr const char* kRendererShort[] = {"Direct3D 11", "Vulkan"};
 const char* const kBatteryNames[] = {"Auto", "On", "Off"};
 constexpr const char* kHdaoShort[] = {"Off", "Half", "Full"};
 constexpr const char* kDecideShort[] = {"Circle (Japan)", "Cross (West)"};
-constexpr const char* kPostAaShort[] = {"FXAA", "SMAA"};
+constexpr const char* kPostAaShort[] = {"FXAA", "SMAA", "TAA"};
 
 void PageDisplay(Options& o) {
   Columns("display");
-  BeginCard("Screen", "How the game window fills your monitor.");
+  BeginCard("Screen", "How the game fills your monitor and how smoothly it runs.");
   BeginRow("Display mode");
   Segmented("mode", &o.mode, kModeShort);
   EndRow();
   BeginRow("Resolution");
   std::vector<std::string> names;
   for (auto [w, h] : o.modes) names.push_back(std::to_string(w) + " x " + std::to_string(h));
-  if (ImGui::BeginCombo("##res", names[o.res].c_str())) {
+  if (BeginGlassCombo("##res", names[o.res].c_str())) {
     for (int i = 0; i < int(names.size()); i++)
       if (ImGui::Selectable(names[i].c_str(), i == o.res)) o.res = i;
     ImGui::EndCombo();
   }
   EndRow();
-  BeginRow("Frame rate", "Every frame is a real game update, at normal speed.", 0.6f);
+  char rate_desc[96];
+  std::snprintf(rate_desc, sizeof rate_desc, "Auto follows your monitor (now %d fps) and drops if the PC can't keep up.",
+                screen_rate::RateFor(o.screen_hz));
+  BeginRow("Frame rate", rate_desc, kStacked);
   if (Segmented("rate", &o.rate, kRateNames)) o.other_rate = 0;
   EndRow();
   BeginRow("V-Sync");
   Segmented("vsync", &o.vsync, kVsyncNames);
+  EndRow();
+  const int picked = o.other_rate ? o.other_rate : kRates[std::max(o.rate, 0)];
+  ImGui::BeginDisabled((picked == fps_menu::kMatchScreen ? screen_rate::RateFor(o.screen_hz) : picked) > 60);
+  BeginRow("Frame interpolation", "Adds a blended frame between each two at 30 and 60 fps. Turns fog, shafts, reflections and sky off.",
+           kSwitchCol);
+  Toggle("##interp", &o.interp);
+  EndRow();
+  ImGui::EndDisabled();
+  BeginRow("Frame rate counter", nullptr, kSwitchCol);
+  Toggle("##overlay", &o.overlay);
   EndRow(false);
   EndCard();
 
-  BeginCard("Game");
-  BeginRow("Language", "Text and voices.");
-  Combo("##lang", &o.lang, kLangNames);
+  BeginCard("Sound");
+  BeginRow("Speakers", "Auto follows your sound device.");
+  Combo("##speakers", &o.speakers, kSpeakerLabels);
   EndRow();
-  BeginRow("Camera recentering", "The camera swings behind the leader while running.");
-  Toggle("##recenter", &o.camera_revise);
-  EndRow();
-  BeginRow("Show this launcher at start", "When off, hold Shift while starting to see it.");
-  Toggle("##launcher", &o.show_launcher);
+  BeginRow("Night mode", "Quiet sounds louder, loud sounds softer.", kSwitchCol);
+  Toggle("##night", &o.night_mode);
   EndRow(false);
-  EndCard();
+  EndCard(true);
 
   ImGui::TableNextColumn();
   BeginCard("Picture");
@@ -1226,42 +1375,43 @@ void PageDisplay(Options& o) {
   float b = float(o.brightness);
   if (Slider("##bright", &b, 0, 100, std::to_string(int(std::lround(b))).c_str())) o.brightness = int(std::lround(b));
   EndRow();
-  BeginRow("Field of view", "Wider camera; 100% is the original.");
+  BeginRow("Field of view", "100% is the original camera.");
   char fov[16];
   std::snprintf(fov, sizeof fov, "%d%%", int(std::lround(o.fov * 100)));
   if (Slider("##fov", &o.fov, 1.0f, 1.5f, fov)) o.fov = std::round(o.fov * 100) / 100;
   EndRow();
-  BeginRow("Story scene black bars", "The bars over the top and bottom of cutscenes.");
+  BeginRow("Camera recentering", "The camera swings behind the leader while running.", kSwitchCol);
+  Toggle("##recenter", &o.camera_revise);
+  EndRow();
+  BeginRow("Story scene black bars", "The bars over the top and bottom of cutscenes.", kSwitchCol);
   Toggle("##bars", &o.cinema_bars);
   EndRow();
-  BeginRow("Sharp text", "Crisper letters above 1080p.");
+  BeginRow("Sharp text", "Crisper letters above 1080p.", kSwitchCol);
   Toggle("##hdtext", &o.hd_text);
   EndRow();
-  BeginRow("Battery saver", "30 fps and low effects on battery.");
+  BeginRow("Battery saver", "30 fps and low effects.");
   Segmented("battery", &o.battery, kBatteryNames);
   EndRow(false);
   EndCard();
 
-  BeginCard("Smoothness");
-  ImGui::BeginDisabled(kRates[o.rate] > 60);
-  BeginRow("Frame interpolation", "A blended frame between each two, at 30 and 60 fps. Turns fog, shafts, reflections and sky off.");
-  Toggle("##interp", &o.interp);
+  BeginCard("Game");
+  BeginRow("Language", "Text and voices.");
+  Combo("##lang", &o.lang, kLangNames);
   EndRow();
-  ImGui::EndDisabled();
-  BeginRow("Frame rate counter");
-  Toggle("##overlay", &o.overlay);
-  EndRow(false);
-  EndCard();
-
-  BeginCard("Sound");
-  BeginRow("Speakers", "Auto follows your sound device. Headphones places sounds around you.");
-  Combo("##speakers", &o.speakers, kSpeakerLabels);
+  BeginRow("Show this launcher at start", "When off, hold Shift while starting to see it.", kSwitchCol);
+  Toggle("##launcher", &o.show_launcher);
   EndRow();
-  BeginRow("Night mode", "Quiet sounds louder, loud sounds softer.");
-  Toggle("##night", &o.night_mode);
+  static std::string report_note;
+  BeginRow("Something wrong?", report_note.empty() ? "Saves your log, settings and PC specs in one file to send with a bug report."
+                                                  : report_note.c_str(), 0.32f);
+  if (GlassButton("Save a report", {g_rows.back().ctrl_w, kCtrlH * g_scale})) {
+    const fs::path file = report::Save();
+    report_note = file.empty() ? "Could not write to the game's folder." : "Saved " + file.filename().string() + ". Nothing was sent.";
+    if (!file.empty() && !std::getenv("FFXII_BACKGROUND")) report::Show(file);
+  }
   EndRow(false);
-  EndCard();
-  ImGui::EndTable();
+  EndCard(true);
+  EndColumns();
 }
 
 struct Preset {
@@ -1285,7 +1435,7 @@ bool IsPreset(const Options& o, const Preset& p) {
 void Presets(Options& o) {
   const float s = g_scale;
   const ImVec2 p = ImGui::GetCursorScreenPos();
-  const float w = ImGui::GetContentRegionAvail().x, gap = 14 * s;
+  const float w = ImGui::GetContentRegionAvail().x, gap = 16 * s;
   const float cw = (w - gap * 3) / 4, ch = 84 * s;
   ImDrawList* d = ImGui::GetWindowDrawList();
   for (int i = 0; i < 4; i++) {
@@ -1310,16 +1460,16 @@ void Presets(Options& o) {
                    (16 + 2 * g) * s, 0, 2 * s);
     }
     for (int q = 0; q < 4; q++) {
-      const ImVec2 c{a.x + 24 * s + q * 13 * s, a.y + 22 * s};
+      const ImVec2 c{a.x + 26.5f * s + q * 13 * s, a.y + 20 * s};
       const float r = 4.5f * s;
       d->AddQuadFilled({c.x, c.y - r}, {c.x + r, c.y}, {c.x, c.y + r}, {c.x - r, c.y},
                        q <= i ? Mix(Ice(0.8f), GoldLight(), k) : Col(255, 255, 255, 0.14f));
     }
-    d->AddText(g_head, g_head->FontSize, {a.x + 18 * s, a.y + 34 * s}, on ? GoldLight() : TextCol(), pr.name);
-    d->AddText(g_small, g_small->FontSize, {a.x + 18 * s, a.y + 36 * s + g_head->FontSize}, Muted(), pr.desc);
+    d->AddText(g_head, g_head->FontSize, {a.x + 22 * s, a.y + 30 * s}, on ? GoldLight() : TextCol(), pr.name);
+    d->AddText(g_small, g_small->FontSize, {a.x + 22 * s, a.y + 32 * s + g_head->FontSize}, Muted(), pr.desc);
   }
   ImGui::SetCursorScreenPos({p.x, p.y + ch});
-  ImGui::Dummy({w, 14 * s});
+  ImGui::Dummy({w, 16 * s - ImGui::GetStyle().ItemSpacing.y});
 }
 
 void PageGraphics(Options& o) {
@@ -1356,20 +1506,29 @@ void PageGraphics(Options& o) {
   BeginRow("Ambient occlusion");
   Segmented("hdao", &o.hdao, kHdaoShort);
   EndRow();
-  BeginRow("Character self-shadows");
+  BeginRow("Character self-shadows", nullptr, kSwitchCol);
   Toggle("##selfsh", &o.self_shadow);
   EndRow();
-  BeginRow("Glare", "Bloom around bright light.");
+  BeginRow("Glare", "Bloom around bright light.", kSwitchCol);
   Toggle("##glare", &o.glare);
   EndRow(false);
   EndCard();
+
+  BeginCard("Effects");
+  BeginRow("Soft particles", "Smoke and magic blend into the scene.", kSwitchCol);
+  Toggle("##softp", &o.soft_particles);
+  EndRow();
+  BeginRow("High quality water", nullptr, kSwitchCol);
+  Toggle("##water", &o.water_high);
+  EndRow(false);
+  EndCard(true);
 
   ImGui::TableNextColumn();
   BeginCard("Image");
   BeginRow("Anti-aliasing (MSAA)");
   Segmented("msaa", &o.msaa, kMsaaNames);
   EndRow();
-  BeginRow("Edge smoothing");
+  BeginRow("Edge smoothing", "TAA is the smoothest. Not used with interpolation.");
   Segmented("postaa", &o.postaa, kPostAaShort);
   EndRow();
   BeginRow("Texture filtering", nullptr, 0.62f);
@@ -1383,7 +1542,7 @@ void PageGraphics(Options& o) {
   BeginCard("New effects", "Extras the original game does not have.");
   for (int i = 0; i < render_fx::kCount; i++) {
     const render_fx::Option& e = render_fx::At(i);
-    BeginRow(e.label, e.help, render_fx::Choices(i) > 2 ? 0.62f : 0.3f);
+    BeginRow(e.label, e.help, render_fx::Choices(i) > 2 ? 0.56f : kSwitchCol);
     if (render_fx::Choices(i) > 2) {
       Segmented(e.key, &o.fx[i], e.names);
     } else {
@@ -1392,27 +1551,23 @@ void PageGraphics(Options& o) {
     }
     EndRow(i + 1 < render_fx::kCount);
   }
-  EndCard();
+  EndCard(true);
 
-  BeginCard("Effects");
-  BeginRow("Soft particles", "Smoke and magic blend into the scene.");
-  Toggle("##softp", &o.soft_particles);
-  EndRow();
-  BeginRow("High quality water");
-  Toggle("##water", &o.water_high);
-  EndRow(false);
-  EndCard();
-  ImGui::EndTable();
+  EndColumns();
+}
+
+float KeycapWidth(const char* key) {
+  return std::max(30 * g_scale, g_semi->CalcTextSizeA(g_small->FontSize, FLT_MAX, 0, key).x + 18 * g_scale);
 }
 
 void Keycap(ImDrawList* d, ImVec2& p, const char* key) {
   const float s = g_scale;
   const ImVec2 ts = g_semi->CalcTextSizeA(g_small->FontSize, FLT_MAX, 0, key);
-  const float w = std::max(30 * s, ts.x + 18 * s), h = 30 * s;
+  const float w = KeycapWidth(key), h = 30 * s;
   d->AddRectFilled({p.x, p.y + 3 * s}, {p.x + w, p.y + h + 3 * s}, Col(0, 0, 0, 0.40f), 7 * s);
   d->AddRectFilled(p, {p.x + w, p.y + h}, Col(255, 255, 255, 0.12f), 7 * s);
   d->AddRect(p, {p.x + w, p.y + h}, Col(255, 255, 255, 0.20f), 7 * s);
-  d->AddText(g_semi, g_small->FontSize, {p.x + (w - ts.x) * 0.5f, p.y + (h - ts.y) * 0.5f}, TextCol(), key);
+  d->AddText(g_semi, g_small->FontSize, {p.x + (w - ts.x) * 0.5f, CapTop(g_semi, g_small->FontSize, p.y + h * 0.5f)}, TextCol(), key);
   p.x += w + 6 * s;
 }
 
@@ -1431,8 +1586,9 @@ void PageControls(Options& o) {
   const float w = ImGui::GetContentRegionAvail().x;
   for (const Choice& c : choices) {
     const ImVec2 a = ImGui::GetCursorScreenPos();
-    const ImVec2 b{a.x + w, a.y + 62 * s};
-    if (ImGui::InvisibleButton(c.name, {w, 62 * s})) o.keys = c.value;
+    const float ch = 62 * s, ty = a.y + (ch - g_semi->FontSize - g_small->FontSize - 1 * s) * 0.5f;
+    const ImVec2 b{a.x + w, a.y + ch};
+    if (ImGui::InvisibleButton(c.name, {w, ch})) o.keys = c.value;
     const bool hover = ImGui::IsItemHovered();
     const float k = Anim(ImGui::GetItemID(), o.keys == c.value ? 1.0f : 0.0f);
     d->AddRectFilled(a, b, Mix(Col(255, 255, 255, hover ? 0.08f : 0.05f), Col(226, 190, 116, 0.16f), k), 12 * s);
@@ -1440,26 +1596,39 @@ void PageControls(Options& o) {
     const ImVec2 c0{a.x + 26 * s, a.y + 31 * s};
     d->AddCircle(c0, 9 * s, Mix(Muted(), Gold(), k), 0, 1.6f * s);
     if (k > 0.05f) d->AddCircleFilled(c0, 5 * s * k, Gold());
-    d->AddText(g_semi, g_semi->FontSize, {a.x + 48 * s, a.y + 11 * s}, TextCol(), c.name);
-    d->AddText(g_small, g_small->FontSize, {a.x + 48 * s, a.y + 13 * s + g_semi->FontSize}, Muted(), c.desc);
-    ImGui::Dummy({w, 2 * s});
+    d->AddText(g_semi, g_semi->FontSize, {a.x + 48 * s, ty}, TextCol(), c.name);
+    d->AddText(g_small, g_small->FontSize, {a.x + 48 * s, ty + g_semi->FontSize + 1 * s}, Muted(), c.desc);
   }
   if (o.keys < 0) {
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(Muted()));
     ImGui::TextWrapped("Your keymap.ini has your own keys. Pick a layout above to replace them.");
     ImGui::PopStyleColor();
   }
-  ImGui::Dummy({0, 4 * s});
+  ImGui::Dummy({0, 0});
   BeginRow("Confirm button");
   Segmented("decide", &o.decide, kDecideShort);
   EndRow();
   BeginRow("Button icons", "Controller prompts in menus. Also in Config while playing.");
   Segmented("icons", &o.icons, kIconNames);
   EndRow();
-  BeginRow("Controls card at next start", "F4 shows it in the field at any time.");
+  BeginRow("Controls card at next start", "F4 shows it in the field at any time.", kSwitchCol);
   Toggle("##card", &o.card);
   EndRow(false);
   EndCard();
+
+  auto key_row = [&](const char* label, const std::vector<const char*>& caps, bool line) {
+    BeginRow(label, nullptr, 0.58f);
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    float kw = -6 * s;
+    for (const char* k : caps) kw += KeycapWidth(k) + 6 * s;
+    p.x += g_rows.back().ctrl_w - kw, p.y += (kCtrlH - 30) * 0.5f * s;
+    for (const char* k : caps) Keycap(ImGui::GetWindowDrawList(), p, k);
+    EndRow(line);
+  };
+  BeginCard("While playing");
+  key_row("Mods menu", {"F5"}, true);
+  key_row("Field of view", {"F9", "F10"}, false);
+  EndCard(true);
 
   ImGui::TableNextColumn();
   BeginCard("Recommended keys");
@@ -1476,16 +1645,10 @@ void PageControls(Options& o) {
       {"Controls card", {"F4"}},
   };
   ImGui::BeginDisabled(o.keys != 1);
-  for (size_t i = 0; i < keys.size(); i++) {
-    BeginRow(keys[i].first, nullptr, 0.58f);
-    ImVec2 p = ImGui::GetCursorScreenPos();
-    p.y += 2 * s;
-    for (const char* k : keys[i].second) Keycap(ImGui::GetWindowDrawList(), p, k);
-    EndRow(i + 1 < keys.size());
-  }
+  for (size_t i = 0; i < keys.size(); i++) key_row(keys[i].first, keys[i].second, i + 1 < keys.size());
   ImGui::EndDisabled();
-  EndCard();
-  ImGui::EndTable();
+  EndCard(true);
+  EndColumns();
 }
 
 // --- Mod manager ---
@@ -1625,12 +1788,13 @@ void PageMods(Options& o, HWND hwnd) {
   static int selected = [] { const char* e = std::getenv("FFXII_LAUNCHER_MOD"); return e ? std::atoi(e) : 0; }();  // test shots
   static std::string remove_armed;
   ImDrawList* d = ImGui::GetWindowDrawList();
-  const float w = ImGui::GetContentRegionAvail().x;
+  const float bar = ImGui::GetStyle().ScrollbarSize;
+  const float w = ImGui::GetContentRegionAvail().x - bar;  // the details scroll in the margin
 
   // Toolbar.
   const ImVec2 tp = ImGui::GetCursorScreenPos();
   ImGui::SetNextItemWidth(w * 0.34f);
-  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2{14 * s, 8 * s});
+  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2{14 * s, (kCtrlH * s - ImGui::GetFontSize()) * 0.5f});
   ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0.25f));
   ImGui::InputTextWithHint("##search", "Search mods", search, sizeof search);
   ImGui::PopStyleColor();
@@ -1641,7 +1805,7 @@ void PageMods(Options& o, HWND hwnd) {
     x -= bw;
     ImGui::SetCursorScreenPos({x, tp.y});
     x -= 10 * s;
-    return GlassButton(label, {bw, 36 * s}, accent);
+    return GlassButton(label, {bw, kCtrlH * s}, accent);
   };
   if (right_button("Add mod (.zip)", true)) {
     const std::wstring p = PickModPath(hwnd, false);
@@ -1657,14 +1821,14 @@ void PageMods(Options& o, HWND hwnd) {
     ShellExecuteW(nullptr, L"open", Wide(o.mods_root).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
   }
   if (right_button("Refresh")) LoadMods(o);
-  ImGui::SetCursorScreenPos({tp.x, tp.y + 36 * s + 10 * s});
+  ImGui::SetCursorScreenPos({tp.x, tp.y + kCtrlH * s + 12 * s});
 
   // Summary.
   int active = 0;
   for (const mods::ModInfo& m : o.mod_list)
     if (!o.mods_off.count(m.id) && m.off_reason.empty()) active++;
   char summary[160];
-  std::snprintf(summary, sizeof summary, "%zu installed   -   %d active   -   %zu file conflicts settled by load order",
+  std::snprintf(summary, sizeof summary, "%zu installed   \xC2\xB7   %d active   \xC2\xB7   %zu file conflicts settled by load order",
                 o.mod_list.size(), active, o.conflicts.size());
   ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(Muted()));
   ImGui::TextUnformatted(summary);
@@ -1673,7 +1837,28 @@ void PageMods(Options& o, HWND hwnd) {
 
   const ImVec2 lp = ImGui::GetCursorScreenPos();
   const float avail_h = ImGui::GetContentRegionAvail().y;
-  const float list_w = std::floor(w * 0.56f), gap = 18 * s, detail_w = w - list_w - gap;
+  if (o.mod_list.empty()) {
+    // Nothing installed: one drop area across the page.
+    const ImVec2 b{lp.x + w, lp.y + avail_h - 2 * s}, c{(lp.x + b.x) * 0.5f, (lp.y + b.y) * 0.5f};
+    Glass(d, lp, b, 16 * s);
+    const ImVec2 ia{lp.x + 18 * s, lp.y + 18 * s}, ib{b.x - 18 * s, b.y - 18 * s};
+    const ImU32 line = Col(255, 255, 255, 0.20f);
+    auto dashes = [&](float length, auto at) {
+      const int n = std::max(1, int(length / (18 * s)));
+      const float step = length / (float(n) - 0.45f);
+      for (int i = 0; i < n; i++) d->AddLine(at(step * i), at(step * (i + 0.55f)), line, 1.2f * s);
+    };
+    for (float y : {ia.y, ib.y}) dashes(ib.x - ia.x, [&](float v) { return ImVec2{ia.x + v, y}; });
+    for (float px : {ia.x, ib.x}) dashes(ib.y - ia.y, [&](float v) { return ImVec2{px, ia.y + v}; });
+    const char* t1 = "Drop a mod here";
+    const char* t2 = "A .zip or a folder with a mod.ini. Mods can also be switched in game.";
+    const ImVec2 s1 = TextSize(g_head, t1), s2 = TextSize(g_small, t2);
+    const float ty = c.y - (s1.y + 6 * s + s2.y) * 0.5f;
+    d->AddText(g_head, g_head->FontSize, {c.x - s1.x * 0.5f, ty}, TextCol(), t1);
+    d->AddText(g_small, g_small->FontSize, {c.x - s2.x * 0.5f, ty + s1.y + 6 * s}, Muted(), t2);
+    return;
+  }
+  const float list_w = std::floor(w * 0.56f), gap = 20 * s, detail_w = w - list_w - gap;
 
   // List, highest-ranked first.
   std::vector<size_t> order;
@@ -1685,31 +1870,14 @@ void PageMods(Options& o, HWND hwnd) {
     if (needle.empty() || hay.find(needle) != std::string::npos) order.push_back(i);
   }
   std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return o.mod_list[a].rank < o.mod_list[b].rank; });
-  ImGui::BeginChild("modlist", {list_w, avail_h}, ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+  ImGui::BeginChild("modlist", {list_w + 12 * s, avail_h}, ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
   ImDrawList* ld = ImGui::GetWindowDrawList();
-  if (o.mod_list.empty()) {
-    const ImVec2 a = ImGui::GetCursorScreenPos(), b{a.x + list_w - 10 * s, a.y + 220 * s};
-    Glass(ld, a, b, 16 * s);
-    for (int i = 0; i < 2; i++) {
-      const float dash = 10 * s;
-      for (float xx = a.x + 24 * s; xx < b.x - 24 * s; xx += dash * 2) {
-        const float y = i ? b.y - 24 * s : a.y + 24 * s;
-        ld->AddLine({xx, y}, {std::min(xx + dash, b.x - 24 * s), y}, Col(255, 255, 255, 0.18f));
-      }
-    }
-    const char* t1 = "Drop a mod here";
-    const char* t2 = "A .zip or a folder with a mod.ini. Mods can also be switched in game.";
-    const ImVec2 s1 = TextSize(g_head, t1), s2 = TextSize(g_small, t2);
-    ld->AddText(g_head, g_head->FontSize, {(a.x + b.x - s1.x) * 0.5f, a.y + 80 * s}, TextCol(), t1);
-    ld->AddText(g_small, g_small->FontSize, {(a.x + b.x - s2.x) * 0.5f, a.y + 86 * s + s1.y}, Muted(), t2);
-    ImGui::Dummy({list_w, 220 * s});
-  }
   for (size_t n = 0; n < order.size(); n++) {
     const size_t i = order[n];
     mods::ModInfo& m = o.mod_list[i];
     ImGui::PushID(m.id.c_str());
     const ImVec2 a = ImGui::GetCursorScreenPos();
-    const float row_w = list_w - 12 * s, row_h = 72 * s;
+    const float row_w = list_w, row_h = 72 * s;
     const ImVec2 b{a.x + row_w, a.y + row_h};
     bool on = !o.mods_off.count(m.id);
     const bool sel = int(i) == selected;
@@ -1728,12 +1896,12 @@ void PageMods(Options& o, HWND hwnd) {
     const float gr = 6 * s;
     ld->AddQuadFilled({gc.x, gc.y - gr}, {gc.x + gr * 0.7f, gc.y}, {gc.x, gc.y + gr}, {gc.x - gr * 0.7f, gc.y}, gem);
     const std::string title = m.name.empty() ? m.id : m.name;
-    ld->AddText(g_semi, g_semi->FontSize, {a.x + 44 * s, a.y + 13 * s}, on ? TextCol() : Muted(), title.c_str());
+    ld->AddText(g_semi, g_semi->FontSize, {a.x + 44 * s, a.y + 15 * s}, on ? TextCol() : Muted(), title.c_str());
     std::string sub = m.version.empty() ? "" : "v" + m.version;
     if (!m.author.empty()) sub += (sub.empty() ? "by " : "   by ") + m.author;
     if (on && !m.off_reason.empty()) sub = m.off_reason;
     if (sub.empty()) sub = m.id == "loose" ? "Loose files in the mods folder" : m.id;
-    ImVec2 bp{a.x + 44 * s, a.y + 18 * s + g_semi->FontSize};
+    ImVec2 bp{a.x + 44 * s, a.y + 20 * s + g_semi->FontSize};
     if (!m.scripts.empty()) Badge(ld, bp, "Luau", Ice());
     if (!m.wasm.empty()) Badge(ld, bp, "WASM", Col(176, 150, 255));
     if (!m.native.empty()) Badge(ld, bp, "Native", Ember());
@@ -1782,12 +1950,14 @@ void PageMods(Options& o, HWND hwnd) {
     ImGui::SetCursorScreenPos({a.x, b.y + 10 * s});
     ImGui::PopID();
   }
-  ImGui::Dummy({0, 4 * s});
+  const float list_at = ImGui::GetScrollY(), list_max = ImGui::GetScrollMaxY();
   ImGui::EndChild();
+  FadeScroll("listfade", lp.x - 1 * s, lp.x + list_w + 1 * s, lp.y, lp.y + avail_h, list_at, list_max - list_at);
 
   // Details of the selected mod.
   ImGui::SetCursorScreenPos({lp.x + list_w + gap, lp.y});
-  ImGui::BeginChild("moddetail", {detail_w, avail_h}, ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+  static bool detail_scrolls = false;
+  ImGui::BeginChild("moddetail", {detail_w + (detail_scrolls ? bar : 0), avail_h}, ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
   if (selected >= int(o.mod_list.size())) selected = 0;
   if (!o.mod_list.empty()) {
     const mods::ModInfo& m = o.mod_list[selected];
@@ -1800,7 +1970,7 @@ void PageMods(Options& o, HWND hwnd) {
     ImGui::PopStyleColor();
     ImGui::PopFont();
     std::string line = m.version.empty() ? "" : "Version " + m.version;
-    if (!m.author.empty()) line += (line.empty() ? "By " : "   -   By ") + m.author;
+    if (!m.author.empty()) line += (line.empty() ? "By " : "   \xC2\xB7   By ") + m.author;
     if (!line.empty()) {
       ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(Muted()));
       ImGui::TextUnformatted(line.c_str());
@@ -1886,7 +2056,7 @@ void PageMods(Options& o, HWND hwnd) {
         const std::string v = mods::SettingValue(m, st.key);
         ImGui::PushID(int(k));
         BeginRow(st.label.c_str(), st.help.empty() ? nullptr : st.help.c_str(),
-                 st.kind == mods::ModSetting::Slider ? 0.5f : 0.4f);
+                 st.kind == mods::ModSetting::Slider ? 0.5f : st.kind == mods::ModSetting::Toggle ? 0.2f : 0.4f);
         if (st.kind == mods::ModSetting::Toggle) {
           bool on = v == "on";
           if (Toggle("##t", &on)) mods::SetSettingValue(m, st.key, on ? "on" : "off");
@@ -1913,7 +2083,11 @@ void PageMods(Options& o, HWND hwnd) {
       EndCard();
     }
   }
+  const float at = ImGui::GetScrollY(), end = ImGui::GetScrollMaxY();
+  detail_scrolls = end > 0;
   ImGui::EndChild();
+  const float dx = lp.x + list_w + gap;
+  FadeScroll("detailfade", dx - 1 * s, dx + detail_w + 1 * s, lp.y, lp.y + avail_h, at, end - at);
 }
 
 // --- The window's frame ---
@@ -2004,12 +2178,12 @@ int Sidebar(const ImVec2& size, float side_w, float t, int current) {
   const ImVec2 a{16 * s, TitleHeight() + 4 * s}, b{side_w, size.y - 16 * s};
   Glass(d, a, b, 20 * s, 0.46f);
   const float cx = (a.x + b.x) * 0.5f;
-  Crystal(d, {cx, a.y + 128 * s}, 150 * s, t);
-  float y = a.y + 236 * s;
+  Crystal(d, {cx, a.y + 132 * s}, 150 * s, t);
+  float y = a.y + 250 * s;
   if (g_logo.srv) {
     const float lw = (b.x - a.x) - 44 * s, lh = lw * g_logo.h / g_logo.w;
     d->AddImage(Tex(g_logo), {cx - lw * 0.5f, y}, {cx + lw * 0.5f, y + lh});
-    y += lh + 4 * s;
+    y += lh + 12 * s;
   } else {
     const float tw = SpacedWidth(g_title, g_title->FontSize, "FINAL FANTASY XII", 1 * s);
     Spaced(d, g_title, g_title->FontSize, {cx - tw * 0.5f, y}, GoldLight(), "FINAL FANTASY XII", 1 * s);
@@ -2045,9 +2219,12 @@ int Sidebar(const ImVec2& size, float side_w, float t, int current) {
     if (i == current) d->AddRectFilled({ia.x, ia.y + 12 * s}, {ia.x + 3 * s, ib.y - 12 * s}, Gold(), 2 * s);
     const ImU32 col = Mix(Muted(), GoldLight(), k);
     NavIcon(d, i, {ia.x + 28 * s, (ia.y + ib.y) * 0.5f}, col);
-    Spaced(d, g_tab, g_tab->FontSize, {ia.x + 52 * s, (ia.y + ib.y - g_tab->FontSize) * 0.5f}, Mix(TextCol(0.8f), GoldLight(), k),
+    Spaced(d, g_tab, g_tab->FontSize, {ia.x + 52 * s, CapTop(g_tab, g_tab->FontSize, (ia.y + ib.y) * 0.5f)}, Mix(TextCol(0.8f), GoldLight(), k),
            names[i], 1.5f * s);
   }
+  const std::string version = std::string("Version ") + support::kVersion;
+  const ImVec2 vs = TextSize(g_small, version.c_str());
+  d->AddText(g_small, g_small->FontSize, {cx - vs.x * 0.5f, b.y - 20 * s - vs.y}, Muted(0.75f), version.c_str());
   return pick;
 }
 
@@ -2057,26 +2234,33 @@ bool Footer(Options& o, HWND hwnd, ImVec2 a, ImVec2 b, float t) {
   ImDrawList* d = ImGui::GetWindowDrawList();
   Glass(d, a, b, 20 * s, 0.5f);
   const bool ok = IsGameDir(o.game_dir);
-  const float cy = (a.y + b.y) * 0.5f, x0 = a.x + 24 * s;
+  const float cy = (a.y + b.y) * 0.5f, x0 = a.x + 22 * s;
+  // Two lines of text, centered as one block.
+  const float line1 = std::round(cy - (g_semi->FontSize + 2 * s + g_small->FontSize) * 0.5f);
+  const float line2 = line1 + g_semi->FontSize + 2 * s;
 
   // Status.
-  const ImVec2 gc{x0 + 6 * s, cy - 9 * s};
+  const ImVec2 gc{x0 + 12 * s, cy};
   const float gr = 7 * s;
   d->AddCircleFilled(gc, 12 * s, ok ? Jade(0.15f) : Ember(0.15f));
   d->AddQuadFilled({gc.x, gc.y - gr}, {gc.x + gr * 0.7f, gc.y}, {gc.x, gc.y + gr}, {gc.x - gr * 0.7f, gc.y},
                    ok ? Jade() : Ember());
-  d->AddText(g_semi, g_semi->FontSize, {x0 + 24 * s, cy - 9 * s - g_semi->FontSize * 0.5f}, TextCol(),
+  d->AddText(g_semi, g_semi->FontSize, {x0 + 38 * s, line1}, TextCol(),
              ok ? "Ready to play" : "Choose your game folder");
   std::string path = o.game_dir.empty() ? std::string("Not found") : o.game_dir;
   const float max_w = (b.x - a.x) * 0.34f;
-  while (path.size() > 8 && TextSize(g_small, path.c_str()).x > max_w) path = "..." + path.substr(12);
-  d->AddText(g_small, g_small->FontSize, {x0 + 24 * s, cy + 3 * s}, Muted(), path.c_str());
-  float lx = x0 + 24 * s + TextSize(g_small, path.c_str()).x + 14 * s;
+  for (size_t cut = 0; TextSize(g_small, path.c_str()).x > max_w;) {  // drop whole folders from the front
+    cut = o.game_dir.find_first_of("\\/", cut + 1);
+    if (cut == std::string::npos) break;
+    path = "..." + o.game_dir.substr(cut);
+  }
+  d->AddText(g_small, g_small->FontSize, {x0 + 38 * s, line2}, Muted(), path.c_str());
+  float lx = x0 + 38 * s + TextSize(g_small, path.c_str()).x + 14 * s;
   auto link = [&](const char* text) {
-    ImGui::SetCursorScreenPos({lx, cy + 3 * s});
+    ImGui::SetCursorScreenPos({lx, line2});
     const ImVec2 ts = TextSize(g_small, text);
     const bool click = ImGui::InvisibleButton(text, ts);
-    d->AddText(g_small, g_small->FontSize, {lx, cy + 3 * s}, ImGui::IsItemHovered() ? GoldLight() : Gold(0.85f), text);
+    d->AddText(g_small, g_small->FontSize, {lx, line2}, ImGui::IsItemHovered() ? GoldLight() : Gold(0.85f), text);
     lx += ts.x + 14 * s;
     return click;
   };
@@ -2091,7 +2275,7 @@ bool Footer(Options& o, HWND hwnd, ImVec2 a, ImVec2 b, float t) {
 
   // Play.
   const ImVec2 bs{210 * s, 54 * s};
-  const ImVec2 pa{b.x - 20 * s - bs.x, cy - bs.y * 0.5f}, pb{pa.x + bs.x, pa.y + bs.y};
+  const ImVec2 pa{b.x - 16 * s - bs.x, cy - bs.y * 0.5f}, pb{pa.x + bs.x, pa.y + bs.y};
   ImGui::SetCursorScreenPos(pa);
   ImGui::BeginDisabled(!ok);
   const bool clicked = ImGui::InvisibleButton("play", bs);
@@ -2104,8 +2288,7 @@ bool Footer(Options& o, HWND hwnd, ImVec2 a, ImVec2 b, float t) {
     d->AddRect({pa.x - g * 2 * s, pa.y - g * 2 * s}, {pb.x + g * 2 * s, pb.y + g * 2 * s},
                Gold((0.05f + 0.05f * pulse + 0.07f * k) * (7 - g) / 6.0f), r + g * 2 * s, 0, 2 * s);
   if (ok) {
-    d->AddRectFilled(pa, pb, held ? GoldLight() : Mix(Gold(), GoldLight(), k * 0.6f), r);
-    d->AddRectFilled(pa, {pb.x, (pa.y + pb.y) * 0.5f}, Col(255, 255, 255, 0.22f), r, ImDrawFlags_RoundCornersTop);
+    Gradient(d, pa, pb, GoldLight(), held ? GoldLight() : Mix(Gold(), GoldLight(), k * 0.6f), r);
     const float sx = pa.x + std::fmod(t * 0.3f, 1.5f) / 1.5f * (bs.x + 160 * s) - 80 * s;
     d->PushClipRect(pa, pb, true);
     d->AddQuadFilled({sx, pa.y}, {sx + 26 * s, pa.y}, {sx + 6 * s, pb.y}, {sx - 20 * s, pb.y}, Col(255, 255, 255, 0.30f));
@@ -2115,7 +2298,7 @@ bool Footer(Options& o, HWND hwnd, ImVec2 a, ImVec2 b, float t) {
   }
   d->AddRect(pa, pb, ok ? Col(255, 244, 214, 0.9f) : Col(255, 255, 255, 0.12f), r, 0, 1.2f * s);
   const float sp = 7 * s, tw = SpacedWidth(g_play, g_play->FontSize, "PLAY", sp);
-  Spaced(d, g_play, g_play->FontSize, {(pa.x + pb.x - tw) * 0.5f, cy - g_play->FontSize * 0.55f},
+  Spaced(d, g_play, g_play->FontSize, {(pa.x + pb.x - tw) * 0.5f, CapTop(g_play, g_play->FontSize, cy)},
          ok ? Col(44, 30, 10) : Col(160, 160, 168), "PLAY", sp);
 
   // Start choice, left of Play.
@@ -2123,8 +2306,8 @@ bool Footer(Options& o, HWND hwnd, ImVec2 a, ImVec2 b, float t) {
   const char* sub = "Skips the intro and title screen";
   const float lw = std::max(TextSize(g_semi, label).x, TextSize(g_small, sub).x);
   const float tx = pa.x - 30 * s - lw;
-  d->AddText(g_semi, g_semi->FontSize, {tx, cy - g_semi->FontSize + 1 * s}, TextCol(), label);
-  d->AddText(g_small, g_small->FontSize, {tx, cy + 2 * s}, Muted(), sub);
+  d->AddText(g_semi, g_semi->FontSize, {tx, line1}, TextCol(), label);
+  d->AddText(g_small, g_small->FontSize, {tx, line2}, Muted(), sub);
   ImGui::SetCursorScreenPos({tx - 60 * s, cy - 13 * s});
   Toggle("##quick", &o.quick, false);
   return clicked && ok;
@@ -2171,13 +2354,16 @@ bool Frame(Options& o, HWND hwnd) {
                         "Keyboard layout and buttons", "Install, order and switch mods"};
   ImDrawList* d = ImGui::GetWindowDrawList();
   const float hy = TitleHeight() + 6 * s;
-  d->AddText(g_h1, g_h1->FontSize, {x0 + 2 * s, hy}, TextCol(), titles[tab]);
-  d->AddText(g_small, g_small->FontSize, {x0 + 4 * s, hy + g_h1->FontSize + 2 * s}, Muted(), subs[tab]);
+  d->AddText(g_h1, g_h1->FontSize, {x0, hy}, TextCol(), titles[tab]);
+  d->AddText(g_small, g_small->FontSize, {x0 + 1 * s, hy + g_h1->FontSize + 2 * s}, Muted(), subs[tab]);
   const float top = hy + g_h1->FontSize + g_small->FontSize + 22 * s;
 
   ImGui::SetCursorScreenPos({x0 - 6 * s, top});
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{6 * s, 2 * s});
-  ImGui::BeginChild("content", {x1 - x0 + 12 * s, foot_y - top - 14 * s}, ImGuiChildFlags_AlwaysUseWindowPadding,
+  // The scrollbar sits in the margin, so the cards always end where the footer ends.
+  static bool scrolls[4] = {};
+  static const char* shot_scroll = std::getenv("FFXII_LAUNCHER_SCROLL");  // test shots: 1 = the page's end
+  ImGui::BeginChild("content", {x1 - x0 + 12 * s + (scrolls[tab] || tab == 3 ? ImGui::GetStyle().ScrollbarSize : 0), foot_y - top - 14 * s}, ImGuiChildFlags_AlwaysUseWindowPadding,
                     ImGuiWindowFlags_NoBackground);
   ImGui::PopStyleVar();
   ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2{8 * s, 0});
@@ -2188,8 +2374,11 @@ bool Frame(Options& o, HWND hwnd) {
     default: PageMods(o, hwnd); break;
   }
   ImGui::PopStyleVar();
-  ImGui::Dummy({0, 4 * s});
+  scrolls[tab] = ImGui::GetScrollMaxY() > 0;
+  if (shot_scroll) ImGui::SetScrollY(ImGui::GetScrollMaxY());
+  const float above = ImGui::GetScrollY(), below = ImGui::GetScrollMaxY() - above;
   ImGui::EndChild();
+  FadeScroll("fade", x0 - 6 * s, x1 + 1 * s, top, foot_y - 14 * s, above, below);
 
   const bool play = Footer(o, hwnd, {x0, foot_y}, {x1, foot_y + foot_h}, t) ||
                     (IsGameDir(o.game_dir) && ImGui::IsKeyPressed(ImGuiKey_Enter) && !ImGui::GetIO().WantTextInput);
@@ -2298,7 +2487,7 @@ Choice Run(const std::string& game_dir) {
   LoadArt();
   DragAcceptFiles(hwnd, TRUE);
 
-  // FFXII_LAUNCHER_SHOT=<file.bmp>: save the third frame and close (tests).
+  // FFXII_LAUNCHER_SHOT=<file.bmp>: save the tenth frame (the layout has settled) and close (tests).
   const char* shot = std::getenv("FFXII_LAUNCHER_SHOT");
   int frames = 0;
   bool done = false;
@@ -2325,7 +2514,7 @@ Choice Run(const std::string& game_dir) {
     g_ctx->OMSetRenderTargets(1, &g_rtv, nullptr);
     g_ctx->ClearRenderTargetView(g_rtv, clear);
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-    if (shot && ++frames == 3) {
+    if (shot && ++frames == 10) {
       // Copy the back buffer out as a 32-bit BMP.
       ID3D11Texture2D* back = nullptr;
       g_swap->GetBuffer(0, IID_PPV_ARGS(&back));

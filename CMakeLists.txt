@@ -26,6 +26,14 @@ add_subdirectory("${SWARC_DIR}" swarc)
 add_executable(mod_index_test tests/mod_index_test.cpp src/mod_index.cpp)
 target_compile_features(mod_index_test PRIVATE cxx_std_20)
 add_test(NAME mod_index COMMAND mod_index_test)
+add_executable(report_test tests/report_test.cpp src/report_text.cpp)
+target_include_directories(report_test PRIVATE src)
+target_compile_features(report_test PRIVATE cxx_std_20)
+add_test(NAME report COMMAND report_test)
+add_executable(screen_rate_test tests/screen_rate_test.cpp)
+target_include_directories(screen_rate_test PRIVATE src)
+target_compile_features(screen_rate_test PRIVATE cxx_std_20)
+add_test(NAME screen_rate COMMAND screen_rate_test)
 # Settings files are rewritten in one step and never from an unreadable original.
 add_executable(safe_write_test tests/safe_write_test.cpp)
 target_include_directories(safe_write_test PRIVATE src)
@@ -177,7 +185,7 @@ if(TARGET ffxii_wasm_mods AND CMAKE_C_COMPILER_ID MATCHES "Clang")
 endif()
 
 if(EXISTS "${FFXII_GENERATED_DIR}/table.cpp")
-    recomp_add_lifted(ffxii_lifted "${FFXII_GENERATED_DIR}" src/mods.cpp src/fps_menu.cpp src/mod_index.cpp ${FFXII_TEXT_SOURCES} src/probe.cpp src/frame_rate.cpp src/watch.cpp src/cbscan.cpp src/direct_hooks.cpp src/display_opts.cpp src/render_fx.cpp src/overrides.cpp src/quickstart.cpp src/determinism.cpp src/extra_jobs.cpp src/retail_fixes.cpp src/button_icons.cpp src/render_scale.cpp src/config_rows.cpp src/dxvk_embed.cpp src/vp8_host.cpp src/save_state.cpp src/save_runtime.cpp src/save_remap.cpp src/entry_trace.cpp src/settings.cpp src/settings_runtime.cpp src/hook_registry.cpp src/viewer.cpp)
+    recomp_add_lifted(ffxii_lifted "${FFXII_GENERATED_DIR}" src/mods.cpp src/fps_menu.cpp src/mod_index.cpp ${FFXII_TEXT_SOURCES} src/probe.cpp src/frame_rate.cpp src/screen_rate.cpp src/watch.cpp src/cbscan.cpp src/direct_hooks.cpp src/display_opts.cpp src/render_fx.cpp src/overrides.cpp src/quickstart.cpp src/determinism.cpp src/extra_jobs.cpp src/retail_fixes.cpp src/button_icons.cpp src/render_scale.cpp src/config_rows.cpp src/dxvk_embed.cpp src/vp8_host.cpp src/save_state.cpp src/save_runtime.cpp src/save_remap.cpp src/entry_trace.cpp src/settings.cpp src/settings_runtime.cpp src/hook_registry.cpp src/viewer.cpp)
     # MSYS2 clang 23's SLP vectorizer crashes (access violation) on many
     # lifted functions once XMM registers live in locals (2026-11-26:
     # f_007422F0, f_007AF740, f_007651F0 and others), so generated files
@@ -185,7 +193,7 @@ if(EXISTS "${FFXII_GENERATED_DIR}/table.cpp")
     file(GLOB _ffxii_gen "${FFXII_GENERATED_DIR}/gen_*.cpp")
     set_source_files_properties(${_ffxii_gen} TARGET_DIRECTORY ffxii_lifted
         PROPERTIES COMPILE_OPTIONS "-fno-slp-vectorize")
-    add_executable(ffxii_recomp src/main.cpp src/support.cpp src/native_mods.cpp src/dev_server.cpp src/launcher.cpp src/audio_options.cpp ${FFXII_LAB_SOURCES})
+    add_executable(ffxii_recomp src/main.cpp src/support.cpp src/report.cpp src/report_text.cpp src/native_mods.cpp src/dev_server.cpp src/launcher.cpp src/audio_options.cpp ${FFXII_LAB_SOURCES})
     add_dependencies(ffxii_recomp ffxii_modlab)
     target_include_directories(ffxii_recomp PRIVATE include)
     target_link_libraries(ffxii_recomp PRIVATE ffxii_lifted ZLIB::ZLIB recomp_win32 recomp_ucrt recomp_dinput8 recomp_xinput recomp_dbghelp recomp_steam recomp_dxgi recomp_d3d11 recomp_d3dcompiler ffxii_luau_mods)

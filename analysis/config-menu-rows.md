@@ -85,6 +85,10 @@ crisper characters and foliage with unchanged colours (c6620/c6621, PNG 1.74 MB 
 the row cycled SMAA 1x, FXAA + Sharpen, SMAA 1x + Sharpen, FXAA and back, switching the pass
 on and off live (c6622); a restart with `Sharpen = 0.5` showed "SMAA 1x + Sharpen" and ran the
 pass (c6623); no FATAL. Not measured: GPU cost (one 3x3 pass). On the Vulkan (DXVK) path the pass also runs: c6635 logged `sharpen: pass ready` at strength 1.00 and the frame came out sharpened with correct colors.
+**TAA choices (2026-12-22).** The row now has six choices: 4 is "TAA" and 5 "TAA + Sharpen". Both keep the game
+value on SMAA 1x (`AaGame`), are saved as `TemporalAA` and call SwARc `motion::SetTaa` at once. `--taa on|off`
+overrides. See `temporal-upscaling.md`.
+
 ## Gaps
 - FPS Overlay and Renderer apply at the next start: SwARc `dxgi.cpp` reads `FFXII_FPS_OVERLAY` once
   into a static; a live toggle needs that one-line change in SwARc.

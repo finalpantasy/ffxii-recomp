@@ -14,6 +14,7 @@
 #include <cwctype>
 #include <vector>
 
+#include "report.h"
 #include "runtime/log.h"
 #include "runtime/platform.h"
 #include "x86/runtime.h"
@@ -123,6 +124,10 @@ void StartLog() {
   } else {
     FreeConsole();
   }
+  std::fprintf(stderr, "%s\n", SystemLine().c_str());
+}
+
+std::string SystemLine() {
   using GetVer = LONG(WINAPI*)(OSVERSIONINFOW*);
   OSVERSIONINFOW os{};
   os.dwOSVersionInfoSize = sizeof os;
@@ -136,8 +141,10 @@ void StartLog() {
   DWORD size = sizeof cpu;
   RegGetValueA(HKEY_LOCAL_MACHINE, "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", "ProcessorNameString",
                RRF_RT_REG_SZ, nullptr, cpu, &size);
-  std::fprintf(stderr, "FFXII Recomp %s, Windows %lu.%lu.%lu, %s, %llu MB RAM\n", kVersion, os.dwMajorVersion,
+  char line[320];
+  std::snprintf(line, sizeof line, "FFXII Recomp %s, Windows %lu.%lu.%lu, %s, %llu MB RAM", kVersion, os.dwMajorVersion,
                os.dwMinorVersion, os.dwBuildNumber, cpu, static_cast<unsigned long long>(mem.ullTotalPhys >> 20));
+  return line;
 }
 
 void Tell(const std::string& text) {
@@ -201,9 +208,13 @@ int MessageMain(int argc, char** argv) {
   if (argc != 3 || std::string(argv[1]) != "--message") return -1;
   const std::wstring text =
       L"The game stopped because of an error:\n\n" + Wide(argv[2]) +
-      L"\n\nTo report it, open an issue at github.com/finalpantasy/ffxii-recomp and attach ffxii_recomp.log (next to "
-      L"the game's exe) and the newest file in data\\ffxii\\crashes. Both can contain folder names from your PC.";
-  MessageBoxW(nullptr, text.c_str(), kTitle, MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST);
+      L"\n\nSave a report file? It holds the log, your settings and your PC's specs, without your user name. Nothing "
+      L"is sent. To have the problem looked at, attach the file to an issue at github.com/finalpantasy/ffxii-recomp.";
+  if (MessageBoxW(nullptr, text.c_str(), kTitle, MB_YESNO | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST) == IDYES) {
+    const fs::path file = report::Save();
+    if (file.empty()) Tell("The report could not be saved in the game's folder.");
+    else report::Show(file);
+  }
   return 0;
 }
 
@@ -219,6 +230,7 @@ bool CheckGameExe(const std::filesystem::path&) { return true; }
 void ImportSteamSaves(const std::string&) {}
 void InstallCrashMessage() {}
 int MessageMain(int, char**) { return -1; }
+std::string SystemLine() { return std::string("FFXII Recomp ") + kVersion; }
 void Tell(const std::string& text) { std::fprintf(stderr, "%s\n", text.c_str()); }
 }  // namespace ffxii::support
 

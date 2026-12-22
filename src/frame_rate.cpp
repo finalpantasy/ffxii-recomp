@@ -26,6 +26,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 
 #include "hook_registry.h"
 #include "fps_menu.h"
@@ -38,6 +39,7 @@
 #include "direct_hooks.h"
 #include "determinism.h"
 #include "quickstart.h"
+#include "screen_rate.h"
 #include "guest_globals.h"
 #include "../audio/movie_channel_map.h"
 #include "runtime/env.h"
@@ -300,11 +302,96 @@ void SetFrameGlobals(int fps) {
 }
 }  // namespace
 
+namespace {
+// The rate asked for by RequestRate or Match Screen, or 0; ApplyRate takes it.
+std::atomic<int> g_rate_request{0};
+std::mutex g_request_mu;  // the screen watcher against a rate the player just picked
+
+// Match Screen (screen_rate.h): the refresh rate it follows, 0 when it is off.
+std::atomic<int> g_match_hz{0};
+std::atomic<int> g_fixed{0};  // or the fixed rate above 60 the player picked
+std::atomic<int> g_match_slow{0};     // times the PC fell behind at the screen's rate
+std::atomic<bool> g_match_low{false};  // running below the screen's rate since then
+
+// Turns Match Screen on and returns the rate to run at.
+int StartMatch() {
+  int hz = ::ffxii::screen_rate::RefreshHz();
+  if (hz <= 0) hz = 60;
+  g_match_slow = 0;
+  g_match_low = false;
+  g_fixed = 0;
+  g_match_hz = hz;
+  const int rate = ::ffxii::screen_rate::RateFor(hz);
+  std::fprintf(stderr, "[frame_rate] match screen: %d Hz, %d fps\n", hz, rate);
+  // Follow the window to another screen, or a changed refresh rate. Asking Windows
+  // takes milliseconds, so not on the game's threads.
+  static std::once_flag once;
+  std::call_once(once, [] {
+    std::thread([] {
+      for (;;) {
+        std::this_thread::sleep_for(std::chrono::seconds(2));
+        int was = g_match_hz.load();
+        if (!was) continue;
+        const int now = ::ffxii::screen_rate::RefreshHz();
+        if (now <= 0 || now == was) continue;
+        std::lock_guard lock(g_request_mu);
+        if (!g_match_hz.compare_exchange_strong(was, now)) continue;
+        g_match_slow = 0;
+        g_match_low = false;
+        g_rate_request = ::ffxii::screen_rate::RateFor(now);
+        std::fprintf(stderr, "[frame_rate] match screen: now %d Hz, %d fps\n", now, ::ffxii::screen_rate::RateFor(now));
+      }
+    }).detach();
+  });
+  return rate;
+}
+
+// Every frame body, for Match Screen and for a fixed rate: above 60 fps the game slows down when the PC
+// cannot run that many updates a second (analysis/frame-timing.md, "Match Screen"), so
+// step down to a rate it can hold. The next area load tries the screen's rate again,
+// once; frame counts already in flight keep their old length at a switch, and a load
+// has few of them.
+void WatchSpeed() {
+  // Hidden test runs keep the rate they ask for.
+  static const bool on = [] {
+    const char* bg = std::getenv("FFXII_BACKGROUND");
+    return !(bg && *bg && *bg != '0') || std::getenv("FFXII_SCREEN_RATE");
+  }();
+  const int match = g_match_hz.load(std::memory_order_relaxed);
+  const int hz = match ? match : g_fixed.load(std::memory_order_relaxed);
+  if (!hz || !on) return;
+  const int full = match ? ::ffxii::screen_rate::RateFor(match) : hz;
+  static ::ffxii::screen_rate::SlowGuard guard;
+  static uint64_t loads = 0;
+  static int last_rate = 0;
+  const int rate = Rate();
+  const uint64_t l = g_calls_22B8C0 + g_calls_22B6E0;  // the loading and boot handlers
+  if (l != loads || rate != last_rate) {
+    const bool loading = l != loads;
+    loads = l;
+    last_rate = rate;
+    guard.Reset();
+    if (loading && g_match_low && g_match_slow < 2) {
+      g_match_low = false;
+      g_rate_request = full;
+    }
+    return;
+  }
+  const double did = guard.Update(recomp::platform::MonotonicNs(), rate);
+  if (did <= 0 || rate <= 60) return;
+  const int to = ::ffxii::screen_rate::LowerRate(hz, rate, did);
+  if (!g_match_low.exchange(true)) ++g_match_slow;
+  g_rate_request = to;
+  std::fprintf(stderr, "[frame_rate] too slow: %.0f of %d updates a second, lowering to %d fps\n", did, rate, to);
+}
+}  // namespace
+
 void f_001EDDC0(::recomp::Ctx& c) {
   const bool fps60 = uint32_t(c.rcx) != 0;
   if (fps60 && EnvRate() <= 0 && !::ffxii::determinism::On()) {
-    const int saved = ::ffxii::fps_menu::SavedRate();
-    if (saved > 60 && ::ffxii::fps_menu::IsMenuRate(saved)) g_menu_rate = saved;
+    static const int start = ::ffxii::fps_menu::StartChoice();
+    static const int start_rate = start == ::ffxii::fps_menu::kMatchScreen ? StartMatch() : (g_fixed = start > 60 ? start : 0, start);
+    g_menu_rate = start_rate;
   }
   std::vector<uint8_t> before;
   if (fps60 && !g_tbl_known) before = TblSnap();
@@ -1318,22 +1405,20 @@ bool FpsHook(recomp::Ctx& c, uint64_t va, const char* name) {
   if (va == 0x1D4965) {
     // Config > Graphics Settings > Frame Rate Limit. The retail row flips
     // FrameLimit (esi = new value, about to be stored); step through
-    // fps_menu::kRates (30, 60, 120, 144, 165, 240) instead (bl != 0 steps down, as the handler's other rows
-    // do). The game field is 1 for every choice from 60 up; fps_menu saves
-    // the choice and relabels "60 FPS".
+    // fps_menu::kRates and Match Screen instead (bl != 0 steps down, as the
+    // handler's other rows do). The game field is 1 for every choice from 60 up;
+    // fps_menu saves the choice and relabels "60 FPS".
     const bool field60 = ::ffxii::guest::kSettings.Get() &&
                          *::ffxii::guest::At<uint32_t>(::ffxii::guest::kSettings.Get() +
                                                        ::ffxii::guest::kSettingFrameLimit) == 1;
-    const int cur = ::ffxii::fps_menu::Choice(field60, Rate());
-    const int* rates = ::ffxii::fps_menu::kRates;
-    const int n = ::ffxii::fps_menu::kRateCount;
-    int i = 0;
-    while (i < n - 1 && rates[i] != cur) ++i;
-    i = (i + ((uint8_t(c.rbx) != 0) ? n - 1 : 1)) % n;
-    c.rsi = rates[i] != 30 ? 1 : 0;
-    ::ffxii::fps_menu::SetChoice(rates[i]);
+    const int next = ::ffxii::fps_menu::Next(::ffxii::fps_menu::Choice(field60), uint8_t(c.rbx) != 0);
+    c.rsi = next != 30 ? 1 : 0;
+    ::ffxii::fps_menu::SetChoice(next);
     // Applies at the next frame body (ApplyRate); --fps only picks the start rate.
-    ::ffxii::frame_rate::RequestRate(rates[i]);
+    if (next == ::ffxii::fps_menu::kMatchScreen)
+      ::ffxii::frame_rate::RequestMatchScreen();
+    else
+      ::ffxii::frame_rate::RequestRate(next);
     return true;
   }
   if (name && std::strcmp(name, "fps_div") == 0) {
@@ -1730,7 +1815,6 @@ namespace {
 // Live rate switch. RequestRate (menu row, dev port) stores the wish; the
 // game thread applies it at the start of the next frame body that is not a
 // catch-up body (f_0022A580), where no update is under way.
-std::atomic<int> g_rate_request{0};
 uint64_t g_body_frames = 0;  // 0x22A580 bodies since the last switch (tick phase)
 uint64_t g_pace_next = 0;    // 0x22A580 fixed-step deadline (ns)
 // Called before ++g_frame_no: the next body is phase 0 for every counter
@@ -1784,7 +1868,20 @@ bool RequestRateImpl(int fps) {
     std::fprintf(stderr, "[frame_rate] %d fps not applied: recording and replay run at 60 fps only\n", fps);
     return false;
   }
+  std::lock_guard lock(g_request_mu);
+  g_match_hz = 0;
+  g_fixed = fps > 60 ? fps : 0;
+  g_match_slow = 0;
+  g_match_low = false;
   g_rate_request.store(fps, std::memory_order_relaxed);
+  return true;
+}
+bool RequestMatchScreenImpl() {
+  if (::ffxii::determinism::On()) {
+    std::fprintf(stderr, "[frame_rate] match screen not applied: recording and replay run at 60 fps only\n");
+    return false;
+  }
+  g_rate_request = StartMatch();
   return true;
 }
 int CurrentRateImpl() {
@@ -1844,6 +1941,7 @@ void f_0022A580(::recomp::Ctx& c) {
   }
   ::ffxii::determinism::BeginBody();
   ++g_frame_no;
+  WatchSpeed();
   TraceInput("pace", 0);
   InstallPadUpdateHook();
   f_0022A580_lifted(c);
@@ -1971,5 +2069,6 @@ uint64_t LimitedFrames() { return recomp::gen::g_frames; }
 
 namespace ffxii::frame_rate {
 bool RequestRate(int fps) { return recomp::gen::RequestRateImpl(fps); }
+bool RequestMatchScreen() { return recomp::gen::RequestMatchScreenImpl(); }
 int CurrentRate() { return recomp::gen::CurrentRateImpl(); }
 }  // namespace ffxii::frame_rate

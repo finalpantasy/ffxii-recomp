@@ -1,7 +1,9 @@
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "luau_mods.h"
@@ -133,6 +135,34 @@ int main() {
     std::fprintf(stderr, "a table holding itself was not rejected: %s\n", error.c_str());
     return 1;
   }
+  // One mod's screen at a time holds the input, and unloading lets go of it.
+  bool held = false, menu = false;
+  ffxii::luau::HostUi ui;
+  ui.capture = [&](bool on) { held = on; };
+  ui.menu_open = [&] { return menu; };
+  ffxii::luau::SetHostUi(ui);
+  auto other_api = Api("other");
+  static bool undone = false;
+  other_api.log = [](const ffxii_api*, const char* s) { undone = undone || std::string(s) == "undone"; };
+  auto other = ffxii::luau::LoadSource(&other_api, "other", R"(
+    ffxii.mod.on_unload(function() ffxii.log('undone') end)
+  )", {true}, error);
+  const auto check = [&](std::shared_ptr<ffxii::luau::Mod>& m, const char* code) {
+    if (ffxii::luau::Eval(m, "input", code, out, error)) return true;
+    std::fprintf(stderr, "input hold: %s\n", error.c_str());
+    return false;
+  };
+  if (!other || !check(other, "assert(not ffxii.input.busy() and ffxii.input.capture(true))") ||
+      !check(mod, "assert(ffxii.input.busy() and not ffxii.input.capture(true))") ||
+      !check(mod, "ffxii.input.capture(false)") || !held)
+    return 1;
+  ffxii::luau::Unload(other);
+  // Still busy for a moment, so one press cannot close a screen and open the next.
+  if (held || !undone || !check(mod, "assert(ffxii.input.busy())")) return 1;
+  std::this_thread::sleep_for(std::chrono::milliseconds(350));
+  if (!check(mod, "assert(not ffxii.input.busy() and ffxii.input.capture(true))") || !held) return 1;
+  menu = true;
+  if (!check(mod, "assert(ffxii.input.busy()) ffxii.input.capture(false)") || held) return 1;
   ffxii::luau::Unload(mod);
   ffxii::luau::SetSaveHandlers({}, {});
   ffxii::luau::SetSettingsHandlers({}, {});

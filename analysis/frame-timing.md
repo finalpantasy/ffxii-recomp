@@ -614,3 +614,12 @@ Verified (exe from this branch, hidden and muted, 800x600 low settings, `FFXII_S
 - Started at 30 in Golmore (0x1BF:2), the first 30 -> 60 switch ran 0x33F020 at run time and held 55-58 fps at 59-60 ticks/s (`run1-live-from30.log`).
 
 Not verified: a battle. Golmore, the map with foes, ran 9-21 fps at every rate (30 included) during the test, and the same map also falls from about 117 to 4-13 fps a few seconds after reaching the field at 120 fps with the unchanged base exe started at `--fps 120` (`run3-boot120-base.log`), so it says nothing about the switch. Below the cap the game slows instead of catching up (ticks/s follow fps), as before.
+
+## Match Screen (2026-12-22)
+
+Match Screen is the default frame rate: the game updates once per refresh of the screen its window is on. It is a choice on the Frame Rate Limit row, `Auto` in the launcher, `--fps screen`, `FrameRate = screen` in the ini and `ffxii-dev fps screen`. A saved number or `--fps N` still wins.
+
+- **Rate.** `screen_rate::RateFor(hz)` (`src/screen_rate.h`) is the refresh rate up to 240, else its largest whole division at or below 240 (360 Hz gives 180). It is never below 60. A watcher follows the window to another screen, or a changed refresh rate, and requests the new rate live.
+- **Slow PCs.** Above 60 fps the game must run that many updates a second, or it plays in slow motion. `screen_rate::SlowGuard` counts updates; after three seconds in a row under 92% of full speed the rate drops to the next division of the target that the PC managed (144, 72, 60). The full rate is tried again at the next area load. A fixed rate above 60 is protected the same way. The log line is `[frame_rate] too slow: ...`.
+- **Interpolation.** Frame Interpolation applies at 60 fps or less, so it is off on a faster screen.
+- **Tests.** `FFXII_SCREEN_RATE=<hz>` stands in for the screen. `FFXII_BACKGROUND` runs stay at 60 fps with the guard off unless it is set. `screen_rate_test` covers the divisions and the guard.

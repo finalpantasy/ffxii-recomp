@@ -40,6 +40,8 @@
 #include "button_icons.h"
 #include "dxvk_embed.h"
 #include "fps_menu.h"
+#include "guest_globals.h"
+#include "guest_types.h"
 #include "settings.h"
 #include "runtime/platform.h"
 #include "x86/lifted.h"
@@ -63,6 +65,8 @@ extern int g_subtitle_size, g_subtitle_bg, g_subtitle_outline;
 extern std::atomic<float> g_shadow_scale_live;
 // SwARc dxgi.cpp: sharpening strength 0-1 from now on; -1 follows FFXII_SHARPEN.
 extern std::atomic<float> g_sharpen_live;
+// SwARc motion.cpp: temporal anti-aliasing of the 3D picture, at once.
+namespace motion { void SetTaa(bool on); }
 // SwARc d3d11.cpp: shadow edge sharpness 0-2 from now on; -1 follows FFXII_D3D_SHADOW_SHARP.
 extern std::atomic<int> g_shadow_sharp_live;
 // SwARc d3d11.cpp: 1 or 0 switches interpolated frames at the end of the next present;
@@ -468,8 +472,8 @@ void DofSetup(Ctx& c) {
 }
 
 // ---- Post-Process AA row (id 0x13): sharpening choices ----
-// The menu shows 0 FXAA and 1 SMAA 1x (retail), 2 FXAA + Sharpen and 3 SMAA 1x + Sharpen.
-// The game setting is the choice mod 2. The sharpening strength is saved as Sharpen in
+// The menu shows 0 FXAA and 1 SMAA 1x (retail), 2 FXAA + Sharpen, 3 SMAA 1x + Sharpen,
+// 4 Temporal and 5 Temporal + Sharpen (saved as TemporalAA; the game itself stays on SMAA 1x). The sharpening strength is saved as Sharpen in
 // ffxii_recomp.ini (0 off) and applied at once by SwARc's dxgi.cpp (FFXII_SHARPEN, which
 // --sharpen sets and which wins at start).
 constexpr uint32_t kAaRow = 0x13;
@@ -495,6 +499,26 @@ void SetSharpen(bool on) {
   std::fprintf(stderr, "[config_rows] sharpen %g\n", g_sharpen);
 }
 
+int g_taa = -1;
+bool Taa() {
+  if (g_taa < 0) {
+    const char* e = Env("FFXII_TAA");
+    g_taa = (e ? std::string(e) : IniGet("TemporalAA")) == "1";
+  }
+  return g_taa != 0;
+}
+void SetTaa(bool on) {
+  if (on == Taa()) return;
+  g_taa = on;
+  ::recomp::hle::motion::SetTaa(on);
+  IniSet("TemporalAA", on ? "1" : "0");
+  std::fprintf(stderr, "[config_rows] temporal AA %d\n", int(on));
+}
+constexpr int kAaCount = 6;
+int AaGame(int d) { return d < 4 ? d % 2 : 1; }
+bool AaSharp(int d) { return d == 2 || d == 3 || d == 5; }
+int AaDisplay(int game) { return Taa() ? 4 + (Sharpen() > 0.0f) : game + (Sharpen() > 0.0f ? 2 : 0); }
+
 void BuildPage(Ctx& c) {
   PatchResidentText();
   size_t n;
@@ -515,8 +539,8 @@ void BuildPage(Ctx& c) {
   *Guest32(kChoiceTable + 36ull * kShadowRow) = 5;
   // Water Shader row: Minimum, High, Maximum (High with the replacement shaders).
   *Guest32(kChoiceTable + 36ull * kWaterFxRow) = 3;
-  // Post-Process AA row: the retail FXAA/SMAA 1x, then each with sharpening.
-  *Guest32(kChoiceTable + 36ull * kAaRow) = 4;
+  // Post-Process AA row: the retail FXAA/SMAA 1x, each with sharpening, and temporal.
+  *Guest32(kChoiceTable + 36ull * kAaRow) = kAaCount;
   // Depth of Field row: Off, Story Scenes, Subtle, On.
   *Guest32(kChoiceTable + 36ull * kDofRow) = 4;
   g_build(c);
@@ -538,18 +562,19 @@ void Step(Ctx& c) {
     return;
   }
   if (uint32_t(c.ecx) == kAaRow) {
-    // Every step flips the game value (0 1 0 1 around the four choices), so it is one
-    // retail step from the game value toward the new one, which applies it.
+    // Where the game value changes too, it is one retail step from the old value toward the
+    // new one, which applies it.
     const bool back = (c.r8 & 0xFFFFFFFF) != 0;
-    const int d = int(c.edx) & 3, next = back ? (d + 3) % 4 : (d + 1) % 4;
-    SetSharpen(next >= 2);
-    if (next % 2 == d % 2) {
+    const int d = std::clamp(int(c.edx), 0, kAaCount - 1), next = (d + (back ? kAaCount - 1 : 1)) % kAaCount;
+    SetTaa(next >= 4);
+    SetSharpen(AaSharp(next));
+    if (AaGame(next) == AaGame(d)) {
       c.rax = uint32_t(next);
       c.rsp += 8;
       return;
     }
-    c.rdx = uint32_t(d % 2);
-    c.r8 = next % 2 < d % 2 ? 1 : 0;
+    c.rdx = uint32_t(AaGame(d));
+    c.r8 = AaGame(next) < AaGame(d) ? 1 : 0;
     g_step(c);
     c.rax = uint32_t(next);
     return;
@@ -601,7 +626,7 @@ void Get(Ctx& c) {
   }
   if (uint32_t(c.ecx) == kAaRow) {
     g_get(c);
-    c.rax = uint32_t(int(uint32_t(c.rax)) + (Sharpen() > 0.0f ? 2 : 0));
+    c.rax = uint32_t(AaDisplay(int(uint32_t(c.rax))));
     return;
   }
   if (uint32_t(c.ecx) == kShadowRow) {
@@ -631,9 +656,10 @@ void Set(Ctx& c) {
   }
   if (uint32_t(c.ecx) == kAaRow) {
     const int d = int(c.edx);
-    if (d >= 0 && d <= 3) {
-      SetSharpen(d >= 2);
-      c.rdx = uint32_t(d % 2);
+    if (d >= 0 && d < kAaCount) {
+      SetTaa(d >= 4);
+      SetSharpen(AaSharp(d));
+      c.rdx = uint32_t(AaGame(d));
     }
     return g_set(c);
   }
@@ -700,7 +726,8 @@ void Text(Ctx& c) {
   } else if (uint32_t(c.ecx) == kAaRow) {
     const int d = int(c.edx);
     if (d >= 0 && d <= 1) return g_text(c);
-    label = std::string(d == 2 ? "FXAA + " : "SMAA 1x + ") + Words().sharpen;
+    label = d >= 4 ? "TAA" : d == 2 ? "FXAA" : "SMAA 1x";
+    if (AaSharp(d)) label += std::string(" + ") + Words().sharpen;
   } else if (!r) {
     return g_text(c);
   } else {
@@ -747,9 +774,27 @@ int Interp() {
 
 // The frame rate this run targets: interpolation blends 60 Hz game frames and is only
 // offered at 60 fps or less.
+// The game's own FrameLimit setting, which wins over every rate from 60 up when it is
+// 30: its live value, or before the start --set and GameSetting.ini.
+bool LimitedTo30() {
+  if (recomp::g_guest_base)
+    if (const uint64_t s = ::ffxii::guest::kSettings.Get())
+      return *::ffxii::guest::At<uint32_t>(s + ::ffxii::guest::kSettingFrameLimit) == 0;
+  uint32_t index = 0;
+  if (::ffxii::settings::IndexOf("FrameLimit", index))
+    for (const auto& o : *::ffxii::settings::Overrides())
+      if (o.index == index) return o.value == 0;
+  // recomp::DataDir needs the process, which does not exist yet (launcher.cpp does the same).
+  const char* x = Env("XDG_DATA_HOME");
+  const std::string data = x && *x ? std::string(x) + "/ffxii" : recomp::platform::ExeDir() + "/data/ffxii";
+  std::ifstream in(std::filesystem::u8path(SaveFolder(data) + "/GameSetting.ini"));
+  for (std::string line; std::getline(in, line);)
+    if (line.rfind("FrameLimit=", 0) == 0) return std::atoi(line.c_str() + 11) == 30;
+  return false;
+}
+
 int InterpRate() {
-  const char* fps = Env("FFXII_FPS");
-  return fps ? std::atoi(fps) : Env("FFXII_SIM_MULT") ? 120 : fps_menu::SavedRate();
+  return LimitedTo30() ? 30 : fps_menu::RateOf(fps_menu::StartChoice());
 }
 
 int InterpWanted() { return Interp() && InterpRate() <= 60 ? 1 : 0; }
@@ -1905,6 +1950,7 @@ void ApplyIni() {
     const std::string s = IniGet("Sharpen");
     if (!s.empty() && s != "0") put("FFXII_SHARPEN", s);
   }
+  if (Taa()) ::recomp::hle::motion::SetTaa(true);
   if (!Env("FFXII_D3D_SHADOW_SHARP")) {
     const std::string v = IniGet("ShadowSharpness");
     if (v == "1" || v == "2" || v == "3") put("FFXII_D3D_SHADOW_SHARP", v);
@@ -2007,6 +2053,8 @@ bool SetLive(const std::string& key, const std::string& value, std::string& msg)
     SetDofMode(i);
   } else if (key == "Sharpen") {
     SetSharpen(f > 0);
+  } else if (key == "TemporalAA") {
+    SetTaa(i != 0);
   } else if (key == "FieldOfView") {
     FovStepTo(f);
   } else if (key == "ShadowSharpness") {
@@ -2042,7 +2090,7 @@ bool SetLive(const std::string& key, const std::string& value, std::string& msg)
 }
 
 std::string LiveKeys() {
-  return "FpsOverlay RenderScale(index) DepthOfField Sharpen FieldOfView(1.0-1.5) ShadowSharpness CinemaBars "
+  return "FpsOverlay RenderScale(index) DepthOfField Sharpen TemporalAA FieldOfView(1.0-1.5) ShadowSharpness CinemaBars "
          "CharacterPBR EnhancedWater RetailFixes ButtonIcons SubtitleSize SubtitleBackground SubtitleOutline ShadowScale(0.5, 1, 2) Interpolation";
 }
 

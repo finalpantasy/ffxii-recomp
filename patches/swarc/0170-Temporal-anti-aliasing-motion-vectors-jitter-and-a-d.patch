@@ -1,0 +1,1258 @@
+From 5445cd6adcd6e5b899a28a16572602c12c4a35bf Mon Sep 17 00:00:00 2001
+From: finalpantasy <finalpantasy@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 08:32:12 -0500
+Subject: [PATCH] Temporal anti-aliasing: motion vectors, jitter and a
+ depth-checked resolve
+
+Static geometry gets its motion from the depth buffer and two cameras. Skinned
+and moving objects write their clip positions through stream output. Off by
+default.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ platforms/win32/CMakeLists.txt          |   2 +-
+ platforms/win32/src/win32/d3d11.cpp     |  30 +-
+ platforms/win32/src/win32/motion.cpp    | 721 ++++++++++++++++++++++++
+ platforms/win32/src/win32/motion.h      |  72 +++
+ platforms/win32/src/win32/motion_hlsl.h | 166 ++++++
+ platforms/win32/src/win32/post_fx.cpp   |  38 +-
+ platforms/win32/src/win32/post_fx.h     |   7 +
+ 7 files changed, 1025 insertions(+), 11 deletions(-)
+ create mode 100644 platforms/win32/src/win32/motion.cpp
+ create mode 100644 platforms/win32/src/win32/motion.h
+ create mode 100644 platforms/win32/src/win32/motion_hlsl.h
+
+diff --git a/platforms/win32/CMakeLists.txt b/platforms/win32/CMakeLists.txt
+index 9b50e4b..9799460 100644
+--- a/platforms/win32/CMakeLists.txt
++++ b/platforms/win32/CMakeLists.txt
+@@ -212,7 +212,7 @@ add_library(recomp_dxgi SHARED src/win32/dxgi.cpp src/win32/hdr.cpp)
+ target_link_libraries(recomp_dxgi PUBLIC recomp_win32 recomp_d3d11)
+ add_library(recomp_d3d11 SHARED src/win32/d3d11.cpp src/win32/dxvk.cpp
+             src/win32/texture_override.cpp src/win32/char_pbr.cpp src/win32/water_fx.cpp
+-            src/win32/post_fx.cpp)
++            src/win32/post_fx.cpp src/win32/motion.cpp)
+ target_link_libraries(recomp_d3d11 PUBLIC recomp_win32)
+ if(FFXII_DXVK_NATIVE_DIR)
+   find_library(RECOMP_DXVK_D3D11 dxvk_d3d11
+diff --git a/platforms/win32/src/win32/d3d11.cpp b/platforms/win32/src/win32/d3d11.cpp
+index ece6668..4b60ab0 100644
+--- a/platforms/win32/src/win32/d3d11.cpp
++++ b/platforms/win32/src/win32/d3d11.cpp
+@@ -26,6 +26,7 @@
+ #include "runtime/log.h"
+ #include "win32/char_pbr.h"
+ #include "win32/water_fx.h"
++#include "win32/motion.h"
+ #include "win32/post_fx.h"
+ #include "win32/d3d11.h"
+ #include "win32/dxvk.h"
+@@ -1842,6 +1843,7 @@ uint32_t CreateShader(Ctx& c, uint32_t stage) {
+   if (SUCCEEDED(hr) && stage == 2) charpbr::OnShader(device, host, code, size);
+   if (SUCCEEDED(hr) && stage == 2) waterfx::OnShader(device, host, code, size);
+   if (SUCCEEDED(hr) && stage == 2) postfx::OnShader(device, host, code, size);
++  if (SUCCEEDED(hr) && stage < 2) motion::OnShader(device, int(stage), host, code, size);
+   if (SUCCEEDED(hr) && stage == 2) subtitles::OnShader(device, host, code, size);
+   if (SUCCEEDED(hr) && stage == 2) hdtext::OnShader(device, host, code, size);
+   // <ID>_D3D_DUMP_SHADERS=1: write each new shader blob to sh-<stage>-<hash>.dxbc.
+@@ -2190,6 +2192,9 @@ uint32_t Unmap(Ctx& c) {
+       if (n) std::memcpy(mapping.host_data, GPtr(mapping.guest_data), n);
+       if (n && mapping.persistent) letterbox::OnBufferData(resource, static_cast<const uint8_t*>(GPtr(mapping.guest_data)), mapping.size);
+       D3D11_BUFFER_DESC cdesc{};
++      if (n && mapping.persistent && motion::Wanted() && BufferDesc(resource, &cdesc) &&
++          (cdesc.BindFlags & D3D11_BIND_CONSTANT_BUFFER))
++        motion::OnConstants(resource, GPtr(mapping.guest_data), n);
+       if (n && shadowscale::Wanted() && BufferDesc(resource, &cdesc) &&
+           (cdesc.BindFlags & D3D11_BIND_CONSTANT_BUFFER))
+         shadowscale::PatchConstants(static_cast<uint8_t*>(mapping.host_data), n,
+@@ -3124,7 +3129,6 @@ HLE_NAMED_X(kDll, "ID3D11DeviceContext::Unmap", D3dContextUnmap, kCdecl, true) {
+         Arr(values.data(), count));                                                         \
+     return 0;                                                                              \
+   }
+-D3D11_SET_BINDINGS(VSSetConstantBuffers, D3dVsSetCb, ID3D11Buffer)
+ D3D11_SET_BINDINGS(PSSetConstantBuffers, D3dPsSetCb, ID3D11Buffer)
+ D3D11_SET_BINDINGS(GSSetConstantBuffers, D3dGsSetCb, ID3D11Buffer)
+ D3D11_SET_BINDINGS(HSSetConstantBuffers, D3dHsSetCb, ID3D11Buffer)
+@@ -3143,6 +3147,13 @@ D3D11_SET_BINDINGS(HSSetSamplers, D3dHsSetSampler, ID3D11SamplerState)
+ D3D11_SET_BINDINGS(DSSetSamplers, D3dDsSetSampler, ID3D11SamplerState)
+ D3D11_SET_BINDINGS(CSSetSamplers, D3dCsSetSampler, ID3D11SamplerState)
+ #undef D3D11_SET_BINDINGS
++HLE_NAMED_X(kDll, "ID3D11DeviceContext::VSSetConstantBuffers", D3dVsSetCb, kCdecl, true) {
++  const uint32_t start = uint32_t(Arg(c, 1)), count = uint32_t(Arg(c, 2));
++  auto values = GuestInterfaces<ID3D11Buffer>(Arg(c, 3), count);
++  motion::OnVsConstants(start, count, values.data());
++  Rec(Arg(c, 0), &ID3D11DeviceContext::VSSetConstantBuffers, start, count, Arr(values.data(), count));
++  return 0;
++}
+ // PSSetShaderResources also binds the PBR companions of slot 0 (texture_override.h)
+ // to t27 (ORM) and t28 (height) while the character shader replacements are on; the
+ // replacements read them, every other shader ignores those slots. Absent companions
+@@ -3173,6 +3184,7 @@ HLE_NAMED_X(kDll, "ID3D11DeviceContext::PSSetShaderResources", D3dPsSetSrv, kCde
+     if (Arg(c, 3)) FatalF("ID3D11DeviceContext::" #method " class instances");             \
+     passlog::OnSetShader(#method[0], DxvkHost<type>(Arg(c, 1))); \
+     letterbox::OnSetShader(#method[0], DxvkHost<type>(Arg(c, 1)));                           \
++    motion::OnSetShader(#method[0], DxvkHost<type>(Arg(c, 1)));                              \
+     type* bound = DxvkHost<type>(Arg(c, 1));                                               \
+     if (#method[0] == 'P') bound = static_cast<type*>(charpbr::OnSetShader(bound));        \
+     if (#method[0] == 'P') bound = static_cast<type*>(waterfx::OnSetShader(bound));         \
+@@ -3218,7 +3230,13 @@ void CheckWorkSize(const char* method, const Ctx& c, int nargs, uint64_t limit)
+       return 0;                                                                          \
+     ID3D11PixelShader* hd = hdtext::Pick(letterbox::g_ps, subtitles::g_srv0);            \
+     if (hd) Rec(Arg(c, 0), &ID3D11DeviceContext::PSSetShader, hd, nullptr, 0u);          \
++    /* Draw and DrawIndexed: positions of moving objects, and the jitter. */              \
++    const bool plain = #method[1] == 'r' && (!#method[4] || (#method[4] == 'I' && !#method[11])); \
++    const bool moving = plain && motion::BeginDraw(HostContext(Arg(c, 0)), !g_rec.deferred, \
++        uint32_t(Arg(c, 1)), uint32_t(Arg(c, 2)), #method[4] ? int32_t(Arg(c, 3)) : 0);   \
++    if (#method[1] == 'r' && !plain) motion::Place(HostContext(Arg(c, 0)), !g_rec.deferred); \
+     RecCall(Arg(c, 0), &ID3D11DeviceContext::method) args;                                \
++    if (moving) motion::EndDraw(HostContext(Arg(c, 0)));                                  \
+     if (#method[1] == 'r' && postfx::BeginMask(HostContext(Arg(c, 0)), !g_rec.deferred)) { \
+       RecCall(Arg(c, 0), &ID3D11DeviceContext::method) args;                              \
+       postfx::EndMask(HostContext(Arg(c, 0)));                                             \
+@@ -3252,6 +3270,7 @@ D3D11_SIMPLE_CONTEXT(IASetPrimitiveTopology, D3dIaSetTopology,
+                      (D3D11_PRIMITIVE_TOPOLOGY(uint32_t(Arg(c, 1)))))
+ D3D11_SIMPLE_CONTEXT(RSSetState, D3dRsSetState, (DxvkHost<ID3D11RasterizerState>(Arg(c, 1))))
+ HLE_NAMED_X(kDll, "ID3D11DeviceContext::RSSetViewports", D3dRsSetViewports, kCdecl, true) {
++  motion::OnViewports();
+   uint32_t n = uint32_t(Arg(c, 1));
+   const auto* p = reinterpret_cast<const D3D11_VIEWPORT*>(Ptr(Arg(c, 2)));
+   if (n && p) passlog::g_vp[0] = p->TopLeftX, passlog::g_vp[1] = p->TopLeftY, passlog::g_vp[2] = p->Width, passlog::g_vp[3] = p->Height;
+@@ -3344,12 +3363,15 @@ HLE_NAMED_X(kDll, "ID3D11DeviceContext::IASetVertexBuffers", D3dIaSetVertexBuffe
+   auto buffers = GuestInterfaces<ID3D11Buffer>(Arg(c, 3), count);
+   if (Arg(c, 1) == 0 && count && Ptr(Arg(c, 4)) && Ptr(Arg(c, 5)))
+     letterbox::OnVb(buffers[0], reinterpret_cast<const UINT*>(Ptr(Arg(c, 4)))[0], reinterpret_cast<const UINT*>(Ptr(Arg(c, 5)))[0]);
++  motion::OnVertexBuffers(uint32_t(Arg(c, 1)), count, buffers.data(),
++                          reinterpret_cast<const UINT*>(Ptr(Arg(c, 5))));
+   Rec(Arg(c, 0), &ID3D11DeviceContext::IASetVertexBuffers, uint32_t(Arg(c, 1)), count,
+       Arr(buffers.data(), count), Arr(reinterpret_cast<const UINT*>(Ptr(Arg(c, 4))), count),
+       Arr(reinterpret_cast<const UINT*>(Ptr(Arg(c, 5))), count));
+   return 0;
+ }
+ HLE_NAMED_X(kDll, "ID3D11DeviceContext::IASetIndexBuffer", D3dIaSetIndexBuffer, kCdecl, true) {
++  motion::OnIndexBuffer(DxvkHost<ID3D11Buffer>(Arg(c, 1)), uint32_t(Arg(c, 3)));
+   Rec(Arg(c, 0), &ID3D11DeviceContext::IASetIndexBuffer, DxvkHost<ID3D11Buffer>(Arg(c, 1)),
+       DXGI_FORMAT(uint32_t(Arg(c, 2))), uint32_t(Arg(c, 3)));
+   return 0;
+@@ -3571,6 +3593,7 @@ HLE_NAMED_X(kDll, "ID3D11DeviceContext::OMSetRenderTargets", D3dOmSetTargets, kC
+   auto views = GuestInterfaces<ID3D11RenderTargetView>(Arg(c, 2), count);
+   passlog::OnTargets(count, views.data(), DxvkHost<ID3D11DepthStencilView>(Arg(c, 3)));
+   letterbox::OnTargets(count ? views[0] : nullptr);
++  motion::OnTargets(DxvkHost<ID3D11DepthStencilView>(Arg(c, 3)));
+   MaybeDumpTarget(HostContext(Arg(c, 0)), count ? views[0] : nullptr);
+   Rec(Arg(c, 0), &ID3D11DeviceContext::OMSetRenderTargets, count, Arr(views.data(), count),
+       DxvkHost<ID3D11DepthStencilView>(Arg(c, 3)));
+@@ -3591,6 +3614,7 @@ HLE_NAMED_X(kDll, "ID3D11DeviceContext::OMSetRenderTargetsAndUnorderedAccessView
+   if (rt_count != kKeep)
+     passlog::OnTargets(rt_count, views.data(), DxvkHost<ID3D11DepthStencilView>(Arg(c, 3)));
+   if (rt_count != kKeep) letterbox::OnTargets(rt_count ? views[0] : nullptr);
++  if (rt_count != kKeep) motion::OnTargets(DxvkHost<ID3D11DepthStencilView>(Arg(c, 3)));
+   if (rt_count != kKeep)
+     MaybeDumpTarget(HostContext(Arg(c, 0)), rt_count ? views[0] : nullptr);
+   using RtvP = ID3D11RenderTargetView*;
+@@ -3681,6 +3705,9 @@ HLE_NAMED_X(kDll, "ID3D11DeviceContext::UpdateSubresource", D3dUpdateSubresource
+   ID3D11Resource* res = DxvkHost<ID3D11Resource>(Arg(c, 1));
+   const auto* box = reinterpret_cast<const D3D11_BOX*>(Ptr(Arg(c, 3)));
+   const void* src = Ptr(Arg(c, 4));
++  if (D3D11_BUFFER_DESC d{}; src && !box && motion::Wanted() && BufferDesc(res, &d) &&
++                             (d.BindFlags & D3D11_BIND_CONSTANT_BUFFER))
++    motion::OnConstants(res, src, d.ByteWidth);
+   ID3D11DeviceContext* host = DxvkHost<ID3D11DeviceContext>(Arg(c, 0));
+   if (g_rec.deferred && host == g_rec.immediate) host = g_rec.deferred;
+   if (src) {
+@@ -3922,6 +3949,7 @@ HLE_NAMED_X(kDll, "ID3D11DeviceContext::RSGetScissorRects", D3dRsGetScissors, kC
+ void D3d11PassLogPresent() {
+   subtitles::OnPresent();
+   postfx::OnPresent();
++  motion::OnPresent();
+   DrainDebugMessages();
+   if (!passlog::Enabled()) return;
+   static const auto t0 = std::chrono::steady_clock::now();
+diff --git a/platforms/win32/src/win32/motion.cpp b/platforms/win32/src/win32/motion.cpp
+new file mode 100644
+index 0000000..2f2782f
+--- /dev/null
++++ b/platforms/win32/src/win32/motion.cpp
+@@ -0,0 +1,721 @@
++// See motion.h.
++#include "win32/motion.h"
++
++#include <algorithm>
++#include <atomic>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <mutex>
++#include <string_view>
++#include <unordered_map>
++#include <vector>
++
++#include <windows.h>
++#include <d3d11_1.h>
++#include <d3dcommon.h>
++
++#include "runtime/env.h"
++#include "win32/motion_hlsl.h"
++#include "win32/post_fx.h"
++
++namespace recomp::hle::motion {
++namespace {
++
++constexpr size_t kWorldAt = 16, kBonesAt = 336;  // in $Globals, the same in every world shader
++constexpr UINT kStride = 16;
++constexpr float kFarthest = 2.0f;     // world units a mesh can go in one frame; more is another one
++constexpr float kCutMove = 2.0f, kCutTurn = 0.90f;  // the eye, and the cosine of its turn
++constexpr UINT kMaxVertices = 8u << 20;  // per frame
++
++struct Shader {
++  std::vector<uint8_t> code;
++  bool skinned = false, world = false, tried = false;
++  bool scene = false;  // drawn with the game's camera, so it takes the jitter
++  bool told = false;
++  ID3D11GeometryShader* so = nullptr;
++};
++struct Constants {
++  float world[16] = {}, world_view[16] = {}, world_inverse[16] = {};
++  float root[12] = {};
++};
++struct Instance {
++  float m[16] = {};  // World, or the first bone
++  UINT at = 0, count = 0;
++  bool stored = false, taken = false;
++  bool has_rel = false;
++  float rel[3] = {};  // static meshes: origin minus eye, in world axes
++};
++struct Key {
++  const void *vs, *ib, *vb;
++  uint32_t ib_at, vb_at, start, count;
++  int32_t base;
++  bool operator==(const Key&) const = default;
++};
++struct KeyHash {
++  size_t operator()(const Key& k) const {
++    uint64_t h = 1469598103934665603ull;
++    for (uint64_t v : {uint64_t(uintptr_t(k.vs)), uint64_t(uintptr_t(k.ib)), uint64_t(uintptr_t(k.vb)),
++                       uint64_t(k.ib_at) << 32 | k.vb_at, uint64_t(k.start) << 32 | k.count,
++                       uint64_t(uint32_t(k.base))}) {
++      h = (h ^ v) * 0x9E3779B97F4A7C15ull;
++      h ^= h >> 29;
++    }
++    return size_t(h);
++  }
++};
++struct Pair {
++  UINT cur, prev, count;
++};
++
++struct State {
++  std::mutex mu;  // shaders and constants arrive on loader threads too
++  ID3D11Device* dev = nullptr;
++  std::unordered_map<const void*, Shader> shaders;
++  std::unordered_map<const void*, Constants> constants;
++  // bound by the game
++  const void *vs = nullptr, *gs = nullptr, *ib = nullptr, *vb = nullptr, *cb0 = nullptr;
++  uint32_t ib_at = 0, vb_at = 0;
++  ID3D11DepthStencilView* dsv = nullptr;
++  const void* seen_depth = nullptr;
++  bool targets_new = true, main = false, vp_new = true, vp_moved = false;
++  // this frame and the previous one
++  std::unordered_map<Key, std::vector<Instance>, KeyHash> now, before;
++  std::vector<Pair> pairs;
++  ID3D11Buffer* so[2] = {};
++  UINT so_cap[2] = {}, so_used = 0, so_want = 0;
++  int flip = 0;
++  ID3D11Buffer* camera[2] = {};
++  std::vector<float> eye_steps[3];  // per static mesh pair: how far the eye went
++  float move[3] = {};               // their median, for this frame
++  float look[9] = {}, look_before[9] = {};  // the view rotation, from the first static mesh
++  bool has_look = false, had_look = false;
++  bool camera_ok = false, resolved = false, history_ok = false;
++  bool jitter = false;  // this frame; only when the last one was resolved with history
++  // passes
++  bool failed = false, ms = false;
++  ID3D11PixelShader *cam = nullptr, *obj = nullptr, *view = nullptr, *taa = nullptr,
++                    *check = nullptr, *copy = nullptr, *show = nullptr;
++  ID3D11VertexShader* obj_vs = nullptr;
++  ID3D11InputLayout* layout = nullptr;
++  ID3D11Buffer* cb = nullptr;
++  ID3D11SamplerState* samp = nullptr;
++  ID3D11RasterizerState* rs = nullptr;
++  ID3D11BlendState* rgb = nullptr;  // leaves the picture's alpha alone
++  UINT w = 0, h = 0;
++  ID3D11Texture2D *motion_tex[2] = {}, *mask_tex = nullptr, *hist_tex[2] = {},
++                  *check_tex = nullptr, *check_read = nullptr;
++  ID3D11ShaderResourceView *motion_srv[2] = {}, *mask_srv = nullptr, *hist_srv[2] = {},
++                           *check_srv = nullptr;
++  ID3D11RenderTargetView *motion_rtv[2] = {}, *mask_rtv = nullptr, *hist_rtv[2] = {},
++                         *check_rtv = nullptr;
++  int hist = 0;
++  float jx = 0, jy = 0;
++  uint32_t frame = 0;
++  // counts for the log
++  uint32_t n_skinned = 0, n_moved = 0, n_static = 0, n_paired = 0, n_dropped = 0, n_cuts = 0;
++} S;
++
++std::atomic<bool> g_taa{false};
++int g_on = -1, g_view = -1, g_jitter = -1, g_check = -1;  // -1: the environment decides
++
++int EnvInt(const char* key) {
++  const char* v = Env(key);
++  return v && *v ? std::atoi(v) : 0;
++}
++int View() {
++  static const int env = EnvInt("MV_VIEW");
++  const int v = g_view >= 0 ? g_view : env;
++  return v == 0 && g_taa ? 5 : v;
++}
++bool JitterOn() {
++  static const int env = Env("MV_JITTER") ? EnvInt("MV_JITTER") : -1;
++  // Without the resolve that takes it out again the picture would shake.
++  return View() == 5 && (g_jitter >= 0 ? g_jitter : env >= 0 ? env : 1) != 0;
++}
++bool Check() {
++  static const int env = EnvInt("MV_CHECK");
++  return (g_check >= 0 ? g_check : env) != 0;
++}
++
++template <class T> void Drop(T*& p) {
++  if (p) p->Release();
++  p = nullptr;
++}
++
++void DropSized() {
++  for (int i = 0; i < 2; i++) Drop(S.motion_tex[i]), Drop(S.motion_srv[i]), Drop(S.motion_rtv[i]);
++  Drop(S.mask_tex), Drop(S.mask_srv), Drop(S.mask_rtv);
++  for (int i = 0; i < 2; i++) Drop(S.hist_tex[i]), Drop(S.hist_srv[i]), Drop(S.hist_rtv[i]);
++  S.w = S.h = 0;
++  S.history_ok = false;
++}
++void DropPixelShaders() {
++  Drop(S.cam), Drop(S.obj), Drop(S.view), Drop(S.taa), Drop(S.check), Drop(S.copy), Drop(S.show);
++}
++void DropAll() {
++  DropSized(), DropPixelShaders();
++  Drop(S.check_tex), Drop(S.check_srv), Drop(S.check_rtv), Drop(S.check_read);
++  Drop(S.obj_vs), Drop(S.layout), Drop(S.cb), Drop(S.samp), Drop(S.rs), Drop(S.rgb);
++  for (int i = 0; i < 2; i++) Drop(S.so[i]), Drop(S.camera[i]), S.so_cap[i] = 0;
++  for (auto& s : S.shaders) Drop(s.second.so);
++  S.shaders.clear(), S.constants.clear(), S.now.clear(), S.before.clear(), S.pairs.clear();
++  S.camera_ok = S.failed = false;
++}
++
++float Halton(uint32_t i, uint32_t b) {
++  float f = 1, r = 0;
++  for (; i; i /= b) f /= float(b), r += f * float(i % b);
++  return r;
++}
++
++bool MakeTex(UINT w, UINT h, DXGI_FORMAT f, UINT mips, ID3D11Texture2D*& t,
++             ID3D11ShaderResourceView*& s, ID3D11RenderTargetView*& r) {
++  D3D11_TEXTURE2D_DESC d = {};
++  d.Width = w, d.Height = h, d.MipLevels = mips, d.ArraySize = 1, d.Format = f;
++  d.SampleDesc.Count = 1;
++  d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
++  if (mips != 1) d.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
++  return SUCCEEDED(S.dev->CreateTexture2D(&d, nullptr, &t)) &&
++         SUCCEEDED(S.dev->CreateShaderResourceView(t, nullptr, &s)) &&
++         SUCCEEDED(S.dev->CreateRenderTargetView(t, nullptr, &r));
++}
++
++ID3D11PixelShader* Ps(const char* entry, const D3D_SHADER_MACRO* m) {
++  ID3D10Blob* b = postfx::CompileHlsl(kMotionHlsl, entry, "ps_5_0", m);
++  ID3D11PixelShader* ps = nullptr;
++  if (b) S.dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &ps);
++  Drop(b);
++  return ps;
++}
++
++bool Ensure(const Scene& s) {
++  if (S.failed) return false;
++  const bool ms = s.samples > 1;
++  if (S.cam && S.ms != ms) DropPixelShaders();
++  if (!S.cam) {
++    const D3D_SHADER_MACRO m[] = {{"MV_MSAA", ms ? "1" : "0"}, {nullptr, nullptr}};
++    S.ms = ms;
++    S.cam = Ps("cameraPs", m), S.obj = Ps("objectPs", m), S.view = Ps("viewPs", m);
++    S.taa = Ps("taaPs", m), S.check = Ps("checkPs", m), S.copy = Ps("copyPs", m);
++    S.show = Ps("showPs", m);
++    if (!S.obj_vs) {
++      if (ID3D10Blob* b = postfx::CompileHlsl(kMotionHlsl, "objectVs", "vs_5_0", m)) {
++        S.dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &S.obj_vs);
++        const D3D11_INPUT_ELEMENT_DESC in[] = {
++            {"CUR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
++            {"PREV", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 0, D3D11_INPUT_PER_VERTEX_DATA, 0}};
++        S.dev->CreateInputLayout(in, 2, b->GetBufferPointer(), b->GetBufferSize(), &S.layout);
++        b->Release();
++      }
++    }
++  }
++  if (!S.cb) {
++    const D3D11_BUFFER_DESC bd = {64, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
++    S.dev->CreateBuffer(&bd, nullptr, &S.cb);
++    D3D11_SAMPLER_DESC sd = {};
++    sd.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
++    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
++    sd.MaxLOD = D3D11_FLOAT32_MAX;
++    S.dev->CreateSamplerState(&sd, &S.samp);
++    D3D11_RASTERIZER_DESC rd = {};
++    rd.FillMode = D3D11_FILL_SOLID;
++    rd.CullMode = D3D11_CULL_NONE;
++    rd.DepthClipEnable = TRUE;
++    S.dev->CreateRasterizerState(&rd, &S.rs);
++    D3D11_BLEND_DESC bl = {};
++    bl.RenderTarget[0].RenderTargetWriteMask =
++        D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
++    S.dev->CreateBlendState(&bl, &S.rgb);
++  }
++  if (S.w != s.w || S.h != s.h) {
++    DropSized();
++    bool motion = true;
++    for (int i = 0; i < 2; i++)
++      motion = motion && MakeTex(s.w, s.h, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, S.motion_tex[i],
++                                 S.motion_srv[i], S.motion_rtv[i]);
++    if (motion &&
++        MakeTex(s.w, s.h, DXGI_FORMAT_R8_UNORM, 1, S.mask_tex, S.mask_srv, S.mask_rtv)) {
++      S.w = s.w, S.h = s.h;
++      std::fprintf(stderr, "[d3d11] motion: target %ux%u, scene samples %u\n", s.w, s.h, s.samples);
++    } else {
++      S.failed = true;
++    }
++  }
++  if (!(S.cam && S.obj && S.view && S.taa && S.check && S.copy && S.show && S.obj_vs && S.layout && S.cb &&
++        S.samp && S.rs && S.rgb))
++    S.failed = true;
++  if (S.failed) std::fprintf(stderr, "[d3d11] motion: off (setup failed)\n");
++  return !S.failed;
++}
++
++bool EnsureHistory() {
++  if (S.hist_tex[0] && S.hist_tex[1]) return true;
++  S.history_ok = false;
++  for (int i = 0; i < 2; i++)
++    if (!MakeTex(S.w, S.h, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, S.hist_tex[i], S.hist_srv[i],
++                 S.hist_rtv[i]))
++      return false;
++  return true;
++}
++
++// The stream-output twin of the shader that feeds the rasterizer: same outputs, and the
++// position also goes to a buffer.
++ID3D11GeometryShader* Twin(Shader& sh) {
++  if (sh.tried) return sh.so;
++  sh.tried = true;
++  const D3D11_SO_DECLARATION_ENTRY decl = {0, "SV_Position", 0, 0, 4, 0};
++  const UINT stride = kStride;
++  const HRESULT hr = S.dev->CreateGeometryShaderWithStreamOutput(
++      sh.code.data(), sh.code.size(), &decl, 1, &stride, 1, 0, nullptr, &sh.so);
++  if (FAILED(hr)) {
++    sh.so = nullptr;
++    std::fprintf(stderr, "[d3d11] motion: no stream output for a shader (0x%08X)\n", unsigned(hr));
++  }
++  return sh.so;
++}
++
++// Whether the bound depth buffer is the one of the 3D picture.
++bool IsMain() {
++  const void* depth = postfx::SceneDepth();
++  if (!S.targets_new && depth == S.seen_depth) return S.main;
++  S.targets_new = false;
++  S.seen_depth = depth;
++  S.main = false;
++  if (depth && S.dsv) {
++    ID3D11Resource* r = nullptr;
++    S.dsv->GetResource(&r);
++    S.main = r == depth;
++    Drop(r);
++  }
++  return S.main;
++}
++
++float Distance(const float* a, const float* b) {
++  float d = 0;
++  for (int i : {3, 7, 11}) d += (a[i] - b[i]) * (a[i] - b[i]);
++  return d;
++}
++
++void MoveViewport(ID3D11DeviceContext* ctx, bool jitter) {
++  const bool moved = S.vp_moved && !S.vp_new;  // one the game just set is in place
++  S.vp_new = false;
++  S.vp_moved = jitter;
++  if (moved == jitter) return;
++  D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
++  UINT n = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
++  ctx->RSGetViewports(&n, vp);
++  const float k = jitter ? 1.0f : -1.0f;
++  for (UINT i = 0; i < n; i++) vp[i].TopLeftX += k * S.jx, vp[i].TopLeftY += k * S.jy;
++  ctx->RSSetViewports(n, vp);
++}
++
++// Once per vertex shader that draws into the scene without vectors.
++void Tell(Shader* sh) {
++  if (!Check() || !sh || sh->told) return;
++  sh->told = true;
++  std::fprintf(stderr, "[d3d11] motion: no vectors for a scene shader, jitter %s\n", sh->scene ? "yes" : "no");
++}
++
++void RunCheck(ID3D11DeviceContext* ctx) {
++  const UINT side = 512, last = 9;  // mip 9 is one texel: the mean
++  bool ok = S.check_tex || MakeTex(side, side, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, S.check_tex,
++                                   S.check_srv, S.check_rtv);
++  if (ok && !S.check_read) {
++    D3D11_TEXTURE2D_DESC d = {};
++    d.Width = d.Height = d.MipLevels = d.ArraySize = 1;
++    d.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
++    d.SampleDesc.Count = 1;
++    d.Usage = D3D11_USAGE_STAGING;
++    d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
++    ok = SUCCEEDED(S.dev->CreateTexture2D(&d, nullptr, &S.check_read));
++  }
++  if (!ok) return;
++  const D3D11_VIEWPORT small = {0, 0, float(side), float(side), 0, 1};
++  ctx->RSSetViewports(1, &small);
++  ctx->OMSetRenderTargets(1, &S.check_rtv, nullptr);
++  ctx->PSSetShader(S.check, nullptr, 0);
++  ctx->Draw(3, 0);
++  ctx->OMSetRenderTargets(0, nullptr, nullptr);
++  ctx->GenerateMips(S.check_srv);
++  ctx->CopySubresourceRegion(S.check_read, 0, 0, 0, 0, S.check_tex, last, nullptr);
++  D3D11_MAPPED_SUBRESOURCE m;
++  if (FAILED(ctx->Map(S.check_read, 0, D3D11_MAP_READ, 0, &m))) return;
++  const float* v = static_cast<const float*>(m.pData);
++  std::fprintf(stderr,
++               "[d3d11] motion: frame %u error x1000 with/without: picture %.3f/%.3f objects "
++               "%.3f/%.3f | draws skinned %u moved %u static %u paired %u dropped %u, %u vertices, eye moved %.4f\n",
++               S.frame, double(v[0]) * 1e3, double(v[1]) * 1e3, double(v[2]) * 1e3,
++               double(v[3]) * 1e3, S.n_skinned, S.n_moved, S.n_static, S.n_paired, S.n_dropped,
++               S.so_used,
++               double(std::hypot(S.move[0], S.move[1], S.move[2])));
++  ctx->Unmap(S.check_read, 0);
++}
++
++}  // namespace
++
++bool Wanted() {
++  static const int env = EnvInt("MV");
++  return g_taa || (g_on >= 0 ? g_on : env) != 0;
++}
++void SetTaa(bool on) { g_taa = on; }
++
++bool Control(const char* key, float value) {
++  const std::string_view k = key;
++  int* v = k == "mv"          ? &g_on
++           : k == "mv_view"   ? &g_view
++           : k == "mv_jitter" ? &g_jitter
++           : k == "mv_check"  ? &g_check
++                              : nullptr;
++  if (v) *v = int(value);
++  return v != nullptr;
++}
++
++void OnShader(ID3D11Device* device, int stage, const void* host, const void* code, size_t size) {
++  if (!device || !host || stage > 1) return;
++  const std::string_view blob(static_cast<const char*>(code), size);
++  auto has = [&](const char* name) { return blob.find(name) != std::string_view::npos; };
++  Shader sh;
++  sh.skinned = has("BoneTransforms");
++  sh.world = sh.skinned || (has("WorldViewInverse") && has("SceneWideParameterConstantBuffer"));
++  sh.scene = sh.world || has("ViewProjection") || has("WorldView");
++  std::lock_guard<std::mutex> lock(S.mu);
++  if (S.dev != device) DropAll(), S.dev = device;  // not held, as in post_fx.cpp
++  auto& slot = S.shaders[host];
++  Drop(slot.so);
++  if (stage == 1 || sh.world)
++    sh.code.assign(static_cast<const uint8_t*>(code), static_cast<const uint8_t*>(code) + size);
++  slot = std::move(sh);
++}
++
++void OnSetShader(char stage, const void* host) {
++  if (stage == 'V') S.vs = host;
++  if (stage == 'G') S.gs = host;
++}
++void OnIndexBuffer(const void* buffer, uint32_t offset) { S.ib = buffer, S.ib_at = offset; }
++void OnVertexBuffers(uint32_t first, uint32_t count, ID3D11Buffer* const* buffers,
++                     const uint32_t* offsets) {
++  if (first == 0 && count) S.vb = buffers[0], S.vb_at = offsets ? offsets[0] : 0;
++}
++void OnVsConstants(uint32_t first, uint32_t count, ID3D11Buffer* const* buffers) {
++  if (first == 0 && count) S.cb0 = buffers[0];
++}
++void OnTargets(ID3D11DepthStencilView* dsv) { S.dsv = dsv, S.targets_new = true; }
++void OnViewports() { S.vp_new = true; }
++
++void OnConstants(ID3D11Resource* buffer, const void* data, size_t size) {
++  if (!Wanted() || size < kWorldAt + 64) return;
++  const uint8_t* p = static_cast<const uint8_t*>(data);
++  std::lock_guard<std::mutex> lock(S.mu);
++  Constants& c = S.constants[buffer];
++  std::memcpy(c.world, p + kWorldAt, sizeof c.world);
++  if (size >= kWorldAt + 192) {
++    std::memcpy(c.world_view, p + kWorldAt + 64, sizeof c.world_view);
++    std::memcpy(c.world_inverse, p + kWorldAt + 128, sizeof c.world_inverse);
++  }
++  if (size >= kBonesAt + sizeof c.root) std::memcpy(c.root, p + kBonesAt, sizeof c.root);
++}
++
++// The game draws relative to the camera: no matrix holds the eye's world position. A mesh's
++// WorldView translation is its origin seen from the eye; turned into world axes with the view
++// rotation (WorldView * WorldInverse), it is origin minus eye. For a mesh that stayed put, its
++// change between frames is how far the eye went. Meshes that ride along with the camera (sky,
++// weather) give 0, so the median over all static meshes is used.
++bool OriginFromEye(const Constants& c, float out[3], float look[9]) {
++  const float *wv = c.world_view, *inv = c.world_inverse;  // rows of 4
++  double r[3][3];
++  for (int i = 0; i < 3; i++)
++    for (int k = 0; k < 3; k++) {
++      r[i][k] = 0;
++      for (int j = 0; j < 3; j++) r[i][k] += double(wv[i * 4 + j]) * inv[j * 4 + k];
++    }
++  for (int k = 0; k < 3; k++)
++    out[k] = float(r[0][k] * wv[3] + r[1][k] * wv[7] + r[2][k] * wv[11]);
++  for (int i = 0; i < 9; i++) look[i] = float(r[i / 3][i % 3]);
++  return std::isfinite(out[0] + out[1] + out[2]);
++}
++
++float Median(std::vector<float>& v) {
++  if (v.empty()) return 0;
++  auto mid = v.begin() + v.size() / 2;
++  std::nth_element(v.begin(), mid, v.end());
++  return *mid;
++}
++
++bool BeginDraw(ID3D11DeviceContext* ctx, bool immediate, uint32_t count, uint32_t start,
++               int32_t base) {
++  if (!immediate) {  // frame interpolation records on deferred contexts: no vectors, no jitter
++    S.vp_moved = S.history_ok = false;
++    return false;
++  }
++  if (!Wanted() || S.failed || S.resolved || !IsMain()) {
++    if (S.vp_moved) MoveViewport(ctx, false);
++    return false;
++  }
++  std::lock_guard<std::mutex> lock(S.mu);
++  const auto it = S.shaders.find(S.vs);
++  const bool world = it != S.shaders.end() && it->second.world;
++  const bool scene = it != S.shaders.end() && it->second.scene;
++  MoveViewport(ctx, scene && S.jitter);  // full-screen draws stay in place
++  if (!world) {
++    Tell(it == S.shaders.end() ? nullptr : &it->second);
++    return false;
++  }
++  const auto cb = S.constants.find(S.cb0);
++  if (cb == S.constants.end()) {
++    S.n_dropped++;
++    return false;
++  }
++  const bool skinned = it->second.skinned;
++  Instance me;
++  if (skinned) std::memcpy(me.m, cb->second.root, sizeof cb->second.root);
++  else std::memcpy(me.m, cb->second.world, sizeof cb->second.world);
++  if (!skinned && S.eye_steps[0].size() < 512) {
++    float look[9];
++    me.has_rel = OriginFromEye(cb->second, me.rel, look);
++    if (me.has_rel && !S.has_look) std::memcpy(S.look, look, sizeof look), S.has_look = true;
++  }
++
++  // The same mesh in the previous frame: in the same place, or else the nearest one.
++  const Key key = {S.vs, S.ib, S.vb, S.ib_at, S.vb_at, start, count, base};
++  Instance* from = nullptr;
++  if (const auto old = S.before.find(key); old != S.before.end()) {
++    float best = 0;
++    for (Instance& o : old->second) {
++      if (o.taken) continue;
++      if (!std::memcmp(o.m, me.m, sizeof me.m)) {
++        from = &o;
++        break;
++      }
++      const float d = Distance(o.m, me.m);
++      if (d < kFarthest * kFarthest && (!from || d < best)) best = d, from = &o;
++    }
++    if (from) from->taken = true;
++  }
++  const bool moved = from && std::memcmp(from->m, me.m, sizeof me.m);
++  if (from && !moved && me.has_rel && from->has_rel)
++    for (int k = 0; k < 3; k++) S.eye_steps[k].push_back(from->rel[k] - me.rel[k]);
++  bool bound = false;
++  if (skinned || moved) {
++    D3D11_PRIMITIVE_TOPOLOGY topo;
++    ctx->IAGetPrimitiveTopology(&topo);
++    const UINT verts = topo == D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST ? count / 3 * 3
++                       : topo == D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP && count > 2
++                           ? (count - 2) * 3
++                           : 0;
++    Shader* feed = &it->second;
++    if (S.gs) {
++      const auto g = S.shaders.find(S.gs);
++      feed = g == S.shaders.end() ? nullptr : &g->second;
++    }
++    ID3D11GeometryShader* twin = verts && feed ? Twin(*feed) : nullptr;
++    S.so_want += verts;
++    if (twin && S.so[S.flip] && S.so_used + verts <= S.so_cap[S.flip]) {
++      const UINT at = S.so_used * kStride;
++      ctx->SOSetTargets(1, &S.so[S.flip], &at);
++      ctx->GSSetShader(twin, nullptr, 0);
++      me.at = S.so_used, me.count = verts, me.stored = true;
++      S.so_used += verts;
++      bound = true;
++      if (from && from->stored && from->count == verts) {
++        S.pairs.push_back({me.at, from->at, verts});
++        S.n_paired++;
++      }
++    } else {
++      S.n_dropped++;
++    }
++    (skinned ? S.n_skinned : S.n_moved)++;
++  } else {
++    S.n_static++;
++  }
++  S.now[key].push_back(me);
++  return bound;
++}
++
++void Place(ID3D11DeviceContext* ctx, bool immediate) {
++  if (!immediate) return;
++  bool scene = false;
++  if (Wanted() && !S.failed && !S.resolved && IsMain()) {
++    std::lock_guard<std::mutex> lock(S.mu);
++    const auto it = S.shaders.find(S.vs);
++    scene = it != S.shaders.end() && it->second.scene;
++    if (it != S.shaders.end() && !it->second.world) Tell(&it->second);
++  }
++  if (scene || S.vp_moved) MoveViewport(ctx, scene && S.jitter);
++}
++
++void EndDraw(ID3D11DeviceContext* ctx) {
++  ID3D11Buffer* none = nullptr;
++  const UINT zero = 0;
++  ctx->GSSetShader(static_cast<ID3D11GeometryShader*>(const_cast<void*>(S.gs)), nullptr, 0);
++  ctx->SOSetTargets(1, &none, &zero);
++}
++
++void Resolve(ID3D11DeviceContext* ctx, const Scene& s) {
++  std::lock_guard<std::mutex> lock(S.mu);
++  if (S.dev != s.dev || S.resolved || !Ensure(s)) return;
++  ID3D11Buffer*& cam = S.camera[S.flip];
++  D3D11_BUFFER_DESC want, have = {};
++  s.camera->GetDesc(&want);
++  if (cam) cam->GetDesc(&have);
++  if (have.ByteWidth != want.ByteWidth) {
++    Drop(cam);
++    S.dev->CreateBuffer(&want, nullptr, &cam);
++  }
++  if (!cam) return;
++  ctx->CopyResource(cam, s.camera);
++  ID3D11Buffer* old = S.camera_ok && S.camera[!S.flip] ? S.camera[!S.flip] : cam;
++  S.camera_ok = true;
++
++  const int view = View();
++  const bool history = (view >= 2 || Check()) && EnsureHistory();
++  float jx, jy;
++  Jitter(&jx, &jy);
++  float* move = S.move;  // how far the eye went since the previous frame
++  const size_t pairs = S.eye_steps[0].size();
++  for (int k = 0; k < 3; k++) move[k] = Median(S.eye_steps[k]);
++  // A cut to another shot: nothing of the previous picture is of use.
++  float turn = 1;
++  if (S.has_look && S.had_look) {
++    float trace = 0;
++    for (int i = 0; i < 9; i++) trace += S.look[i] * S.look_before[i];
++    turn = (trace - 1) / 2;
++  }
++  const float went = std::hypot(move[0], move[1], move[2]);
++  if (S.history_ok && (!pairs || went > kCutMove || turn < kCutTurn)) {
++    S.history_ok = false;
++    S.n_cuts++;
++    if (Check())
++      std::fprintf(stderr, "[d3d11] motion: frame %u starts over: eye moved %.3f, turn %.3f, %zu pairs\n", S.frame,
++                   double(went), double(turn), pairs);
++  }
++  const float info[16] = {float(s.w), float(s.h), 1.0f / s.w, 1.0f / s.h, jx, jy, 0, 0,
++                          float(view), float(S.history_ok), 0, 0,
++                          move[0], move[1], move[2], 0};
++  ctx->UpdateSubresource(S.cb, 0, nullptr, info, 0, 0);
++  ID3D11Buffer* cbs[3] = {S.cb, cam, old};
++  const D3D11_VIEWPORT full = {0, 0, float(s.w), float(s.h), 0, 1};
++  ID3D11ShaderResourceView* none[6] = {};
++  auto fullscreen = [&] {
++    ctx->PSSetShaderResources(0, 6, none);
++    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
++    ctx->IASetInputLayout(nullptr);
++    ctx->VSSetShader(s.fullscreen, nullptr, 0);
++    ctx->PSSetConstantBuffers(0, 3, cbs);
++    ctx->PSSetSamplers(0, 1, &S.samp);
++    ctx->RSSetState(S.rs);
++    ctx->RSSetViewports(1, &full);
++  };
++  fullscreen();
++  ID3D11RenderTargetView* rts[2] = {S.motion_rtv[S.flip], S.mask_rtv};
++  ctx->OMSetRenderTargets(2, rts, nullptr);
++  ctx->PSSetShaderResources(0, 1, &s.depth);
++  ctx->PSSetShader(S.cam, nullptr, 0);
++  ctx->Draw(3, 0);
++  if (!S.pairs.empty() && S.so[0] && S.so[1]) {
++    D3D11_VIEWPORT vp = full;
++    vp.TopLeftX = jx, vp.TopLeftY = jy;
++    ctx->RSSetViewports(1, &vp);
++    ctx->IASetInputLayout(S.layout);
++    ctx->VSSetShader(S.obj_vs, nullptr, 0);
++    ctx->PSSetShader(S.obj, nullptr, 0);
++    ID3D11Buffer* vb[2] = {S.so[S.flip], S.so[!S.flip]};
++    const UINT stride[2] = {kStride, kStride};
++    for (const Pair& p : S.pairs) {
++      const UINT at[2] = {p.cur * kStride, p.prev * kStride};
++      ctx->IASetVertexBuffers(0, 2, vb, stride, at);
++      ctx->Draw(p.count, 0);
++    }
++    ID3D11Buffer* nb[2] = {};
++    const UINT zero[2] = {};
++    ctx->IASetVertexBuffers(0, 2, nb, zero, zero);
++  }
++  S.resolved = true;
++  ctx->OMSetRenderTargets(0, nullptr, nullptr);
++  if (view == 0 && !history) {
++    S.history_ok = false;
++    return;
++  }
++
++  ID3D11ShaderResourceView* srvs[6] = {s.depth, s.color, S.hist_srv[S.hist],
++                                       S.motion_srv[S.flip], S.mask_srv, S.motion_srv[!S.flip]};
++  if (history) {
++    const int next = !S.hist;
++    fullscreen();
++    ctx->PSSetShaderResources(0, 6, srvs);
++    if (Check() && S.history_ok && view != 5 && S.frame % 10 == 0) RunCheck(ctx);
++    if (view == 5) {
++      ctx->RSSetViewports(1, &full);
++      ctx->OMSetRenderTargets(1, &S.hist_rtv[next], nullptr);
++      ctx->PSSetShader(S.taa, nullptr, 0);
++      ctx->Draw(3, 0);
++      ctx->OMSetRenderTargets(0, nullptr, nullptr);
++    }
++  }
++  if (view >= 1 && view <= 4 && (view == 1 || S.history_ok)) {
++    fullscreen();
++    ctx->OMSetRenderTargets(1, &s.out, nullptr);
++    ctx->PSSetShaderResources(0, 6, srvs);
++    ctx->PSSetShader(S.view, nullptr, 0);
++    ctx->Draw(3, 0);
++  }
++  if (history) {
++    // The next frame's history is the resolved picture (shown too), or a plain copy.
++    const int next = !S.hist;
++    fullscreen();
++    ctx->OMSetRenderTargets(1, view == 5 ? &s.out : &S.hist_rtv[next], nullptr);
++    ctx->PSSetShaderResources(1, 1, view == 5 ? &S.hist_srv[next] : &s.color);
++    ctx->PSSetShader(view == 5 ? S.show : S.copy, nullptr, 0);
++    if (view == 5) ctx->OMSetBlendState(S.rgb, nullptr, ~0u);
++    ctx->Draw(3, 0);
++    S.hist = next;
++  }
++  S.history_ok = history;
++}
++
++void OnPresent() {
++  std::lock_guard<std::mutex> lock(S.mu);
++  if (!Wanted()) {
++    if (S.camera_ok || S.so_cap[0] || S.so_cap[1] || !S.constants.empty()) {
++      for (int i = 0; i < 2; i++) Drop(S.so[i]), S.so_cap[i] = 0;
++      S.jitter = false;
++      S.constants.clear(), S.now.clear(), S.before.clear(), S.pairs.clear();
++      S.camera_ok = S.history_ok = S.resolved = false;
++    }
++    return;
++  }
++  S.before.swap(S.now);
++  S.now.clear();
++  if (!S.resolved) S.before.clear(), S.camera_ok = S.history_ok = false;  // a frame without 3D
++  S.pairs.clear();
++  std::memcpy(S.look_before, S.look, sizeof S.look);
++  S.had_look = S.has_look, S.has_look = false;
++  S.jitter = JitterOn() && S.resolved && S.history_ok;
++  S.flip = !S.flip;
++  // Room for what the last frame asked for, with slack.
++  const UINT want = std::min(S.so_want + S.so_want / 4, kMaxVertices);
++  if (S.dev && want > S.so_cap[S.flip]) {
++    Drop(S.so[S.flip]);
++    const UINT cap = std::min(std::max(want + want / 2, 1u << 16), kMaxVertices);
++    const D3D11_BUFFER_DESC d = {cap * kStride, D3D11_USAGE_DEFAULT,
++                                 D3D11_BIND_STREAM_OUTPUT | D3D11_BIND_VERTEX_BUFFER, 0, 0, 0};
++    S.so_cap[S.flip] = SUCCEEDED(S.dev->CreateBuffer(&d, nullptr, &S.so[S.flip])) ? cap : 0;
++  }
++  S.so_used = S.so_want = 0;
++  S.n_skinned = S.n_moved = S.n_static = S.n_paired = S.n_dropped = 0;
++  S.resolved = false;
++  for (auto& v : S.eye_steps) v.clear();
++  S.frame++;
++  const uint32_t i = S.frame % 16 + 1;
++  S.jx = Halton(i, 2) - 0.5f;
++  S.jy = Halton(i, 3) - 0.5f;
++}
++
++ID3D11ShaderResourceView* Target() { return S.resolved ? S.motion_srv[S.flip] : nullptr; }
++void Jitter(float* x, float* y) {
++  *x = S.jitter ? S.jx : 0;
++  *y = S.jitter ? S.jy : 0;
++}
++
++}  // namespace recomp::hle::motion
+diff --git a/platforms/win32/src/win32/motion.h b/platforms/win32/src/win32/motion.h
+new file mode 100644
+index 0000000..9394aed
+--- /dev/null
++++ b/platforms/win32/src/win32/motion.h
+@@ -0,0 +1,72 @@
++// Motion vectors and camera jitter, the inputs of temporal anti-aliasing and
++// upscalers. Off unless asked for (<ID>_MV=1, or "mv=1" in the FX_CONTROL file).
++//
++// World geometry that did not move gets its motion from the depth buffer and the
++// cameras of this and the previous frame. Everything else (skinned models, and
++// objects whose World matrix changed) has its clip-space positions written to a
++// buffer by the game's own draw, through a stream-output shader made from the
++// shader the game bound; the buffers of two frames are then drawn into the target.
++// Jitter is a sub-pixel shift of the viewport, so no constant of the game changes.
++#pragma once
++
++#include <cstddef>
++#include <cstdint>
++
++struct ID3D11Buffer;
++struct ID3D11DepthStencilView;
++struct ID3D11Device;
++struct ID3D11DeviceContext;
++struct ID3D11RenderTargetView;
++struct ID3D11Resource;
++struct ID3D11ShaderResourceView;
++struct ID3D11VertexShader;
++
++namespace recomp::hle::motion {
++
++bool Wanted();
++// Temporal anti-aliasing: on brings the vectors and the jitter along. Applies at the next frame.
++void SetTaa(bool on);
++// "mv", "mv_view", "mv_jitter" and "mv_check" lines of the FX_CONTROL file.
++// Views: 1 motion as colour, 2 change since the last frame, 3 the same after motion,
++// 4 moving objects in red, 5 temporal anti-aliasing.
++bool Control(const char* key, float value);
++
++// After a successful CreateVertexShader (stage 0) or CreateGeometryShader (1).
++void OnShader(ID3D11Device* device, int stage, const void* host, const void* code, size_t size);
++// State the game sets. Host pointers are only compared, except the bound geometry shader.
++void OnSetShader(char stage, const void* host);
++void OnIndexBuffer(const void* buffer, uint32_t offset);
++void OnVertexBuffers(uint32_t first, uint32_t count, ID3D11Buffer* const* buffers,
++                     const uint32_t* offsets);
++void OnVsConstants(uint32_t first, uint32_t count, ID3D11Buffer* const* buffers);
++void OnTargets(ID3D11DepthStencilView* dsv);
++void OnViewports();
++// The contents of a constant buffer changed.
++void OnConstants(ID3D11Resource* buffer, const void* data, size_t size);
++
++// Around a game draw of `count` vertices or indices; EndDraw only if BeginDraw is true.
++bool BeginDraw(ID3D11DeviceContext* ctx, bool immediate, uint32_t count, uint32_t start,
++               int32_t base);
++void EndDraw(ID3D11DeviceContext* ctx);
++// Before any other kind of draw: jitter only, no motion.
++void Place(ID3D11DeviceContext* ctx, bool immediate);
++
++struct Scene {
++  ID3D11Device* dev;
++  uint32_t w, h, samples;
++  ID3D11ShaderResourceView* depth;  // of the finished 3D picture
++  ID3D11ShaderResourceView* color;  // copy of it, before the added effects
++  ID3D11RenderTargetView* out;      // the picture itself, for the debug views
++  ID3D11Buffer* camera;             // SceneWideParameterConstantBuffer
++  ID3D11VertexShader* fullscreen;
++};
++// Draws the motion target. The context holds a cleared private state.
++void Resolve(ID3D11DeviceContext* ctx, const Scene& s);
++void OnPresent();
++
++// Motion in pixels, from this frame's position to the previous one's; null until drawn.
++ID3D11ShaderResourceView* Target();
++// This frame's shift in pixels (0 when jitter is off).
++void Jitter(float* x, float* y);
++
++}  // namespace recomp::hle::motion
+diff --git a/platforms/win32/src/win32/motion_hlsl.h b/platforms/win32/src/win32/motion_hlsl.h
+new file mode 100644
+index 0000000..8f8aaf8
+--- /dev/null
++++ b/platforms/win32/src/win32/motion_hlsl.h
+@@ -0,0 +1,166 @@
++// HLSL for motion.cpp.
++#pragma once
++
++namespace recomp::hle::motion {
++
++inline constexpr char kMotionHlsl[] = R"(
++cbuffer Info : register(b0) {
++  float4 size;    // w, h, 1/w, 1/h
++  float4 jitter;  // this frame, in pixels
++  float4 mode;    // view, history valid
++  float4 moved;   // the eye since the previous frame, world units
++};
++cbuffer Cur : register(b1) {
++  float4x4 View : packoffset(c4);
++  float4x4 Projection : packoffset(c8);
++  float2 cameraNearFar : packoffset(c22);
++};
++cbuffer Prev : register(b2) {
++  float4x4 PView : packoffset(c4);
++  float4x4 PProjection : packoffset(c8);
++};
++#if MV_MSAA
++Texture2DMS<float> tDepth : register(t0);
++float depthAt(int2 p) { return tDepth.Load(p, 0); }
++#else
++Texture2D<float> tDepth : register(t0);
++float depthAt(int2 p) { return tDepth.Load(int3(p, 0)); }
++#endif
++Texture2D tColor : register(t1);
++Texture2D tHistory : register(t2);
++Texture2D<float4> tMotion : register(t3);  // to the old place in pixels, its depth, depth now
++Texture2D<float> tMask : register(t4);
++Texture2D<float4> tOldMotion : register(t5);  // the previous frame's tMotion
++SamplerState sLinear : register(s0);
++
++struct Out { float4 motion : SV_Target0; float mask : SV_Target1; };
++
++float linZ(float d) {
++  float n = cameraNearFar.x, f = cameraNearFar.y;
++  if (!(n > 0 && f > n)) { n = 0.1; f = 1000.0; }
++  return n * f / max(f - d * (f - n), 1e-5);
++}
++float2 uvOf(float4 c) { return c.xy / c.w * float2(0.5, -0.5) + 0.5; }
++
++Out cameraPs(float4 pos : SV_Position, float2 uv : TEXCOORD0) {
++  float z = linZ(depthAt(int2(pos.xy)));
++  float2 ndc = (uv - jitter.xy * size.zw) * float2(2, -2) + float2(-1, 1);
++  float3 v = float3(ndc / float2(Projection._11, Projection._22), 1 / Projection._34) * z;
++  // Offsets from the eye keep the precision of small motions far from the origin.
++  float3 fromEye = mul((float3x3)View, v);
++  float3 fromOld = fromEye + moved.xyz;
++  float4 c = mul(float4(mul(fromEye, (float3x3)View), 1), Projection);
++  float4 p = mul(float4(mul(fromOld, (float3x3)PView), 1), PProjection);
++  Out o;
++  o.motion = float4(p.w > 1e-4 ? (uvOf(p) - uvOf(c)) * size.xy : 0, clamp(p.w, 0, 6e4), clamp(c.w, 0, 6e4));
++  o.mask = 0;
++  return o;
++}
++
++void objectVs(float4 cur : CUR, float4 prev : PREV, out float4 pos : SV_Position,
++              out float4 c : TEXCOORD0, out float4 p : TEXCOORD1) {
++  pos = c = cur;
++  p = prev;
++}
++Out objectPs(float4 pos : SV_Position, float4 c : TEXCOORD0, float4 p : TEXCOORD1) {
++  float z = linZ(pos.z), have = linZ(depthAt(int2(pos.xy)));
++  if (abs(z - have) > 0.004 + 0.002 * have) discard;  // hidden, or cut out by alpha
++  Out o;
++  o.motion = float4(p.w > 1e-4 ? (uvOf(p) - uvOf(c)) * size.xy : 0, clamp(p.w, 0, 6e4), clamp(c.w, 0, 6e4));
++  o.mask = 1;
++  return o;
++}
++
++float3 wheel(float2 m) {
++  float a = atan2(m.y, m.x) / 6.2831853 + 0.5;
++  float3 rgb = saturate(abs(frac(a + float3(0, 2, 1) / 3) * 6 - 3) - 1);
++  return rgb * saturate(length(m) / 12.0);
++}
++float4 viewPs(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
++  int3 p = int3(pos.xy, 0);
++  float3 now = tColor.Load(p).rgb;
++  float2 m = tMotion.Load(p).xy;
++  float3 warped = tHistory.SampleLevel(sLinear, uv + m * size.zw, 0).rgb;
++  float3 still = tHistory.Load(p).rgb;
++  if (mode.x < 1.5) return float4(wheel(m) + 0.15 * dot(now, 0.333), 1);
++  if (mode.x < 2.5) return float4(abs(now - still) * 3, 1);
++  if (mode.x < 3.5) return float4(abs(now - warped) * 3, 1);
++  return float4(now * 0.5 + float3(tMask.Load(p) * 0.5, 0, 0), 1);
++}
++float4 copyPs(float4 pos : SV_Position) : SV_Target { return tColor.Load(int3(pos.xy, 0)); }
++
++float3 toYcc(float3 c) {
++  return float3(dot(c, float3(0.25, 0.5, 0.25)), 0.5 * (c.r - c.b), dot(c, float3(-0.25, 0.5, -0.25)));
++}
++float3 toRgb(float3 c) { return float3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
++
++// Temporal anti-aliasing. The result is the next frame's history.
++float4 taaPs(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
++  int2 p = int2(pos.xy);
++  float3 lo = 1e9, hi = -1e9, sum = 0, mean = 0, square = 0;
++  float weight = 0, near = 1e9;
++  int2 at = p;
++  for (int y = -1; y <= 1; y++)
++    for (int x = -1; x <= 1; x++) {
++      int2 q = clamp(p + int2(x, y), 0, int2(size.xy) - 1);
++      float3 c = toYcc(tColor.Load(int3(q, 0)).rgb);
++      lo = min(lo, c), hi = max(hi, c);
++      mean += c, square += c * c;
++      float2 d = float2(x, y) - jitter.xy;  // where this sample really lies
++      float w = exp(-3.0 * dot(d, d));
++      sum += c * w, weight += w;
++      float z = depthAt(q);
++      if (z < near) near = z, at = q;  // motion of the nearest surface keeps edges
++    }
++  float3 now = sum / weight;
++  float4 m = tMotion.Load(int3(at, 0));
++  float2 from = uv + m.xy * size.zw;
++  if (mode.y < 0.5 || any(from < 0) || any(from > 1)) return float4(toRgb(now), 1);
++  // Something nearer stood there in the previous frame: this place has just come into view.
++  float4 had = tOldMotion.GatherAlpha(sLinear, from);
++  if (max(max(had.x, had.y), max(had.z, had.w)) < m.z * 0.96 - 0.05) return float4(toRgb(now), 1);
++  // Catmull-Rom history (bilinear blurs a little more every frame).
++  float2 sp = from * size.xy, c1 = floor(sp - 0.5) + 0.5, f = sp - c1;
++  float2 w0 = f * (-0.5 + f * (1 - 0.5 * f)), w1 = 1 + f * f * (-2.5 + 1.5 * f);
++  float2 w2 = f * (0.5 + f * (2 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);
++  float2 w12 = w1 + w2, t0 = (c1 - 1) * size.zw, t3 = (c1 + 2) * size.zw,
++         t12 = (c1 + w2 / w12) * size.zw;
++  float4 h = 0;
++  h += float4(tHistory.SampleLevel(sLinear, float2(t12.x, t0.y), 0).rgb, 1) * w12.x * w0.y;
++  h += float4(tHistory.SampleLevel(sLinear, float2(t0.x, t12.y), 0).rgb, 1) * w0.x * w12.y;
++  h += float4(tHistory.SampleLevel(sLinear, t12, 0).rgb, 1) * w12.x * w12.y;
++  h += float4(tHistory.SampleLevel(sLinear, float2(t3.x, t12.y), 0).rgb, 1) * w3.x * w12.y;
++  h += float4(tHistory.SampleLevel(sLinear, float2(t12.x, t3.y), 0).rgb, 1) * w12.x * w3.y;
++  // History outside the colours seen around here now is out of date: pull it to their edge.
++  mean /= 9;
++  float3 dev = 1.25 * sqrt(max(square / 9 - mean * mean, 0));
++  lo = max(lo, mean - dev), hi = min(hi, mean + dev);
++  float3 mid = (lo + hi) * 0.5, half_ = (hi - lo) * 0.5 + 1e-4;
++  float3 off = toYcc(max(h.rgb / h.a, 0)) - mid, k = abs(off / half_);
++  float3 old = mid + off / max(max(k.x, max(k.y, k.z)), 1);
++  return float4(toRgb(lerp(old, now, 0.09)), 1);
++}
++
++// What goes on screen: the history with a little sharpening, which never feeds back.
++float4 showPs(float4 pos : SV_Position) : SV_Target {
++  int2 p = int2(pos.xy), end = int2(size.xy) - 1;
++  float3 c = tColor.Load(int3(p, 0)).rgb;
++  float3 l = tColor.Load(int3(max(p.x - 1, 0), p.y, 0)).rgb, r = tColor.Load(int3(min(p.x + 1, end.x), p.y, 0)).rgb;
++  float3 u = tColor.Load(int3(p.x, max(p.y - 1, 0), 0)).rgb, d = tColor.Load(int3(p.x, min(p.y + 1, end.y), 0)).rgb;
++  float3 lo = min(c, min(min(l, r), min(u, d))), hi = max(c, max(max(l, r), max(u, d)));
++  return float4(clamp(c + (c - (l + r + u + d) * 0.25) * 0.5, lo, hi), 1);
++}
++
++// Error of this frame predicted from the previous one: with the motion and without
++// it, over the picture and over the moving objects.
++float4 checkPs(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
++  int3 p = int3(uv * size.xy, 0);
++  float3 now = tColor.Load(p).rgb;
++  float2 at = (p.xy + 0.5 + tMotion.Load(p).xy) * size.zw;
++  float warped = dot(abs(now - tHistory.SampleLevel(sLinear, at, 0).rgb), 0.3333);
++  float still = dot(abs(now - tHistory.Load(p).rgb), 0.3333);
++  return float4(warped, still, float2(warped, still) * tMask.Load(p));
++}
++)";
++
++}  // namespace recomp::hle::motion
+diff --git a/platforms/win32/src/win32/post_fx.cpp b/platforms/win32/src/win32/post_fx.cpp
+index 5798fd7..d0c556a 100644
+--- a/platforms/win32/src/win32/post_fx.cpp
++++ b/platforms/win32/src/win32/post_fx.cpp
+@@ -21,6 +21,7 @@
+ #include <d3d11shader.h>
+ 
+ #include "runtime/env.h"
++#include "win32/motion.h"
+ #include "win32/post_fx_hlsl.h"
+ 
+ namespace recomp::hle::postfx {
+@@ -125,7 +126,8 @@ int Sky() {
+   static const int env = EnvLevel("FX_SKY");
+   return Level(g_sky, env);
+ }
+-bool SceneWanted() { return Fog() || Shafts() || Ssr() || Sky() || S.amt.debug; }
++bool EffectsWanted() { return Fog() || Shafts() || Ssr() || Sky() || S.amt.debug; }
++bool SceneWanted() { return EffectsWanted() || motion::Wanted(); }
+ 
+ // <ID>_FX_TIMING=1: GPU milliseconds of each added pass, averaged over 60 frames.
+ // Slot 0 is the ambient occlusion draw (game's or ours), 1 the scene pass, 2 HDR.
+@@ -506,7 +508,8 @@ void RunScene(ID3D11DeviceContext* ctx) {
+     ctx->PSSetSamplers(0, 1, &S.samp);
+     ID3D11ShaderResourceView* srvs[4] = {S.color_srv, S.depth_srv, nullptr,
+                                          water ? S.mask_srv : nullptr};
+-    if (Shafts()) {
++    const bool effects = EffectsWanted();
++    if (effects && Shafts()) {
+       const D3D11_VIEWPORT half = {0, 0, float((S.w + 1) / 2), float((S.h + 1) / 2), 0, 1};
+       ctx->RSSetViewports(1, &half);
+       ctx->OMSetRenderTargets(1, &S.shaft_rtv, nullptr);
+@@ -514,13 +517,22 @@ void RunScene(ID3D11DeviceContext* ctx) {
+       ctx->PSSetShader(ms ? S.shaft_ms : S.shaft, nullptr, 0);
+       ctx->Draw(3, 0);
+     }
+-    const D3D11_VIEWPORT full = {0, 0, float(S.w), float(S.h), 0, 1};
+-    ctx->RSSetViewports(1, &full);
+-    ctx->OMSetRenderTargets(1, &rtv, nullptr);
+-    srvs[2] = S.shaft_srv;
+-    ctx->PSSetShaderResources(0, 4, srvs);
+-    ctx->PSSetShader(ms ? S.scene_ms : S.scene, nullptr, 0);
+-    ctx->Draw(3, 0);
++    if (effects) {
++      const D3D11_VIEWPORT full = {0, 0, float(S.w), float(S.h), 0, 1};
++      ctx->RSSetViewports(1, &full);
++      ctx->OMSetRenderTargets(1, &rtv, nullptr);
++      srvs[2] = S.shaft_srv;
++      ctx->PSSetShaderResources(0, 4, srvs);
++      ctx->PSSetShader(ms ? S.scene_ms : S.scene, nullptr, 0);
++      ctx->Draw(3, 0);
++    }
++    if (motion::Wanted()) {
++      if (effects) {  // the copy is from before them
++        ctx->OMSetRenderTargets(0, nullptr, nullptr);
++        ctx->CopyResource(S.color_copy, color);
++      }
++      motion::Resolve(ctx, {S.dev, S.w, S.h, S.samples, S.depth_srv, S.color_srv, rtv, S.scene_cb, S.vs});
++    }
+     ctx1->ClearState();
+     ctx1->SwapDeviceContextState(saved, nullptr);
+     Drop(saved);
+@@ -565,6 +577,7 @@ void ReadControl() {
+     else if (k == "shaft_amt") S.amt.shafts = v;
+     else if (k == "ssr_amt") S.amt.ssr = v;
+     else if (k == "sky_amt") S.amt.sky = v;
++    else motion::Control(key, v);
+   }
+   std::fclose(f);
+ }
+@@ -742,6 +755,13 @@ void EndMask(ID3D11DeviceContext* ctx) {
+   Drop(S.save_dsv), Drop(S.save_blend), Drop(S.save_ds), Drop(S.save_ps);
+ }
+ 
++const ID3D11Texture2D* SceneDepth() { return S.captured ? S.depth : nullptr; }
++
++ID3D10Blob* CompileHlsl(const char* source, const char* entry, const char* model,
++                        const D3D_SHADER_MACRO* macros) {
++  return Compile(source, entry, model, macros);
++}
++
+ void OnPresent() {
+   std::lock_guard<std::mutex> lock(S.mu);
+   S.captured = S.ran = S.mask_cleared = false;
+diff --git a/platforms/win32/src/win32/post_fx.h b/platforms/win32/src/win32/post_fx.h
+index 2825703..efa0602 100644
+--- a/platforms/win32/src/win32/post_fx.h
++++ b/platforms/win32/src/win32/post_fx.h
+@@ -10,6 +10,9 @@
+ struct ID3D11Device;
+ struct ID3D11DeviceContext;
+ struct ID3D11PixelShader;
++struct ID3D11Texture2D;
++struct ID3D10Blob;
++struct _D3D_SHADER_MACRO;
+ 
+ namespace recomp::hle::postfx {
+ 
+@@ -28,6 +31,10 @@ void BeforeDraw(ID3D11DeviceContext* ctx, bool immediate);
+ bool BeginMask(ID3D11DeviceContext* ctx, bool immediate);
+ void EndMask(ID3D11DeviceContext* ctx);
+ void OnPresent();
++// The depth buffer of the 3D picture, once this frame's world has begun to draw.
++const ID3D11Texture2D* SceneDepth();
++ID3D10Blob* CompileHlsl(const char* source, const char* entry, const char* model,
++                        const _D3D_SHADER_MACRO* macros);
+ // <ID>_FX_TIMING=1 GPU timers (slot 2 is the HDR pass).
+ void TimeBegin(ID3D11DeviceContext* ctx, int slot);
+ void TimeEnd(ID3D11DeviceContext* ctx, int slot);
+-- 
+2.51.0.windows.1
+

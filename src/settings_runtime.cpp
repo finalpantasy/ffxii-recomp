@@ -61,8 +61,8 @@ void ApplySupersample(std::uint64_t settings) {
 }
 
 // First run (no GameSetting.ini yet): start borderless at the desktop's
-// resolution at 60 fps instead of the game's 1280x720 window at 30. Later
-// starts keep whatever the player chose.
+// resolution instead of the game's 1280x720 window at 30 fps; FrameLimit 60 is what
+// Match Screen (fps_menu.h) needs. Later starts keep whatever the player chose.
 
 void DetectFirstRun() {
   const std::string path = recomp::DataDir() +
@@ -80,7 +80,7 @@ void DetectFirstRun() {
   const std::string size = std::to_string(w) + "*" + std::to_string(h);
   if (ffxii::WriteFileSafely(std::filesystem::u8path(path), "Resolution=" + size + "\r\nScreenMode=SM_BORDERLESS\r\nWindowSize=" +
                                                                  size + "\r\nFrameLimit=60\r\n"))
-    std::fprintf(stderr, "[settings] first run: borderless %ux%u, 60 fps\n", w, h);
+    std::fprintf(stderr, "[settings] first run: borderless %ux%u\n", w, h);
 }
 
 void SetterHook(recomp::Ctx& c) {

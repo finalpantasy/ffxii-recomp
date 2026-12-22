@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <mutex>
@@ -12,6 +13,7 @@
 
 #include "config_rows.h"
 #include "runtime/platform.h"
+#include "screen_rate.h"
 #include "x86/lifted.h"
 
 namespace ffxii::fps_menu {
@@ -19,7 +21,7 @@ namespace {
 
 constexpr const char* kKey = "FrameRate";
 constexpr const char* kUnit = "s 308";      // "60 FPS" in menu_command.bin
-constexpr const char* kWidest = "240 FPS";  // the longest label
+constexpr const char* kWidestRate = "1000 FPS";
 
 std::mutex g_mu;
 int g_choice = 0;
@@ -32,16 +34,27 @@ std::vector<uint8_t> g_term;               // the unit's terminator bytes
 // hook sees, so a remembered address can end up inside another string
 // ("Graphical Qua" + garbage, 2026-12-16): write only while it still matches.
 std::vector<uint8_t> g_now;
+std::string g_match_label = "Match Screen";  // in the game's language, set by Patch
 
-
-std::string Label(int fps) { return std::to_string(fps) + " FPS"; }
-
-// Writes the label for `fps` over string 308 in guest memory. g_mu held.
-void WriteLabel(int fps) {
-  if (!g_label_addr || fps < 60) return;
+// Only letters the game's font is known to have (analysis/formats/text.md).
+std::string MatchLabel(const std::string& lang) {
+  static const std::pair<const char*, const char*> kL[] = {
+      {"fr", "Fréquence écran"}, {"de", "Bildschirmrate"}, {"es", "Tasa de pantalla"}, {"it", "Come lo schermo"}};
   text::Bytes enc;
   std::string err;
-  if (!text::Encode(Label(fps), false, enc, err)) return;
+  for (const auto& [l, s] : kL)
+    if (lang == l && text::Encode(s, false, enc, err)) return s;
+  return "Match Screen";
+}
+
+std::string Label(int choice) { return choice == kMatchScreen ? g_match_label : std::to_string(choice) + " FPS"; }
+
+// Writes the label for a choice over string 308 in guest memory. g_mu held.
+void WriteLabel(int choice) {
+  if (!g_label_addr || (choice < 60 && choice != kMatchScreen)) return;
+  text::Bytes enc;
+  std::string err;
+  if (!text::Encode(Label(choice), false, enc, err)) return;
   if (enc.size() + g_term.size() > g_label_size) return;
   uint8_t* p = recomp::g_guest_base + g_label_addr;
   if (g_now.size() != g_label_size || std::memcmp(p, g_now.data(), g_label_size) != 0) {
@@ -96,29 +109,48 @@ bool RebuildFitting(const char* what, int table, const text::Bytes& original, te
 
 }  // namespace
 
-int SavedRate() { return std::atoi(config_rows::IniValue(kKey).c_str()); }
+int ParseChoice(const char* text) {
+  if (!text) return 0;
+  if (std::strcmp(text, kMatchName) == 0) return kMatchScreen;
+  const int fps = std::atoi(text);
+  return fps == 30 || (fps >= 60 && fps <= 1000) ? fps : 0;
+}
 
-void SaveRate(int fps) { config_rows::SetIniValue(kKey, std::to_string(fps)); }
+int SavedChoice() { return ParseChoice(config_rows::IniValue(kKey).c_str()); }
 
-int Choice(bool game_field_60, int running_fps) {
+int StartChoice() {
+  if (const int c = ParseChoice(std::getenv("FFXII_FPS")); c && c != 30) return c;
+  if (const char* k = std::getenv("FFXII_SIM_MULT"); k && std::atoi(k) > 0) return 60 * std::atoi(k);
+  if (const int c = SavedChoice()) return c;
+  // Test runs keep one rate on every PC.
+  const char* bg = std::getenv("FFXII_BACKGROUND");
+  return bg && *bg && *bg != '0' && !std::getenv("FFXII_SCREEN_RATE") ? 60 : kMatchScreen;
+}
+
+int RateOf(int choice) { return choice == kMatchScreen ? screen_rate::RateFor(screen_rate::RefreshHz()) : choice; }
+
+int Choice(bool game_field_60) {
   std::lock_guard lock(g_mu);
   if (g_choice) return g_choice;
   if (!game_field_60) return 30;
-  const int saved = SavedRate();
-  if (IsMenuRate(saved)) return saved;
-  return running_fps >= 60 ? running_fps : 60;
+  const int saved = SavedChoice();
+  if (saved > 30 || saved == kMatchScreen) return saved;
+  // 30 saved, but the game's own setting says 60 (a new GameSetting.ini, --set).
+  const int start = StartChoice();
+  return start == 30 ? 60 : start;
 }
 
-void SetChoice(int fps) {
-  ShowChoice(fps);
-  SaveRate(fps);
-  std::fprintf(stderr, "[fps_menu] frame rate limit %d (applies now, saved)\n", fps);
+void SetChoice(int choice) {
+  ShowChoice(choice);
+  config_rows::SetIniValue(kKey, choice == kMatchScreen ? kMatchName : std::to_string(choice));
+  std::fprintf(stderr, "[fps_menu] frame rate limit %s (applies now, saved)\n",
+               choice == kMatchScreen ? "follows the screen" : std::to_string(choice).c_str());
 }
 
-void ShowChoice(int fps) {
+void ShowChoice(int choice) {
   std::lock_guard lock(g_mu);
-  g_choice = fps;
-  WriteLabel(fps);
+  g_choice = choice;
+  WriteLabel(choice);
 }
 
 bool IsMenuCommand(const std::string& path) {
@@ -148,7 +180,11 @@ std::shared_ptr<const text::Bytes> Patch(const text::Bytes& original, const std:
     return nullptr;
   auto out = std::make_shared<text::Bytes>();
   text::Replacements rep = config_rows::MenuStrings(lang);
-  rep[kUnit] = kWidest;
+  const std::string match = MatchLabel(lang);
+  text::Bytes rate_enc, match_enc;
+  if (!text::Encode(kWidestRate, false, rate_enc, err) || !text::Encode(match, false, match_enc, err)) return nullptr;
+  const std::string longest = match_enc.size() > rate_enc.size() ? match : kWidestRate;
+  rep[kUnit] = longest;
   // Most needed first: the widened rate label and the row names, then the
   // choice labels of the main-page rows.
   const std::vector<std::string> order = {kUnit,   "s 286", "s 287", "s 292", "s 240", "s 241", "s 242",
@@ -158,11 +194,12 @@ std::shared_ptr<const text::Bytes> Patch(const text::Bytes& original, const std:
   if (!text::Units(*out, units, err) || !units.count(kUnit)) return nullptr;
   text::RawUnits now;
   text::Bytes widest;
-  if (!text::Units(*out, now, err) || !text::Encode(kWidest, false, widest, err)) return nullptr;
+  if (!text::Units(*out, now, err) || !text::Encode(longest, false, widest, err)) return nullptr;
   const text::Bytes& unit = now[kUnit];
   const auto at = std::search(out->begin(), out->end(), unit.begin(), unit.end());
   if (at == out->end() || unit.size() < widest.size()) return nullptr;
   std::lock_guard lock(g_mu);
+  g_match_label = match;
   g_label_pos = size_t(at - out->begin());
   g_label_size = unit.size();
   g_term.assign(unit.begin() + widest.size(), unit.end());
@@ -175,14 +212,11 @@ void OnRead(uint64_t dst, uint64_t pos, uint64_t n) {
   if (!g_label_size || g_label_pos < pos || g_label_pos + g_label_size > pos + n) return;
   g_label_addr = dst + (g_label_pos - pos);
   g_now.assign(recomp::g_guest_base + g_label_addr, recomp::g_guest_base + g_label_addr + g_label_size);
-  // Show the current choice; before the menu sets one, the saved or running
-  // rate (the game field is 1 whenever this label is shown).
-  int fps = g_choice;
-  if (!fps) {
-    const int saved = SavedRate();
-    fps = saved >= 60 ? saved : 60;
-  }
-  WriteLabel(fps);
+  // Show the current choice; before the menu sets one, the saved one or the one this
+  // run started with (the game field is 1 whenever this label is shown).
+  int choice = g_choice ? g_choice : SavedChoice();
+  if (!choice || choice == 30) choice = StartChoice();
+  WriteLabel(choice == 30 ? 60 : choice);
 }
 
 // Help lines of the rows added in config_rows.cpp (help_menu.bin).

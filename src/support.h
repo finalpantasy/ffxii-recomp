@@ -7,7 +7,7 @@
 
 namespace ffxii::support {
 
-inline constexpr const char* kVersion = "0.6.0-dev.1";
+inline constexpr const char* kVersion = "0.7.0-dev.1";
 
 // Double-clicked (the console belongs to this process): hide the console and
 // write stdout and stderr to <exe dir>/ffxii_recomp.log (the last run is kept
@@ -28,8 +28,12 @@ void ImportSteamSaves(const std::string& save_dir);
 // After this a fatal error also shows a message that says where the report is.
 void InstallCrashMessage();
 
-// `--message TEXT`: the detached process that shows the crash message. -1: not asked for.
+// `--message TEXT`: the detached process that shows the crash message and offers to
+// save a report (report.h). -1: not asked for.
 int MessageMain(int argc, char** argv);
+
+// Version, Windows, processor and memory in one line.
+std::string SystemLine();
 
 // A message box, or stderr only in test runs.
 void Tell(const std::string& text);

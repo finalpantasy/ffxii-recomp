@@ -97,7 +97,7 @@ The game's prompts name pad buttons; the card shows which key each one is. Keys 
 ## Features
 
 **Engine**
-- Native any-rate frame pacing: `--fps N` or Config > Graphics Settings > Frame Rate Limit (30 to 240). The simulation keeps 60 ticks a second, so game speed, timers and animation match the original.
+- Native any-rate frame pacing: the game matches your monitor by default, or pick a rate from 30 to 240 (`--fps N|screen`, or Config > Graphics Settings > Frame Rate Limit). The simulation keeps 60 ticks a second, so game speed, timers and animation match the original. On a PC that cannot keep up, the rate drops instead of the game running in slow motion.
 - Optional frame interpolation for 60 fps and below (Config > Frame Interpolation).
 - D3D11 (system driver, the reference) or Vulkan through a built-in DXVK, switchable in Config > Graphics Settings > Renderer. Multi-GPU PCs list each GPU.
 - Lifter and runtime optimizations: host SSE instead of soft-float, XMM registers in locals, inlined CRT calls, dead-flag elimination, a size-class guest heap and hand-written overrides for the hottest routines.
@@ -106,7 +106,7 @@ The game's prompts name pad buttons; the card shows which key each one is. Keys 
 - Render Scale 0.5x to 2.0x (supersampling above 1.0).
 - Field of View 100% to 150%, also changeable while playing (F9/F10, or Back + D-pad).
 - Shadows: two new levels, Lowest and Ultra (double the High resolution), and Shadow Sharpness (Soft, Original, Sharp, Hard).
-- Post-Process AA with a contrast-adaptive sharpening pass (FXAA or SMAA + Sharpen).
+- Post-Process AA: FXAA, SMAA or temporal (TAA, with real motion of every character), each with an optional sharpening pass.
 - FPS Overlay.
 - Depth of Field: Off, Story scenes only, Subtle (a third of the blur) or On.
 - Cinematic Black Bars: turn off the bars over story scenes.
@@ -122,6 +122,7 @@ The game's prompts name pad buttons; the card shows which key each one is. Keys 
 
 **Fixes and player support**
 - A double-clicked exe writes `ffxii_recomp.log` beside itself, checks that your game is the supported Steam version and says so plainly if not, and shows a message instead of vanishing if the game crashes.
+- **Save a report** in the launcher (or `--report`) writes your log, settings, mods and PC specs to one text file for a bug report. Your user name, PC name and user folder are removed, and nothing is sent.
 - The first start copies your Steam saves into `data/` beside the exe; the originals stay untouched.
 - Borderless at your desktop resolution on first start.
 - Flip-model swap chain with tearing support in windowed mode.
@@ -231,6 +232,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first: it covers the build, the checks e
 | `--fov K` | Field of view, 1 is the original |
 | `--shadow-scale K`, `--shadow-sharpness 0-3` | Shadow map size and edge softness |
 | `--sharpen S` | Sharpening strength, 0 to 1 |
+| `--taa on\|off` | Temporal anti-aliasing |
 | `--launcher` | Show the launcher (otherwise shown at start unless turned off; hold Shift to force it) |
 | `--dof off\|story\|subtle\|on` | Depth of field mode |
 | `--no-letterbox`, `--letterbox` | Story scenes without or with the black bars |

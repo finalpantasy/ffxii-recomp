@@ -16,12 +16,12 @@
       "kind": "git-fork",
       "upstream_url": "https://github.com/JTM-rootstorm/SwARc.git",
       "upstream_base": "9170ecc1ebea55ef48a0a7b9c10882711dd3c213",
-      "required_head": "f48567328cbc1dd484dd5a5be71cc233b637dc5c",
-      "commits_after_base": 105,
+      "required_head": "5445cd6adcd6e5b899a28a16572602c12c4a35bf",
+      "commits_after_base": 106,
       "patch_directory": "patches/swarc",
-      "patch_count": 105,
-      "last_patch": "0169-Render-effects-no-clouds-when-the-whole-backdrop-is-.patch",
-      "patched_tree": "77b7da1ba9828c921bdfd2ff7b5ab1bba0479e20",
+      "patch_count": 106,
+      "last_patch": "0170-Temporal-anti-aliasing-motion-vectors-jitter-and-a-d.patch",
+      "patched_tree": "a0bd0f371423d2081f4f17c6ff47a8ff9c2115b8",
       "publication_required": false
     },
     "wasmtime": {

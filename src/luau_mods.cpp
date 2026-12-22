@@ -12,6 +12,7 @@
 #include <array>
 #include <vector>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -87,6 +88,7 @@ class Mod {
   int load_ref = -1;
   int save_ref = -1;
   int setting_ref = -1;  // ffxii.mod.on_change
+  int unload_ref = -1;   // ffxii.mod.on_unload
 
   void Log(const std::string& s) const {
     if (capture) {
@@ -125,6 +127,34 @@ ModSettingRead g_mod_setting_read;
 ModSettingWrite g_mod_setting_write;
 NoticeFn g_notice;
 HostUi g_ui;
+
+// One mod at a time holds the pad and keys (ffxii.input.capture). The hold counts as busy for a
+// moment after it ends, so the press that closed one screen does not open another.
+std::mutex g_hold_mu;
+const void* g_holder = nullptr;
+const void* g_last_holder = nullptr;
+std::chrono::steady_clock::time_point g_hold_end{};
+
+bool HeldByOther(const void* who) {  // g_hold_mu held
+  if (g_holder) return g_holder != who;
+  return g_last_holder && g_last_holder != who &&
+         std::chrono::steady_clock::now() - g_hold_end < std::chrono::milliseconds(300);
+}
+
+bool Hold(const void* who, bool on) {
+  std::lock_guard<std::mutex> lock(g_hold_mu);
+  if (on) {
+    if (HeldByOther(who)) return false;
+    g_holder = who;
+  } else {
+    if (g_holder != who) return true;  // not ours: leave the other screen's hold alone
+    g_holder = nullptr;
+    g_last_holder = who;
+    g_hold_end = std::chrono::steady_clock::now();
+  }
+  if (g_ui.capture) g_ui.capture(on);
+  return true;
+}
 SettingWrite g_setting_write;
 
 Mod* ModOf(lua_State* L) { return static_cast<Mod*>(lua_callbacks(L)->userdata); }
@@ -773,8 +803,8 @@ int HudAdd(lua_State* L) {
 }
 
 int InputCapture(lua_State* L) {
-  if (g_ui.capture) g_ui.capture(lua_toboolean(L, 1) != 0);
-  return 0;
+  lua_pushboolean(L, Hold(ModOf(L), lua_toboolean(L, 1) != 0));
+  return 1;
 }
 
 // ffxii.input.pad() -> buttons (XInput bits), lx, ly, rx, ry, lt, rt
@@ -820,6 +850,31 @@ int ModOnChange(lua_State* L) {
   return 0;
 }
 
+// ffxii.mod.on_unload(fn): fn runs once when the mod is turned off or reloaded while the game
+// runs, before its hooks stop. The place to undo what the mod wrote into live game memory.
+int ModOnUnload(lua_State* L) {
+  Mod* m = ModOf(L);
+  luaL_checktype(L, 1, LUA_TFUNCTION);
+  if (!m->loading || lua_gettop(m->L) != m->fixed)
+    luaL_error(L, "on_unload can only be registered while the script loads");
+  lua_xpush(L, m->L, 1);
+  if (m->unload_ref >= 0) lua_unref(m->L, m->unload_ref);
+  m->unload_ref = lua_ref(m->L, -1);
+  lua_pop(m->L, 1);
+  return 0;
+}
+
+// ffxii.input.busy(): another mod's screen or the app's own menu has the pad and keys.
+int InputBusy(lua_State* L) {
+  bool busy = g_ui.menu_open && g_ui.menu_open();
+  if (!busy) {
+    std::lock_guard<std::mutex> lock(g_hold_mu);
+    busy = HeldByOther(ModOf(L));
+  }
+  lua_pushboolean(L, busy);
+  return 1;
+}
+
 void OpenApi(lua_State* L, Mod* m) {
   static const luaL_Reg kFns[] = {
       {"hook", Hook},           {"ret", Ret},
@@ -863,6 +918,8 @@ void OpenApi(lua_State* L, Mod* m) {
   lua_setfield(L, -2, "setting");
   lua_pushcfunction(L, ModOnChange, "mod.on_change");
   lua_setfield(L, -2, "on_change");
+  lua_pushcfunction(L, ModOnUnload, "mod.on_unload");
+  lua_setfield(L, -2, "on_unload");
   lua_pushcfunction(L, ModSetSettingFn, "mod.set_setting");
   lua_setfield(L, -2, "set_setting");
   lua_setfield(L, -2, "mod");
@@ -876,6 +933,8 @@ void OpenApi(lua_State* L, Mod* m) {
   lua_newtable(L);
   lua_pushcfunction(L, InputCapture, "input.capture");
   lua_setfield(L, -2, "capture");
+  lua_pushcfunction(L, InputBusy, "input.busy");
+  lua_setfield(L, -2, "busy");
   lua_pushcfunction(L, InputPad, "input.pad");
   lua_setfield(L, -2, "pad");
   lua_pushcfunction(L, InputKey, "input.key");
@@ -1120,6 +1179,15 @@ std::shared_ptr<Mod> Load(const ffxii_api* api, const std::vector<std::string>& 
 void Unload(std::shared_ptr<Mod>& mod) {
   if (!mod) return;
   std::unique_lock<std::recursive_mutex> run(mod->mu);  // waits for a hook call in flight
+  if (mod->unload_ref >= 0 && mod->H && !mod->dead) {
+    lua_State* L = mod->H;
+    lua_getref(L, mod->unload_ref);
+    if (lua_pcall(L, 0, 0, 0) != LUA_OK) {
+      mod->Log("on_unload callback error: " + std::string(lua_tostring(L, -1) ? lua_tostring(L, -1) : "?"));
+      lua_pop(L, 1);
+    }
+  }
+  Hold(mod.get(), false);
   mod->dead = true;
   {
     std::lock_guard<std::mutex> lock(g_slots_mu);
@@ -1134,7 +1202,7 @@ void Unload(std::shared_ptr<Mod>& mod) {
   mod->L = nullptr;
   mod->H = nullptr;
   mod->E = nullptr;
-  mod->new_game_ref = mod->load_ref = mod->save_ref = mod->setting_ref = -1;
+  mod->new_game_ref = mod->load_ref = mod->save_ref = mod->setting_ref = mod->unload_ref = -1;
   run.unlock();
   {
     std::lock_guard<std::mutex> lock(g_alive_mu);

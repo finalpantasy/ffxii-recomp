@@ -84,6 +84,7 @@ void SetNoticeHandler(NoticeFn fn);
 // tools without a window; the calls then do nothing and return zero.
 struct HostUi {
   std::function<void(bool)> capture;         // hold the game's pad and keys
+  std::function<bool()> menu_open;           // the app's own menu is on screen
   std::function<void(int16_t out[7])> pad;   // buttons, lx, ly, rx, ry, lt, rt (XInput)
   std::function<bool(int)> key;              // virtual-key down
   std::function<std::string(const std::string&, bool&)> camera;  // viewer commands

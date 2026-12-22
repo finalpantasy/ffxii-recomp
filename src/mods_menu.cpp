@@ -900,6 +900,7 @@ void Install() {
   luau::SetNoticeHandler(&Notice);
   luau::HostUi ui;
   ui.capture = [](bool on) { g_script_capture = on; };
+  ui.menu_open = [] { return g_open.load(); };
   ui.pad = [](int16_t out[7]) {
     for (int k = 0; k < 7; ++k) out[k] = g_raw_pad[k].load();
   };

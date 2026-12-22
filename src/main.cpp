@@ -24,6 +24,7 @@
 #include "mods_menu.h"
 #include "launcher.h"
 #include "render_scale.h"
+#include "report.h"
 #include "save_runtime.h"
 #include "settings.h"
 #include "support.h"
@@ -36,7 +37,7 @@
 namespace {
 
 void Usage() {
-  std::cerr << "       ffxii_recomp --help | --version\n"
+  std::cerr << "       ffxii_recomp --help | --version | --report [FILE]  (save a file for a bug report)\n"
                "usage: ffxii_recomp --game-dir PATH [--exe PATH] [--exact-sse-flags]\n"
                "         [--mods-dir PATH] [--mods-disable ID,ID] [--profile NAME] [--mods-log] [--mods-watch] [--stable-ids]\n"
                "         [--mods-list] [--no-native-mods]\n"
@@ -73,9 +74,10 @@ void Usage() {
                "  --dxvk-dir PATH   folder with dxvk_d3d11.dll and dxvk_dxgi.dll\n"
                "                    (default <exe dir>/dxvk, then the exe dir)\n"
                "         [--fps N]\n"
-               "  --fps N           native frame rate, 60 to 1000 (90, 120, 144, 165, 240):\n"
-               "                    the game updates N times a second at unchanged speed;\n"
-               "                    needs FrameLimit 60 in the game's settings\n"
+               "  --fps N           native frame rate, 60 to 1000 (90, 120, 144, 165, 240), or\n"
+               "                    screen for your screen's refresh rate (the default): the game\n"
+               "                    updates N times a second at unchanged speed; needs FrameLimit\n"
+               "                    60 in the game's settings\n"
                "         [--render-scale S]\n"
                "  --render-scale S  3D scene at S (0.5 to 2.0) of the screen size; above 1.0 supersamples (needs a restart); HUD stays full size\n"
                "         [--shadow-scale K]\n"
@@ -92,7 +94,8 @@ void Usage() {
                "  --subtitle-bg N   1 draws a dark box behind story-scene subtitles\n"
                "  --subtitle-outline N  1 gives story-scene subtitles a strong dark outline\n"
                "  --dof MODE        depth of field: off, story (story scenes only), subtle or on\n"
-               "         [--sharpen S]\n"
+               "         [--sharpen S] [--taa on|off]\n"
+               "  --taa on|off      temporal anti-aliasing of the 3D picture (overrides the Config choice)\n"
                "  --sharpen S       sharpen the finished frame, S from 0 (off) to 1 (overrides the Config choice)\n"
                "         [--shader-dedupe on|off]\n"
                "  --shader-dedupe   reuse the driver shader when the game creates the same shader again (default on; ini ShaderDedupe)\n"
@@ -313,6 +316,14 @@ int main(int argc, char** argv) {
       SetSwitch("FFXII_DOF", v);
       std::string error;
       ffxii::settings::AddOverride(std::string("DepthofField=") + (v == "off" ? "Off" : "On"), error);
+    } else if (arg == "--taa" && i + 1 < argc) {
+      // SwARc motion.cpp: temporal anti-aliasing (overrides the Config choice).
+      const std::string v = argv[++i];
+      if (v != "on" && v != "off") {
+        std::cerr << "--taa takes on or off\n";
+        return 2;
+      }
+      SetSwitch("FFXII_TAA", v == "on" ? "1" : "0");
     } else if (arg == "--sharpen" && i + 1 < argc) {
       // SwARc dxgi.cpp: contrast-adaptive sharpening of the presented frame.
       double s = 0;
@@ -463,18 +474,29 @@ int main(int argc, char** argv) {
                 : arg == "--state-log" ? "FFXII_STATE_LOG" : "FFXII_RECORD_TICKS", argv[++i]);
     } else if (arg == "--fps" && i + 1 < argc) {
       // src/frame_rate.cpp reads FFXII_FPS: updates per second.
+      const std::string want = argv[++i];
       double fps = 0;
-      if (!Number(argv[++i], 60, 1000, fps) || fps != int(fps)) {
-        std::cerr << "--fps takes a whole number from 60 to 1000\n";
+      if (want != "screen" && (!Number(want.c_str(), 60, 1000, fps) || fps != int(fps))) {
+        std::cerr << "--fps takes a whole number from 60 to 1000, or screen\n";
         return 2;
       }
-      SetSwitch("FFXII_FPS", std::to_string(int(fps)));
+      SetSwitch("FFXII_FPS", want == "screen" ? want : std::to_string(int(fps)));
     } else if (arg == "--") {
       for (int j = i + 1; j < argc; j++) {
         if (!game_args.empty()) game_args += ' ';
         game_args += argv[j];
       }
       break;
+    } else if (arg == "--report") {
+      // A report file for a bug report (src/report.h), then exit.
+      const std::string to = i + 1 < argc && argv[i + 1][0] != '-' ? argv[++i] : "";
+      const std::filesystem::path file = ffxii::report::Save(to);
+      if (file.empty()) {
+        std::cerr << "the report could not be written\n";
+        return 1;
+      }
+      std::cout << file.string() << "\n";
+      return 0;
     } else if (arg == "--version") {
       std::cout << "FFXII Recomp " << ffxii::support::kVersion << "\n";
       return 0;
