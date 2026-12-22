@@ -185,7 +185,7 @@ def _private_tokens(extra: Iterable[str]) -> set[str]:
 
 def _binary_private_paths(data: bytes, tokens: set[str]) -> Iterable[str]:
     needles = set(tokens)
-    needles.update(("ffxii-win", "recomps", "steamlibrary"))
+    needles.update(("ffxii-win", "/recomps", "\\recomps", "steamlibrary"))
     seen = set()
     for match in re.finditer(rb"[\x20-\x7e]{4,256}\0", data):
         candidate = match.group()[:-1].decode("ascii")
