@@ -157,7 +157,7 @@ The aim is that nothing in the game is fixed. Mods live in `mods/` beside the ex
 - **Luau scripts** run with native code generation and a sandbox that fences off only the host (files outside the mod, the network, processes), never the game.
 - **WebAssembly modules** run in Wasmtime with a time limit per hook call, so a broken mod is stopped and logged instead of freezing the game.
 - **Native modules** are trusted DLLs on a versioned C ABI ([include/ffxii_mod.h](include/ffxii_mod.h)) with C++ helpers ([include/ffxii_mod.hpp](include/ffxii_mod.hpp)).
-- Examples in [examples/](examples/): stat recomputation, gambit changes, Gambits Plus (longer gambit lists and extra gambit banks bought with gil), field of view, warps, and C, C++, Luau and WASM samples. `--mod-lab` opens a local page that times the same hook in each language.
+- Examples in [examples/](examples/): stat recomputation, gambit changes, Gambits Plus (longer gambit lists and extra gambit banks bought with gil), Gambits Ultra (up to 60 slots for each character, edited on one screen), field of view, warps, and C, C++, Luau and WASM samples. `--mod-lab` opens a local page that times the same hook in each language.
 
 Format notes: [VBF archive](analysis/formats/vbf.md), [game text](analysis/formats/text.md), [saves](analysis/formats/save.md), [gambits](analysis/formats/gambits.md), [hook points](analysis/hook-points.md), [frame timing](analysis/frame-timing.md).
 
