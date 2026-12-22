@@ -19,6 +19,8 @@
 #include "determinism.h"
 #include "config_rows.h"
 #include "extra_jobs.h"
+#include "first_run/code_module.h"
+#include "first_run/first_run.h"
 #include "render_fx.h"
 #include "display_opts.h"
 #include "mods_menu.h"
@@ -105,6 +107,10 @@ void Usage() {
                "  --hdr MODE        HDR10 output on an HDR display (force skips the display check)\n"
                "  --hdr-paper N, --hdr-peak N  HDR white and highlight brightness in nits (default 203 and 1000)\n"
                "         [--quick] [--map HEX[:ENT]]\n"
+               "         [--build] [--build-dir PATH] [--jobs N]\n"
+               "  --build           build the game code from your own copy of the game (needed once), then exit\n"
+               "  --build-dir PATH  folder for the built game code, ffxii_code.dll (default: beside the exe)\n"
+               "  --jobs N          compile N parts at once (default 0: by processor and free memory)\n"
                "  --launcher        show the launcher window (also when started with no arguments)\n"
                "  --play            start at once with the saved settings and game folder\n"
                "  --retail-fixes on|off  fixes for bugs of the original game (Config > Bug Fixes); --no-retail-fixes = off\n"
@@ -162,6 +168,7 @@ bool MapSpec(const std::string& text) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (const int rc = ffxii::first_run::WorkerMain(argc, argv); rc != -1) return rc;
   if (const int rc = ffxii::support::MessageMain(argc, argv); rc != -1) return rc;
   ffxii::support::StartLog();
   // --mod-lab / --mod-lab-run: the mod lab page or runner; no game needed.
@@ -179,6 +186,7 @@ int main(int argc, char** argv) {
   bool show_launcher = argc == 1 && ffxii::launcher::ShowAtStart();
   bool play_now = false;
   if (const char* e = std::getenv("RECOMP_SSE_EXACT_FLAGS")) exact_flags = *e && *e != '0';
+  bool build = false;  // --build
   std::string shader_dedupe;  // --shader-dedupe on|off
   for (int i = 1; i < argc; i++) {
     std::string arg = argv[i];
@@ -338,6 +346,17 @@ int main(int argc, char** argv) {
         return 2;
       }
       ++i;
+    } else if (arg == "--build") {
+      build = true;
+    } else if (arg == "--build-dir" && i + 1 < argc) {
+      ffxii::first_run::SetDir(std::filesystem::u8path(argv[++i]));
+    } else if (arg == "--jobs" && i + 1 < argc) {
+      double n = 0;
+      if (!Number(argv[++i], 0, 64, n) || n != int(n)) {
+        std::cerr << "--jobs takes 1 to 64, or 0 to pick by processor and memory\n";
+        return 2;
+      }
+      ffxii::first_run::SetJobs(int(n));
     } else if (arg == "--launcher") {
       show_launcher = true;
     } else if (arg == "--play") {
@@ -517,6 +536,22 @@ int main(int argc, char** argv) {
     return 0;
   }
   if (game_dir.empty()) game_dir = std::filesystem::u8path(ffxii::launcher::SavedGameDir());
+  if (exe.empty() && !game_dir.empty()) exe = game_dir / "x64" / "FFXII_TZA.exe";
+  if (build) {
+    if (!std::filesystem::is_regular_file(exe)) {
+      std::cerr << "FFXII_TZA.exe was not found; pass --game-dir PATH\n";
+      return 2;
+    }
+    return ffxii::first_run::Console(exe);
+  }
+  // The game code is built from the player's copy on the first start; the launcher does it.
+  if (!mods_list && !ffxii::first_run::Ready()) {
+    if (const char* bg = std::getenv("FFXII_BACKGROUND"); bg && *bg && *bg != '0') {
+      std::cerr << "the game code is not built yet: run ffxii_recomp --build\n";
+      return 2;
+    }
+    show_launcher = true;
+  }
 #ifdef _WIN32
   // No game folder found: show the launcher so the player can pick one.
   if (!mods_list && !play_now && !ffxii::launcher::IsGameDir(reinterpret_cast<const char*>(game_dir.u8string().c_str()))) show_launcher = true;
@@ -526,6 +561,7 @@ int main(int argc, char** argv) {
       ffxii::mods::SetProfile(p);
     const ffxii::launcher::Choice choice = ffxii::launcher::Run(reinterpret_cast<const char*>(game_dir.u8string().c_str()));
     if (!choice.play) return 0;
+    if (game_dir != std::filesystem::u8path(choice.game_dir)) exe.clear();
     game_dir = std::filesystem::u8path(choice.game_dir);
     if (choice.quick) SetSwitch("FFXII_QUICK", "1");
   }
@@ -598,6 +634,7 @@ int main(int argc, char** argv) {
   };
   game.file_sync = &ffxii::save::FileClosed;
   game.before_entry = [] {
+    ffxii::code::Sync();
     ffxii::support::InstallCrashMessage();
     ffxii::support::ImportSteamSaves(ffxii::config_rows::SaveFolder(recomp::DataDir()));
     // Needs the data folder, which exists only once the process is set up.
@@ -623,5 +660,9 @@ int main(int argc, char** argv) {
 #endif
     ffxii::LoadNativeModules();
   };
+  if (!ffxii::first_run::Ready()) {
+    ffxii::support::Tell("The game code is not built yet. Start the launcher and press Build.");
+    return 2;
+  }
   return recomp::RunProcess(game, exe.string(), game_dir.string(), game_args);
 }

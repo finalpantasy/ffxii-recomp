@@ -33,7 +33,7 @@ The goal is an open engine for FFXII: the original campaign is the default conte
 | **Plays start to end** | All 138 story stages ran with no crash or freeze in an automated sweep; combat, menus, saves, travel and Trial Mode tested on a real Steam copy. |
 | **High frame rates** | 60, 90, 120, 144, 165, 240 fps or any rate from 60 up, with the game updating every displayed frame at normal speed. No interpolation needed. |
 | **Open modding** | File overrides, text and data merging between mods, Luau scripts, WebAssembly modules and native DLLs, all with hooks on any game function. |
-| **Self-contained** | One portable executable that links its runtime statically and imports only Windows system DLLs. |
+| **No game code inside** | One portable executable with the engine, the translator and a compiler. It builds the game from your own copy on your PC, once, and imports only Windows system DLLs. |
 
 ![The party in the Dalmasca Westersand at 2560x1440, HUD hidden](https://github.com/finalpantasy/ffxii-recomp/releases/download/screenshots/v4-hero.jpg)
 
@@ -52,12 +52,16 @@ The goal is an open engine for FFXII: the original campaign is the default conte
 
 *Captured from the recompiled Windows build (v0.4.0) on the owner's Steam copy and saves. The launcher shows the key art from your own Steam library; nothing from the game is shipped.*
 
-You need your own copy of the game. This repository contains no game executable, assets, keys or generated game code.
+You need your own copy of the game. Neither this repository nor the download contains any part of it: no game executable, assets, keys or translated game code. Your PC makes the translated code from your copy, and it stays on your PC.
 
 ## Quick start
 
 1. Download the ZIP from [Releases](https://github.com/finalpantasy/ffxii-recomp/releases/latest) and unpack it anywhere.
-2. Double-click `ffxii_recomp.exe`. The launcher finds your Steam copy by itself; if it does not, pick the game folder. Press **Play**.
+2. Double-click `ffxii_recomp.exe`. The launcher finds your Steam copy by itself; if it does not, pick the game folder.
+3. Press **Build**. The program translates your copy of the game and compiles it, once. It usually takes 10 to 40 minutes, depending on your processor. You can stop and carry on later. It needs 1.5 GB of free disk space while it works and leaves one file, `ffxii_code.dll`, beside the exe.
+4. Press **Play**. From now on the game starts at once.
+
+`ffxii_code.dll` is made from your copy of the game: keep it to yourself. A new version of the program may need to build it again.
 
 Windows may show "Windows protected your PC" because the exe is not signed: choose **More info**, then **Run anyway**.
 
@@ -69,6 +73,7 @@ The first start opens borderless at your desktop's resolution at 60 fps; after t
 
 - You need the Steam version, 1.0.4.0, with unmodified files. In Steam: right-click the game, Properties, Installed Files, **Verify integrity of game files**. The program tells you if the version does not match.
 - You need 64-bit Windows 10 or 11, a graphics card with Direct3D 11, and about 3 GB of free memory.
+- The build stops with an error? Close other programs to free memory and press **Build** again; it carries on where it stopped. `--jobs 2` makes it use less memory.
 - Unpack the ZIP first; do not run the exe from inside it or from a write-protected folder such as `Program Files`.
 - Still stuck? [Open an issue](https://github.com/finalpantasy/ffxii-recomp/issues/new/choose) and attach `ffxii_recomp.log`, which is written beside the exe.
 
@@ -164,6 +169,7 @@ Format notes: [VBF archive](analysis/formats/vbf.md), [game text](analysis/forma
 ## Roadmap
 
 **Done**
+- One exe that holds no game code: it builds the game from your own copy on the first start, then plays.
 - Target inspection, x64-to-C++ lifter, native Windows runtime.
 - Playable, save-safe game with the original graphics; automated story sweep and coverage audit.
 - Any frame rate at unchanged game speed.
@@ -191,7 +197,6 @@ Format notes: [VBF archive](analysis/formats/vbf.md), [game text](analysis/forma
 
 - Performance: register promotion in the lifter and more hand-tuned overrides, so low-end PCs hold 60 fps and high-end ones hold 240.
 - Vulkan: today it runs through DXVK; next is a native Vulkan renderer with D3D11 kept as the reference.
-- One-exe first-run builder: the same exe builds the game from your installation on first start, then plays.
 
 **Planned** (the graphics order is in [analysis/next-gen-graphics-plan.md](analysis/next-gen-graphics-plan.md))
 - Volumetric clouds and new skies beyond today's cloud layer.
@@ -224,6 +229,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first: it covers the build, the checks e
 | Flag | Effect |
 |---|---|
 | `--game-dir PATH`, `--exe PATH` | Game installation and executable |
+| `--build`, `--build-dir PATH`, `--jobs N` | Build the game without the launcher; where the built game code goes; how many parts to compile at once |
 | `--quick`, `--map HEX[:ENT]` | Skip boot, title and Load screen into the newest save; optionally into another map |
 | `--borderless`, `--fullscreen`, `--windowed`, `--resolution WxH` | Screen mode and resolution (override the Config choice) |
 | `--fps N` | Frame rate, a whole number from 60 to 1000 (overrides the Config choice) |
@@ -258,9 +264,9 @@ Example: `--set Anisotropic=16 --set Shadow=High --set Resolution=3840x2160`. Th
 You need the Steam `FFXII_TZA.exe` 1.0.4.0 with SHA-256 `73461d0896204b1c259c52f61aef4efbc95a2ffc388cadb36493d5d1d89721f8`. Other versions will not lift correctly.
 
 1. **SwARc with this project's patches.** Clone SwARc next to this repository as `../ref/SwARc`, check out upstream commit `9170ecc`, and apply the series: `git am ../../final-fantasy-xii/patches/swarc/*.patch`. You can point `SWARC_DIR` at another location.
-2. **Lift (Linux or WSL2).** Build SwARc's `recomp_lift`, then run `FFXII_EXE=/path/to/FFXII_TZA.exe tools/lift_ffxii.sh`. It reads the function maps in `analysis/maps/` and writes about 580 MB of C++ to `generated/full/`, which stays out of git.
-3. **Build the runtime (Windows).** In MSYS2 UCRT64 with clang, run `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRECOMP_LLVM_ROOT=<msys64>/ucrt64`, then `ninja -C build ffxii_recomp`. A full build of the generated code takes 45 to 60 minutes. For WebAssembly mods add `-DFFXII_WASMTIME_DIR=<Wasmtime 51 mingw C API>`; to carry DXVK inside the exe add `-DFFXII_DXVK_WIN_DIR=<DXVK Windows DLLs>`.
-4. Run `ffxii_recomp.exe --game-dir "<Steam>/steamapps/common/FINAL FANTASY XII THE ZODIAC AGE"`.
+2. **Build the program (Windows).** In MSYS2 UCRT64 with clang, run `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRECOMP_LLVM_ROOT=<msys64>/ucrt64`, then `ninja -C build ffxii_recomp`. This compiles no game code. MSYS2's `clang`, `clang-libs`, `lld` and `llvm` packages must be installed: the program links them in. For WebAssembly mods add `-DFFXII_WASMTIME_DIR=<Wasmtime 51 mingw C API>`; to carry DXVK inside the exe add `-DFFXII_DXVK_WIN_DIR=<DXVK Windows DLLs>`.
+3. Run `ffxii_recomp.exe --build --game-dir "<Steam>/steamapps/common/FINAL FANTASY XII THE ZODIAC AGE"` once, then start it without `--build`.
+4. **Working on game code (optional).** `tools/relift.sh` translates into `generated/full/` and compiles only what changed into `bin/ffxii_code.dll`, about a minute per manifest change.
 
 ## Repository layout
 

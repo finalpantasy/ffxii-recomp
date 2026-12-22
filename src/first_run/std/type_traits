@@ -1,0 +1,11 @@
+#pragma once
+#include <cstdint>
+namespace std {
+template <bool B, class T, class F> struct conditional { using type = T; };
+template <class T, class F> struct conditional<false, T, F> { using type = F; };
+template <bool B, class T, class F> using conditional_t = typename conditional<B, T, F>::type;
+template <class T, class U> inline constexpr bool is_same_v = __is_same(T, U);
+template <class T> inline constexpr bool is_signed_v = T(-1) < T(0);
+template <class T> using make_signed_t = __make_signed(T);
+template <class T> using make_unsigned_t = __make_unsigned(T);
+}

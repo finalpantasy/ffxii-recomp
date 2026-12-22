@@ -33,6 +33,8 @@
 #include "config_rows.h"
 #include "extra_jobs.h"
 #include "fps_menu.h"
+#include "first_run/code_module.h"
+#include "first_run/first_run.h"
 #include "render_fx.h"
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -2233,7 +2235,18 @@ bool Footer(Options& o, HWND hwnd, ImVec2 a, ImVec2 b, float t) {
   const float s = g_scale;
   ImDrawList* d = ImGui::GetWindowDrawList();
   Glass(d, a, b, 20 * s, 0.5f);
-  const bool ok = IsGameDir(o.game_dir);
+  const bool found = IsGameDir(o.game_dir);
+  // Until the game code is built from the player's copy (first_run.h), the button builds it.
+  static bool ready = first_run::Ready();
+  const first_run::Status st = first_run::Get();
+  if (!ready && st.phase == first_run::Phase::Done) {
+    ready = first_run::Ready();
+    Toast("The game is built and ready to play");
+    FLASHWINFO fi{sizeof fi, hwnd, FLASHW_TRAY | FLASHW_TIMERNOFG, 3, 0};
+    FlashWindowEx(&fi);
+  }
+  const bool busy = !ready && st.Busy();
+  const bool ok = found;
   const float cy = (a.y + b.y) * 0.5f, x0 = a.x + 22 * s;
   // Two lines of text, centered as one block.
   const float line1 = std::round(cy - (g_semi->FontSize + 2 * s + g_small->FontSize) * 0.5f);
@@ -2246,7 +2259,7 @@ bool Footer(Options& o, HWND hwnd, ImVec2 a, ImVec2 b, float t) {
   d->AddQuadFilled({gc.x, gc.y - gr}, {gc.x + gr * 0.7f, gc.y}, {gc.x, gc.y + gr}, {gc.x - gr * 0.7f, gc.y},
                    ok ? Jade() : Ember());
   d->AddText(g_semi, g_semi->FontSize, {x0 + 38 * s, line1}, TextCol(),
-             ok ? "Ready to play" : "Choose your game folder");
+             !ok ? "Choose your game folder" : ready ? "Ready to play" : busy ? "Building the game" : "Game folder found");
   std::string path = o.game_dir.empty() ? std::string("Not found") : o.game_dir;
   const float max_w = (b.x - a.x) * 0.34f;
   for (size_t cut = 0; TextSize(g_small, path.c_str()).x > max_w;) {  // drop whole folders from the front
@@ -2264,7 +2277,7 @@ bool Footer(Options& o, HWND hwnd, ImVec2 a, ImVec2 b, float t) {
     lx += ts.x + 14 * s;
     return click;
   };
-  if (link("Change")) {
+  if (!busy && link("Change")) {
     const std::string p = PickFolder(hwnd, o.game_dir);
     if (!p.empty()) o.game_dir = NormalizeGameDir(p), LoadMods(o);
   }
@@ -2297,9 +2310,17 @@ bool Footer(Options& o, HWND hwnd, ImVec2 a, ImVec2 b, float t) {
     d->AddRectFilled(pa, pb, Col(255, 255, 255, 0.08f), r);
   }
   d->AddRect(pa, pb, ok ? Col(255, 244, 214, 0.9f) : Col(255, 255, 255, 0.12f), r, 0, 1.2f * s);
-  const float sp = 7 * s, tw = SpacedWidth(g_play, g_play->FontSize, "PLAY", sp);
+  const char* caption = ready ? "PLAY" : busy ? "STOP" : "BUILD";
+  const float sp = 7 * s, tw = SpacedWidth(g_play, g_play->FontSize, caption, sp);
   Spaced(d, g_play, g_play->FontSize, {(pa.x + pb.x - tw) * 0.5f, CapTop(g_play, g_play->FontSize, cy)},
-         ok ? Col(44, 30, 10) : Col(160, 160, 168), "PLAY", sp);
+         ok ? Col(44, 30, 10) : Col(160, 160, 168), caption, sp);
+  if (!ready) {
+    if (clicked && ok) {
+      if (busy) first_run::Stop();
+      else first_run::Start(fs::u8path(o.game_dir) / "x64" / "FFXII_TZA.exe");
+    }
+    return false;
+  }
 
   // Start choice, left of Play.
   const char* label = "Continue my latest save";
@@ -2311,6 +2332,73 @@ bool Footer(Options& o, HWND hwnd, ImVec2 a, ImVec2 b, float t) {
   ImGui::SetCursorScreenPos({tx - 60 * s, cy - 13 * s});
   Toggle("##quick", &o.quick, false);
   return clicked && ok;
+}
+
+// First start: what the build does and how far it is. Returns the height used.
+float BuildCard(ImVec2 a, float width, float t) {
+  const float s = g_scale;
+  const first_run::Status st = first_run::Get();
+  ImDrawList* d = ImGui::GetWindowDrawList();
+  // Room for the bar while building, or for a long error.
+  const float pad = 22 * s, h = (st.Busy() || st.phase == first_run::Phase::Failed ? 132 : 108) * s;
+  const ImVec2 b{a.x + width, a.y + h};
+  Glass(d, a, b, 20 * s, 0.6f, 0.3f);
+  std::string title, line;
+  using P = first_run::Phase;
+  char text[160];
+  switch (st.phase) {
+    case P::Checking:
+    case P::Translating:
+      title = "Reading your copy of the game";
+      line = "This takes a minute or two.";
+      break;
+    case P::Compiling: {
+      std::snprintf(text, sizeof text, "Building the game: %d of %d parts", st.done, st.total);
+      title = text;
+      const int m = int(st.seconds_left / 60) + 1;
+      if (st.seconds_left < 0) line = "Working out how long this takes...";
+      else if (m < 2) line = "Less than a minute left.";
+      else line = "About " + std::to_string(m) + " minutes left.";
+      line += " You can change settings meanwhile.";
+      break;
+    }
+    case P::Linking:
+      title = "Finishing";
+      line = "Putting the parts together.";
+      break;
+    case P::Failed:
+      title = "The build stopped";
+      line = st.error;
+      break;
+    default:
+      title = first_run::CanResume() ? "The build is not finished" : "One step before you play";
+      line = first_run::CanResume()
+                 ? "Press Build to go on from where it stopped."
+                 : "This program contains no game code. Press Build and it makes the game from your own copy, on this PC. "
+                   "It needs to do this once, usually 10 to 40 minutes, and 1.5 GB of free space while it works.";
+  }
+  float y = a.y + 16 * s;
+  d->AddText(g_head, g_head->FontSize, {a.x + pad, y}, TextCol(), title.c_str());
+  if (st.Busy()) {
+    std::snprintf(text, sizeof text, "%d%%", int(st.fraction * 100));
+    d->AddText(g_head, g_head->FontSize, {b.x - pad - TextSize(g_head, text).x, y}, GoldLight(), text);
+  }
+  y += g_head->FontSize + 8 * s;
+  d->PushClipRect(a, {b.x, b.y - 6 * s}, true);
+  d->AddText(g_body, g_body->FontSize, {a.x + pad, y}, st.phase == P::Failed ? Ember() : Muted(), line.c_str(), nullptr,
+             width - 2 * pad);
+  d->PopClipRect();
+  if (st.Busy()) {
+    const ImVec2 p{a.x + pad, b.y - 34 * s}, q{b.x - pad, p.y + 12 * s};
+    d->AddRectFilled(p, q, Col(255, 255, 255, 0.10f), 6 * s);
+    const float x = p.x + std::max(12 * s, (q.x - p.x) * float(st.fraction));
+    Gradient(d, p, {x, q.y}, GoldLight(), Gold(), 6 * s);
+    const float sx = p.x + std::fmod(t * 0.35f, 1.0f) * (x - p.x);
+    d->PushClipRect(p, {x, q.y}, true);
+    d->AddRectFilled({sx - 14 * s, p.y}, {sx + 14 * s, q.y}, Col(255, 255, 255, 0.28f), 6 * s);
+    d->PopClipRect();
+  }
+  return h;
 }
 
 // Returns true when Play was pressed.
@@ -2356,7 +2444,8 @@ bool Frame(Options& o, HWND hwnd) {
   const float hy = TitleHeight() + 6 * s;
   d->AddText(g_h1, g_h1->FontSize, {x0, hy}, TextCol(), titles[tab]);
   d->AddText(g_small, g_small->FontSize, {x0 + 1 * s, hy + g_h1->FontSize + 2 * s}, Muted(), subs[tab]);
-  const float top = hy + g_h1->FontSize + g_small->FontSize + 22 * s;
+  float top = hy + g_h1->FontSize + g_small->FontSize + 22 * s;
+  if (!code::Loaded()) top += BuildCard({x0, top}, x1 - x0, t) + 14 * s;
 
   ImGui::SetCursorScreenPos({x0 - 6 * s, top});
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{6 * s, 2 * s});
@@ -2381,7 +2470,7 @@ bool Frame(Options& o, HWND hwnd) {
   FadeScroll("fade", x0 - 6 * s, x1 + 1 * s, top, foot_y - 14 * s, above, below);
 
   const bool play = Footer(o, hwnd, {x0, foot_y}, {x1, foot_y + foot_h}, t) ||
-                    (IsGameDir(o.game_dir) && ImGui::IsKeyPressed(ImGuiKey_Enter) && !ImGui::GetIO().WantTextInput);
+                    (code::Loaded() && IsGameDir(o.game_dir) && ImGui::IsKeyPressed(ImGuiKey_Enter) && !ImGui::GetIO().WantTextInput);
 
   // Toast above the footer.
   const float age = float(ImGui::GetTime() - g_toast_time);
@@ -2488,7 +2577,11 @@ Choice Run(const std::string& game_dir) {
   DragAcceptFiles(hwnd, TRUE);
 
   // FFXII_LAUNCHER_SHOT=<file.bmp>: save the tenth frame (the layout has settled) and close (tests).
+  // With FFXII_LAUNCHER_BUILD=<n>: build the game first and wait for n finished parts.
   const char* shot = std::getenv("FFXII_LAUNCHER_SHOT");
+  const char* shot_build = shot ? std::getenv("FFXII_LAUNCHER_BUILD") : nullptr;
+  if (shot_build && !first_run::Ready() && IsGameDir(o.game_dir))
+    first_run::Start(fs::u8path(o.game_dir) / "x64" / "FFXII_TZA.exe");
   int frames = 0;
   bool done = false;
   while (!done) {
@@ -2514,6 +2607,7 @@ Choice Run(const std::string& game_dir) {
     g_ctx->OMSetRenderTargets(1, &g_rtv, nullptr);
     g_ctx->ClearRenderTargetView(g_rtv, clear);
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+    if (shot_build && first_run::Get().Busy() && first_run::Get().done < std::atoi(shot_build)) frames = 0;
     if (shot && ++frames == 10) {
       // Copy the back buffer out as a 32-bit BMP.
       ID3D11Texture2D* back = nullptr;
@@ -2554,6 +2648,7 @@ Choice Run(const std::string& game_dir) {
     }
   }
 
+  first_run::Stop();  // closed half way: finished parts are kept
   Save(o);
   choice.game_dir = o.game_dir;
   choice.quick = o.quick;

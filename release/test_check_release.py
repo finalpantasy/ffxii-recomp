@@ -53,7 +53,8 @@ class ReleaseCheckTests(unittest.TestCase):
             root = Path(temporary)
             output = root / "out"
             output.mkdir()
-            findings = package(root, root, root / "missing.exe", output, [])
+            findings = package(root, root, root / "missing.exe", output, [],
+                               root / "game.exe", root / "code.dll")
             self.assertTrue(findings and "already exists" in findings[0])
 
     def test_dependency_pins_are_complete(self):

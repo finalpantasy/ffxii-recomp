@@ -10,6 +10,18 @@ SwARc is MIT-licensed. Its copyright and permission notice are reproduced in `li
 
 Script mods run on Luau 0.745 (https://github.com/luau-lang/luau), built into the executable. Luau is MIT-licensed; its notice is in `licenses/Luau-LICENSE`, and the Lua 5.1 notice it carries is in `licenses/Luau-lua-LICENSE`.
 
+## LLVM, Clang and LLD
+
+The first start builds the game on the player's PC with Clang and LLD 23.1.5 (https://llvm.org), linked into the executable as libraries. Three of Clang's own SSE headers are included unmodified. LLVM is licensed under Apache-2.0 with the LLVM exception; the license is in `licenses/LLVM-LICENSE`.
+
+## Zydis and Zycore
+
+The translator decodes x86-64 instructions with Zydis (https://github.com/zyantific/zydis) and Zycore, both MIT-licensed; their notices are in `licenses/Zydis-LICENSE` and `licenses/Zycore-LICENSE`.
+
+## zlib and Zstandard
+
+Both are linked statically. zlib's notice is in `licenses/zlib-LICENSE`. Zstandard is used under its BSD license, in `licenses/zstd-LICENSE`.
+
 ## Wasmtime
 
 WebAssembly mods run on Wasmtime 51.0.0 (https://github.com/bytecodealliance/wasmtime), linked statically from its release C API when `FFXII_WASMTIME_DIR` is set. Wasmtime is licensed under Apache-2.0 with the LLVM exception; the license is in `licenses/Wasmtime-LICENSE`.

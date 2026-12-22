@@ -6,6 +6,7 @@
 
 #include "native_mods.h"
 
+#include "first_run/code_module.h"
 #include "direct_hooks.h"
 #include "hook_registry.h"
 
@@ -137,10 +138,10 @@ uint32_t ApiHooksList(ffxii_hook_info* out, uint32_t capacity) {
 }
 int ApiCoversDirect(uint64_t va) {
   if (ffxii::direct::Covers(va)) return 1;
-  if (!recomp::kLiftedEntryHooks) return 0;
-  const recomp::LiftedFn* end = recomp::kLiftedFunctions + recomp::kLiftedFunctionCount;
+  if (!ffxii::code::EntryHooks()) return 0;
+  const recomp::LiftedFn* end = ffxii::code::Functions() + ffxii::code::FunctionCount();
   const recomp::LiftedFn* it = std::lower_bound(
-      recomp::kLiftedFunctions, end, va,
+      ffxii::code::Functions(), end, va,
       [](const recomp::LiftedFn& f, uint64_t v) { return f.va < v; });
   return it != end && it->va == va ? 1 : 0;
 }

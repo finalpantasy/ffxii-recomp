@@ -1,0 +1,13 @@
+#pragma once
+#include <type_traits>
+namespace std {
+template <class To, class From> constexpr To bit_cast(const From& f) noexcept { return __builtin_bit_cast(To, f); }
+template <class T> constexpr int countl_zero(T x) noexcept { return __builtin_clzg(x, int(sizeof(T) * 8)); }
+template <class T> constexpr int countr_zero(T x) noexcept { return __builtin_ctzg(x, int(sizeof(T) * 8)); }
+template <class T> constexpr int popcount(T x) noexcept { return __builtin_popcountg(x); }
+template <class T> constexpr T rotl(T x, int s) noexcept {
+  constexpr int n = sizeof(T) * 8; const int r = s % n;
+  return r == 0 ? x : r > 0 ? T((x << r) | (x >> (n - r))) : T((x >> -r) | (x << (n + r)));
+}
+template <class T> constexpr T rotr(T x, int s) noexcept { return rotl(x, -s); }
+}

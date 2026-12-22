@@ -152,6 +152,8 @@ void Tell(const std::string& text) {
   if (!EnvOn("FFXII_BACKGROUND")) MessageBoxW(nullptr, Wide(text).c_str(), kTitle, MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
 }
 
+bool IsGameExe(const fs::path& exe) { return Sha256(exe) == kGameSha256; }
+
 bool CheckGameExe(const fs::path& exe) {
   if (EnvOn("FFXII_ANY_EXE")) return true;
   const std::string sha = Sha256(exe);
@@ -227,6 +229,7 @@ int MessageMain(int argc, char** argv) {
 namespace ffxii::support {
 void StartLog() {}
 bool CheckGameExe(const std::filesystem::path&) { return true; }
+bool IsGameExe(const std::filesystem::path&) { return true; }
 void ImportSteamSaves(const std::string&) {}
 void InstallCrashMessage() {}
 int MessageMain(int, char**) { return -1; }

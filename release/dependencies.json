@@ -29,6 +29,17 @@
       "version": "51.0.0",
       "url": "https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-x86_64-mingw-c-api.zip",
       "sha256": "7380597d71b0a6ccbe19cdb0fa53dde11fcae7ce68915dd84eab650cedc6f64c"
+    },
+    "llvm": {
+      "kind": "msys2-package",
+      "version": "23.1.5",
+      "url": "https://packages.msys2.org/base/mingw-w64-llvm",
+      "packages": [
+        "clang",
+        "clang-libs",
+        "lld",
+        "llvm"
+      ]
     }
   }
 }

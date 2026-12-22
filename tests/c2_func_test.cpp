@@ -38,6 +38,7 @@
 #include <vector>
 
 #define RECOMP_LIFT_X64 1
+#include "../src/first_run/code_module.h"
 #include "x86/lifted.h"
 #include "x86/runtime.h"
 #include "x86/sse_quiet.h"
@@ -872,6 +873,11 @@ int main(int argc, char** argv) {
     return 3;
   }
   recomp::g_guest_base = g_arena;
+  // The game code module of a finished build (FFXII_CODE_DLL), as the game loads it.
+  if (std::string why; !ffxii::code::Load(std::getenv("FFXII_CODE_DLL") ? std::getenv("FFXII_CODE_DLL") : "ffxii_code.dll", "", why)) {
+    std::printf("%s\n", why.c_str());
+    return 3;
+  }
   uint64_t bss_lo, bss_hi;
   if (!LoadImage(exe, &bss_lo, &bss_hi)) {
     std::printf("cannot load %s\n", exe);
@@ -897,10 +903,11 @@ int main(int argc, char** argv) {
   g_ww_buf_n.resize((kHi - kLo) / kPage);
   g_ww_buf_l.resize((kHi - kLo) / kPage);
 
-  for (uint32_t i = 0; i < recomp::kLiftedFunctionCount; i++)
-    g_lifted[recomp::kLiftedFunctions[i].va] = recomp::kLiftedFunctions[i].fn;
+  for (uint32_t i = 0; i < ffxii::code::FunctionCount(); i++)
+    g_lifted[ffxii::code::Functions()[i].va] = ffxii::code::Functions()[i].fn;
   recomp::sse::g_lazy_flags = !exact && recomp::sse::kNativeSse;
   if (recomp::sse::g_lazy_flags) recomp::sse::EnsureHostMxcsr();
+  ffxii::code::Sync();
   if (overrides) ffxii::overrides::Install();
   std::printf("lifted functions: %zu; SSE flags %s; seed %llu\n", g_lifted.size(),
               recomp::sse::g_lazy_flags ? "lazy (game default)" : "exact",

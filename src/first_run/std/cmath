@@ -1,0 +1,24 @@
+#pragma once
+extern "C" {
+double sqrt(double) noexcept; float sqrtf(float) noexcept;
+double fabs(double) noexcept; float fabsf(float) noexcept;
+double floor(double) noexcept; float floorf(float) noexcept;
+double ceil(double) noexcept; float ceilf(float) noexcept;
+double fmod(double, double) noexcept; float fmodf(float, float) noexcept;
+double fma(double, double, double) noexcept; float fmaf(float, float, float) noexcept;
+}
+namespace std {
+#define FFXII_M1(n) \
+  inline double n(double x) { return __builtin_##n(x); } \
+  inline float n(float x) { return __builtin_##n##f(x); }
+FFXII_M1(sqrt) FFXII_M1(fabs) FFXII_M1(floor) FFXII_M1(ceil)
+#undef FFXII_M1
+inline double fmod(double a, double b) { return __builtin_fmod(a, b); }
+inline float fmod(float a, float b) { return __builtin_fmodf(a, b); }
+inline double fma(double a, double b, double c) { return __builtin_fma(a, b, c); }
+inline float fma(float a, float b, float c) { return __builtin_fmaf(a, b, c); }
+inline constexpr bool isnan(double x) { return __builtin_isnan(x); }
+inline constexpr bool isnan(float x) { return __builtin_isnan(x); }
+inline constexpr bool isfinite(double x) { return __builtin_isfinite(x); }
+inline constexpr bool isfinite(float x) { return __builtin_isfinite(x); }
+}

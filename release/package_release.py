@@ -13,7 +13,7 @@ from write_manifest import create_record, write_record
 
 
 def package(project: Path, swarc: Path, executable: Path, output: Path,
-            private_tokens: list[str]) -> list[str]:
+            private_tokens: list[str], game_exe: Path, game_code: Path) -> list[str]:
     if output.exists():
         return ["output folder already exists; choose a new path"]
     output.mkdir(parents=True)
@@ -24,7 +24,7 @@ def package(project: Path, swarc: Path, executable: Path, output: Path,
         shutil.copytree(project / "licenses", output / "licenses")
         record = create_record(project, swarc, executable)
         write_record(record, output / "release-manifest.json")
-        findings = check_release(output, private_tokens)
+        findings = check_release(output, private_tokens, game_exe, game_code)
         if findings:
             for finding in findings:
                 print(finding.render())
@@ -44,10 +44,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--exe", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--private-token", action="append", default=[])
+    parser.add_argument("--game-exe", type=Path, required=True, help="FFXII_TZA.exe: no part of it may be in the release")
+    parser.add_argument("--game-code", type=Path, required=True, help="a built ffxii_code.dll: no part of it may be in the release")
     args = parser.parse_args(argv)
     try:
         findings = package(args.project, args.swarc, args.exe, args.output,
-                           args.private_token)
+                           args.private_token, args.game_exe, args.game_code)
     except (OSError, RuntimeError) as error:
         print(error)
         return 1

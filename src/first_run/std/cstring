@@ -1,0 +1,16 @@
+#pragma once
+#include <cstdint>
+extern "C" {
+void* memcpy(void*, const void*, size_t) noexcept;
+void* memmove(void*, const void*, size_t) noexcept;
+void* memset(void*, int, size_t) noexcept;
+int memcmp(const void*, const void*, size_t) noexcept;
+int strcmp(const char*, const char*) noexcept;
+int strncmp(const char*, const char*, size_t) noexcept;
+size_t strlen(const char*) noexcept;
+size_t wcslen(const wchar_t*) noexcept;
+}
+namespace std {
+using ::memcpy; using ::memmove; using ::memset; using ::memcmp;
+using ::strcmp; using ::strncmp; using ::strlen; using ::wcslen;
+}

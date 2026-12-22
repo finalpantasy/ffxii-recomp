@@ -7,7 +7,7 @@
 
 namespace ffxii::support {
 
-inline constexpr const char* kVersion = "0.7.0-dev.1";
+inline constexpr const char* kVersion = "0.8.0-dev.1";
 
 // Double-clicked (the console belongs to this process): hide the console and
 // write stdout and stderr to <exe dir>/ffxii_recomp.log (the last run is kept
@@ -19,6 +19,9 @@ void StartLog();
 // Otherwise explains it and asks whether to start anyway (no by default;
 // FFXII_ANY_EXE=1 skips the check).
 bool CheckGameExe(const std::filesystem::path& exe);
+
+// The same check without the question (the first-run build needs the exact file).
+bool IsGameExe(const std::filesystem::path& exe);
 
 // First run: copies the newest Steam profile's saves into save_dir when it
 // holds none. The originals are only read. FFXII_IMPORT_SAVES=0 turns it off,

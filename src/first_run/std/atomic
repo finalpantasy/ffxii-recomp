@@ -1,0 +1,21 @@
+#pragma once
+#include <cstdint>
+namespace std {
+// Same underlying type and enumerators as the engine's library: these types
+// are part of no function name that crosses into the engine.
+enum class memory_order : int { relaxed, consume, acquire, release, acq_rel, seq_cst };
+inline constexpr memory_order memory_order_relaxed = memory_order::relaxed;
+inline constexpr memory_order memory_order_consume = memory_order::consume;
+inline constexpr memory_order memory_order_acquire = memory_order::acquire;
+inline constexpr memory_order memory_order_release = memory_order::release;
+inline constexpr memory_order memory_order_acq_rel = memory_order::acq_rel;
+inline constexpr memory_order memory_order_seq_cst = memory_order::seq_cst;
+template <class T> struct atomic {
+  alignas(sizeof(T)) T v_;
+  atomic() noexcept = default;
+  constexpr atomic(T v) noexcept : v_(v) {}
+  [[gnu::always_inline]] T load(memory_order o = memory_order_seq_cst) const noexcept { return __atomic_load_n(&v_, int(o)); }
+  [[gnu::always_inline]] void store(T v, memory_order o = memory_order_seq_cst) noexcept { __atomic_store_n(&v_, v, int(o)); }
+  [[gnu::always_inline]] T exchange(T v, memory_order o = memory_order_seq_cst) noexcept { return __atomic_exchange_n(&v_, v, int(o)); }
+};
+}

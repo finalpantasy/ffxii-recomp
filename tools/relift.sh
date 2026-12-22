@@ -64,5 +64,5 @@ grep -E "unimplemented sites" "$tmp/lift.log" | tail -1 || true
 start=$SECONDS
 # shellcheck disable=SC1090
 source "$FFXII_ENV"
-nice -n 10 ninja -C "$FFXII_BUILD" ffxii_lifted
+nice -n 10 ninja -C "$FFXII_BUILD" ffxii_code
 echo "relift: compile $((SECONDS - start)) s (link the exe or lane as usual)"

@@ -13,7 +13,7 @@
 
 #define RECOMP_LIFT_X64 1
 #include "x86/lifted.h"
-#include "x86/lifted_xmmclean.h"
+#include "first_run/code_module.h"
 
 namespace ffxii::entry_trace {
 namespace {
@@ -35,8 +35,8 @@ void Trace(recomp::Ctx& c) {
     g_previous[Row](c);
     return;
   }
-  recomp::g_entry_skip = Row + 1;
-  recomp::kLiftedFunctions[Row].fn(c);
+  ffxii::code::EntrySkip() = Row + 1;
+  ffxii::code::Functions()[Row].fn(c);
 }
 
 template <uint32_t Offset, std::size_t... Row>
@@ -75,8 +75,8 @@ void Snapshot() {
 
 void StartTracing() {
   for (uint32_t i = 0; i < kExpectedFunctions; i++) {
-    g_previous[i] = recomp::g_entry_hooks[i].load(std::memory_order_acquire);
-    recomp::g_entry_hooks[i].store(g_trace_fns[i], std::memory_order_release);
+    g_previous[i] = ffxii::code::EntryHooks()[i].load(std::memory_order_acquire);
+    ffxii::code::EntryHooks()[i].store(g_trace_fns[i], std::memory_order_release);
   }
   std::fprintf(stderr, "[entry_trace] tracing %u entries -> %s\n", kExpectedFunctions,
                g_path.c_str());
@@ -105,9 +105,9 @@ struct StopWorker {
 
 bool Start(const char* path, uint32_t delay) {
   if (!path || !*path || !g_path.empty()) return false;
-  if (!recomp::kLiftedEntryHooks || recomp::kLiftedFunctionCount != kExpectedFunctions) {
+  if (!ffxii::code::EntryHooks() || ffxii::code::FunctionCount() != kExpectedFunctions) {
     std::fprintf(stderr, "[entry_trace] expected %u entries with entry hooks, found %u\n",
-                 kExpectedFunctions, recomp::kLiftedFunctionCount);
+                 kExpectedFunctions, ffxii::code::FunctionCount());
     return false;
   }
   g_path = path;
@@ -115,8 +115,8 @@ bool Start(const char* path, uint32_t delay) {
   if (!parent.empty()) std::filesystem::create_directories(parent);
   FillAllTraceFns<0>();
   for (uint32_t i = 0; i < kExpectedFunctions; i++)
-    g_vas[i] = recomp::kLiftedFunctions[i].va;
-  recomp::g_xmm_clean_unsafe.store(true, std::memory_order_release);
+    g_vas[i] = ffxii::code::Functions()[i].va;
+  ffxii::code::XmmCleanUnsafe()->store(true, std::memory_order_release);
   g_delay = delay > 600 ? 600 : delay;
   if (!g_delay) StartTracing();
   std::fprintf(stderr, "[entry_trace] armed with a %u s delay -> %s\n", g_delay, path);

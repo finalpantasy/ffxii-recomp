@@ -184,19 +184,16 @@ if(TARGET ffxii_wasm_mods AND CMAKE_C_COMPILER_ID MATCHES "Clang")
     add_dependencies(ffxii_modlab ffxii_lab_wasm)
 endif()
 
-if(EXISTS "${FFXII_GENERATED_DIR}/table.cpp")
-    recomp_add_lifted(ffxii_lifted "${FFXII_GENERATED_DIR}" src/mods.cpp src/fps_menu.cpp src/mod_index.cpp ${FFXII_TEXT_SOURCES} src/probe.cpp src/frame_rate.cpp src/screen_rate.cpp src/watch.cpp src/cbscan.cpp src/direct_hooks.cpp src/display_opts.cpp src/render_fx.cpp src/overrides.cpp src/quickstart.cpp src/determinism.cpp src/extra_jobs.cpp src/retail_fixes.cpp src/button_icons.cpp src/render_scale.cpp src/config_rows.cpp src/dxvk_embed.cpp src/vp8_host.cpp src/save_state.cpp src/save_runtime.cpp src/save_remap.cpp src/entry_trace.cpp src/settings.cpp src/settings_runtime.cpp src/hook_registry.cpp src/viewer.cpp)
-    # MSYS2 clang 23's SLP vectorizer crashes (access violation) on many
-    # lifted functions once XMM registers live in locals (2026-11-26:
-    # f_007422F0, f_007AF740, f_007651F0 and others), so generated files
-    # build without it.
-    file(GLOB _ffxii_gen "${FFXII_GENERATED_DIR}/gen_*.cpp")
-    set_source_files_properties(${_ffxii_gen} TARGET_DIRECTORY ffxii_lifted
-        PROPERTIES COMPILE_OPTIONS "-fno-slp-vectorize")
+if(WIN32)
+    include(cmake/first_run.cmake)
+    add_library(ffxii_engine OBJECT src/mods.cpp src/fps_menu.cpp src/mod_index.cpp ${FFXII_TEXT_SOURCES} src/probe.cpp src/frame_rate.cpp src/screen_rate.cpp src/watch.cpp src/cbscan.cpp src/direct_hooks.cpp src/display_opts.cpp src/render_fx.cpp src/overrides.cpp src/quickstart.cpp src/determinism.cpp src/extra_jobs.cpp src/retail_fixes.cpp src/button_icons.cpp src/render_scale.cpp src/config_rows.cpp src/dxvk_embed.cpp src/vp8_host.cpp src/save_state.cpp src/save_runtime.cpp src/save_remap.cpp src/entry_trace.cpp src/settings.cpp src/settings_runtime.cpp src/hook_registry.cpp src/viewer.cpp src/first_run/first_run.cpp src/first_run/code_module.cpp src/first_run/code_table.S "${FFXII_PAYLOAD}")
+    target_include_directories(ffxii_engine PRIVATE src "${SWARC_DIR}/src")
+    target_compile_features(ffxii_engine PRIVATE cxx_std_20)
+    target_compile_options(ffxii_engine PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-O2 -g0 -fno-strict-aliasing ${RECOMP_X87_FP_FLAGS}>)
     add_executable(ffxii_recomp src/main.cpp src/support.cpp src/report.cpp src/report_text.cpp src/native_mods.cpp src/dev_server.cpp src/launcher.cpp src/audio_options.cpp ${FFXII_LAB_SOURCES})
     add_dependencies(ffxii_recomp ffxii_modlab)
     target_include_directories(ffxii_recomp PRIVATE include)
-    target_link_libraries(ffxii_recomp PRIVATE ffxii_lifted ZLIB::ZLIB recomp_win32 recomp_ucrt recomp_dinput8 recomp_xinput recomp_dbghelp recomp_steam recomp_dxgi recomp_d3d11 recomp_d3dcompiler ffxii_luau_mods)
+    target_link_libraries(ffxii_recomp PRIVATE ffxii_engine ffxii_translator ffxii_compiler ZLIB::ZLIB recomp_win32 recomp_ucrt recomp_dinput8 recomp_xinput recomp_dbghelp recomp_steam recomp_dxgi recomp_d3d11 recomp_d3dcompiler ffxii_luau_mods)
     if(TARGET ffxii_wasm_mods)
         target_link_libraries(ffxii_recomp PRIVATE ffxii_wasm_mods)
     endif()
@@ -229,7 +226,7 @@ if(EXISTS "${FFXII_GENERATED_DIR}/table.cpp")
                 "$<TARGET_FILE_DIR:ffxii_recomp>/dxvk")
         # Also carry both DLLs inside the exe (src/dxvk_embed.cpp, .incbin), so the
         # one-file release can unpack them to <exe dir>/dxvk when Vulkan is chosen.
-        set_source_files_properties(src/dxvk_embed.cpp TARGET_DIRECTORY ffxii_lifted PROPERTIES
+        set_source_files_properties(src/dxvk_embed.cpp TARGET_DIRECTORY ffxii_engine PROPERTIES
             COMPILE_DEFINITIONS "FFXII_DXVK_D3D11_PATH=\"${FFXII_DXVK_WIN_DIR}/dxvk_d3d11.dll\";FFXII_DXVK_DXGI_PATH=\"${FFXII_DXVK_WIN_DIR}/dxvk_dxgi.dll\""
             OBJECT_DEPENDS "${FFXII_DXVK_WIN_DIR}/dxvk_d3d11.dll;${FFXII_DXVK_WIN_DIR}/dxvk_dxgi.dll")
     endif()
@@ -238,7 +235,7 @@ if(EXISTS "${FFXII_GENERATED_DIR}/table.cpp")
     if(WIN32)
         add_executable(ffxii_c2_test EXCLUDE_FROM_ALL tests/c2_func_test.cpp src/native_mods.cpp src/dev_server.cpp ${FFXII_LAB_SOURCES})
         target_include_directories(ffxii_c2_test PRIVATE include "${SWARC_DIR}/src")
-        target_link_libraries(ffxii_c2_test PRIVATE ffxii_lifted ZLIB::ZLIB recomp_win32 recomp_ucrt recomp_dinput8 recomp_xinput recomp_dbghelp recomp_steam recomp_dxgi recomp_d3d11 recomp_d3dcompiler ffxii_luau_mods ws2_32 shell32)
+        target_link_libraries(ffxii_c2_test PRIVATE ffxii_engine ffxii_translator ffxii_compiler ZLIB::ZLIB recomp_win32 recomp_ucrt recomp_dinput8 recomp_xinput recomp_dbghelp recomp_steam recomp_dxgi recomp_d3d11 recomp_d3dcompiler ffxii_luau_mods ws2_32 shell32)
         if(TARGET ffxii_wasm_mods)
             target_link_libraries(ffxii_c2_test PRIVATE ffxii_wasm_mods)
         endif()
