@@ -95,6 +95,10 @@ void* ApiGuestPtr(uint64_t va) { return recomp::g_guest_base + va; }
 thread_local const char* g_init_owner = nullptr;
 
 int HookImpl(uint64_t va, ffxii_fn fn, ffxii_fn* original, const char* owner, const char* via) {
+  // A mod that loads while the game runs (menu, folder watch) and a script on the game
+  // thread may hook at the same moment; the dispatch table and direct::Install have no lock.
+  static std::mutex mu;
+  std::lock_guard<std::mutex> lock(mu);
   const char* how = "entry";
   GuestFn hook = reinterpret_cast<GuestFn>(fn);
   GuestFn prev = nullptr;
@@ -243,7 +247,8 @@ struct Loaded {
   std::string id, dir;
   ffxii_api api{};
 };
-std::deque<Loaded> g_loaded;
+std::deque<Loaded> g_loaded;  // entries stay in place once added
+std::mutex g_loaded_mu;
 
 void* OpenLib(const std::string& path, std::string* err) {
 #if defined(_WIN32)
@@ -284,6 +289,7 @@ namespace {
 
 // The api a mod's modules and scripts receive; it lives as long as the process.
 const ffxii_api* ApiFor(const mods::ModInfo& m) {
+  std::lock_guard<std::mutex> lock(g_loaded_mu);
   Loaded& l = g_loaded.emplace_back();
   l.id = m.id;
   l.dir = m.root;
@@ -357,6 +363,14 @@ uint64_t ScriptSig(const mods::ModInfo& m) {
   return h | 1;
 }
 
+void UnloadScripted(Scripted& s) {
+  luau::Unload(s.lua);
+#if FFXII_HAVE_WASMTIME
+  wasm::Unload(s.wasm);
+#endif
+  s.loaded = false;
+}
+
 // Runs the mod's scripts and modules (their init). Needs g_script_mu.
 bool LoadScripted(const mods::ModInfo& m, Scripted& s) {
   if (!s.api) s.api = ApiFor(m);
@@ -393,16 +407,10 @@ bool LoadScripted(const mods::ModInfo& m, Scripted& s) {
                  m.wasm.size());
 #endif
   }
+  // One part failed: the part that did load must not run on, since the next try loads a new copy.
+  if (!ok) UnloadScripted(s);
   s.loaded = ok;
   return ok;
-}
-
-void UnloadScripted(Scripted& s) {
-  luau::Unload(s.lua);
-#if FFXII_HAVE_WASMTIME
-  wasm::Unload(s.wasm);
-#endif
-  s.loaded = false;
 }
 
 }  // namespace
@@ -552,8 +560,13 @@ void EmitNativeSaveEvent(const char* event, const char* mod_id, std::uint32_t st
                                    : std::strcmp(event, "load") == 0 ? callbacks.load
                                    : std::strcmp(event, "save") == 0 ? callbacks.save : nullptr;
     if (!fn) continue;
-    const auto it = std::find_if(g_loaded.begin(), g_loaded.end(), [&](const Loaded& m) { return m.id == id; });
-    if (it != g_loaded.end()) fn(&it->api, stored_version);
+    const ffxii_api* api = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(g_loaded_mu);
+      const auto it = std::find_if(g_loaded.begin(), g_loaded.end(), [&](const Loaded& m) { return m.id == id; });
+      if (it != g_loaded.end()) api = &it->api;
+    }
+    if (api) fn(api, stored_version);
   }
 }
 

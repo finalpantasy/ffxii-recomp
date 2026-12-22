@@ -13,3 +13,7 @@ analysis/ghidra/
 *.keys
 examples/wasm-sample/count.wasm
 target/
+# Logs and PID files that ffxii-dev leaves next to a test run
+*.ghostpid
+dev-*.log
+.claude/

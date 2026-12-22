@@ -73,7 +73,7 @@ void Usage() {
                "  --dxvk-dir PATH   folder with dxvk_d3d11.dll and dxvk_dxgi.dll\n"
                "                    (default <exe dir>/dxvk, then the exe dir)\n"
                "         [--fps N]\n"
-               "  --fps N           native frame rate, 60 or more (90, 120, 144, 165, 240):\n"
+               "  --fps N           native frame rate, 60 to 1000 (90, 120, 144, 165, 240):\n"
                "                    the game updates N times a second at unchanged speed;\n"
                "                    needs FrameLimit 60 in the game's settings\n"
                "         [--render-scale S]\n"
@@ -136,6 +136,24 @@ void SetSwitch(const char* name, const std::string& value) {
 #else
   setenv(name, value.c_str(), 1);
 #endif
+}
+
+// A number from lo to hi; false for anything else, so "1,5" or "fast" is an error
+// instead of being read as 1 or 0.
+bool Number(const std::string& text, double lo, double hi, double& out) {
+  char* end = nullptr;
+  out = std::strtod(text.c_str(), &end);
+  return end != text.c_str() && !*end && out >= lo && out <= hi;
+}
+
+// --map: a map id in hex, then an optional ":" and entrance number.
+bool MapSpec(const std::string& text) {
+  const size_t colon = text.find(':');
+  std::string map = text.substr(0, colon);
+  if (map.rfind("0x", 0) == 0 || map.rfind("0X", 0) == 0) map.erase(0, 2);
+  const std::string ent = colon == std::string::npos ? "0" : text.substr(colon + 1);
+  return !map.empty() && map.size() <= 4 && map.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos &&
+         !ent.empty() && ent.size() <= 4 && ent.find_first_not_of("0123456789") == std::string::npos;
 }
 
 }  // namespace
@@ -220,16 +238,16 @@ int main(int argc, char** argv) {
       shader_dedupe = v;
     } else if (arg == "--render-scale" && i + 1 < argc) {
       // src/render_scale.cpp: scene resolution, 0.5 to 2.0 of the screen.
-      const double s = std::atof(argv[++i]);
-      if (!(s >= 0.5 && s <= 2.0)) {
+      double s = 0;
+      if (!Number(argv[++i], 0.5, 2.0, s)) {
         std::cerr << "--render-scale takes 0.5 to 2.0\n";
         return 2;
       }
       SetSwitch("FFXII_RENDER_SCALE", std::to_string(s));
     } else if (arg == "--shadow-scale" && i + 1 < argc) {
       // SwARc d3d11.cpp: shadow-atlas size multiplier.
-      const double k = std::atof(argv[++i]);
-      if (!(k >= 0.5 && k <= 4.0)) {
+      double k = 0;
+      if (!Number(argv[++i], 0.5, 4.0, k)) {
         std::cerr << "--shadow-scale takes 0.5 to 4\n";
         return 2;
       }
@@ -297,8 +315,8 @@ int main(int argc, char** argv) {
       ffxii::settings::AddOverride(std::string("DepthofField=") + (v == "off" ? "Off" : "On"), error);
     } else if (arg == "--sharpen" && i + 1 < argc) {
       // SwARc dxgi.cpp: contrast-adaptive sharpening of the presented frame.
-      const double s = std::atof(argv[++i]);
-      if (!(s >= 0.0 && s <= 1.0)) {
+      double s = 0;
+      if (!Number(argv[++i], 0.0, 1.0, s)) {
         std::cerr << "--sharpen takes 0 (off) to 1\n";
         return 2;
       }
@@ -354,11 +372,16 @@ int main(int argc, char** argv) {
       SetSwitch("FFXII_BUTTON_ICONS", v.c_str());
     } else if (arg == "--map" && i + 1 < argc) {
       // src/quickstart.cpp: load the save into map HEX (entrance ENT); implies --quick.
-      SetSwitch("FFXII_QUICK_MAP", argv[++i]);
+      const std::string v = argv[++i];
+      if (!MapSpec(v)) {
+        std::cerr << "--map takes a map id in hex, with an optional entrance: 1BF or 1BF:2\n";
+        return 2;
+      }
+      SetSwitch("FFXII_QUICK_MAP", v);
     } else if (arg == "--fov" && i + 1 < argc) {
       // src/config_rows.cpp: field of view, as a multiple of the view's width.
-      const double k = std::atof(argv[++i]);
-      if (!(k >= 0.5 && k <= 2.0)) {
+      double k = 0;
+      if (!Number(argv[++i], 0.5, 2.0, k)) {
         std::cerr << "--fov takes 0.5 to 2\n";
         return 2;
       }
@@ -370,7 +393,12 @@ int main(int argc, char** argv) {
     } else if (arg == "--luau-interp") {
       SetSwitch("FFXII_LUAU_INTERP", "1");
     } else if (arg == "--wasm-time-limit" && i + 1 < argc) {
-      SetSwitch("FFXII_WASM_TIME_LIMIT_MS", argv[++i]);
+      const std::string v = argv[++i];
+      if (double ms = 0; !Number(v, 0, 3600000, ms) || v.find_first_not_of("0123456789") != std::string::npos) {
+        std::cerr << "--wasm-time-limit takes whole milliseconds, 0 for no limit\n";
+        return 2;
+      }
+      SetSwitch("FFXII_WASM_TIME_LIMIT_MS", v);
     } else if (arg == "--mods-watch") {
       SetSwitch("FFXII_MODS_WATCH", "1");
     } else if (arg == "--stable-ids") {
@@ -386,8 +414,7 @@ int main(int argc, char** argv) {
       SetSwitch("FFXII_FPS_OVERLAY", "1");
     } else if (arg == "--draw-distance" && i + 1 < argc) {
       const std::string k = argv[++i];
-      const float v = std::strtof(k.c_str(), nullptr);
-      if (!(v >= 1.0f && v <= 4.0f)) {
+      if (double v = 0; !Number(k, 1.0, 4.0, v)) {
         std::cerr << "--draw-distance takes 1 to 4\n";
         return 2;
       }
@@ -412,7 +439,12 @@ int main(int argc, char** argv) {
     } else if (arg == "--interp-no-pace") {
       SetSwitch("FFXII_D3D_PACE", "0");
     } else if (arg == "--interp-t" && i + 1 < argc) {
-      SetSwitch("FFXII_D3D_INTERP_T", argv[++i]);
+      const std::string v = argv[++i];
+      if (double t = 0; !Number(v, 0.0, 1.0, t)) {
+        std::cerr << "--interp-t takes 0 to 1\n";
+        return 2;
+      }
+      SetSwitch("FFXII_D3D_INTERP_T", v);
     } else if (arg == "--renderer" && i + 1 < argc) {
       // SwARc dxvk.cpp HostD3d(): which host D3D11 the forwarders call.
       const std::string renderer = argv[++i];
@@ -431,12 +463,12 @@ int main(int argc, char** argv) {
                 : arg == "--state-log" ? "FFXII_STATE_LOG" : "FFXII_RECORD_TICKS", argv[++i]);
     } else if (arg == "--fps" && i + 1 < argc) {
       // src/frame_rate.cpp reads FFXII_FPS: updates per second.
-      const int fps = std::atoi(argv[++i]);
-      if (fps < 60) {
-        std::cerr << "--fps takes 60 or more\n";
+      double fps = 0;
+      if (!Number(argv[++i], 60, 1000, fps) || fps != int(fps)) {
+        std::cerr << "--fps takes a whole number from 60 to 1000\n";
         return 2;
       }
-      SetSwitch("FFXII_FPS", std::to_string(fps));
+      SetSwitch("FFXII_FPS", std::to_string(int(fps)));
     } else if (arg == "--") {
       for (int j = i + 1; j < argc; j++) {
         if (!game_args.empty()) game_args += ' ';
@@ -467,6 +499,9 @@ int main(int argc, char** argv) {
   // No game folder found: show the launcher so the player can pick one.
   if (!mods_list && !play_now && !ffxii::launcher::IsGameDir(reinterpret_cast<const char*>(game_dir.u8string().c_str()))) show_launcher = true;
   if (show_launcher && !mods_list) {
+    // The Mods tab shows and saves the play profile's own list of mods that are off.
+    if (const std::string p = ffxii::config_rows::IniValue("Profile"); !std::getenv("FFXII_PROFILE") && !p.empty())
+      ffxii::mods::SetProfile(p);
     const ffxii::launcher::Choice choice = ffxii::launcher::Run(reinterpret_cast<const char*>(game_dir.u8string().c_str()));
     if (!choice.play) return 0;
     game_dir = std::filesystem::u8path(choice.game_dir);

@@ -38,6 +38,7 @@
 #include "imgui_impl_win32.h"
 #include "mod_index.h"
 #include "runtime/platform.h"
+#include "safe_write.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 
@@ -133,12 +134,12 @@ std::string DataDir() {
 struct KvFile {
   fs::path path;
   std::vector<std::pair<std::string, std::string>> rows;
-  bool existed = false;
+  bool unreadable = false;  // there, but it could not be opened: Save would lose the rest
   void Load(const fs::path& p) {
     path = p;
-    std::ifstream in(p);
-    existed = bool(in);
-    std::string line;
+    std::string text, line;
+    unreadable = !ffxii::ReadForRewrite(p, text);
+    std::istringstream in(text);
     while (std::getline(in, line)) {
       if (!line.empty() && line.back() == '\r') line.pop_back();
       const size_t eq = line.find('=');
@@ -157,11 +158,12 @@ struct KvFile {
     rows.push_back({k, v});
   }
   bool Save() const {
+    if (unreadable) return false;
     std::error_code ec;
     fs::create_directories(path.parent_path(), ec);
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    for (auto& r : rows) out << r.first << '=' << r.second << "\r\n";
-    return out.good();
+    std::string text;
+    for (auto& r : rows) text += r.first + '=' + r.second + "\r\n";
+    return ffxii::WriteFileSafely(path, text);
   }
 };
 
@@ -1586,11 +1588,11 @@ bool RecycleFolder(const std::string& dir) {
 // Writes priority = N into a mod's mod.ini, replacing the line or adding one.
 void SetModPriority(const mods::ModInfo& m, int value) {
   const fs::path ini = fs::u8path(m.root) / "mod.ini";
-  std::ifstream in(ini, std::ios::binary);
-  std::stringstream ss;
-  ss << in.rdbuf();
-  in.close();
-  std::string text = ss.str(), out, line;
+  std::string text, out, line;
+  if (!ffxii::ReadForRewrite(ini, text) || text.empty()) {
+    std::fprintf(stderr, "[launcher] cannot read %s, so its priority stays\n", U8(ini).c_str());
+    return;
+  }
   bool done = false;
   std::istringstream lines(text);
   while (std::getline(lines, line)) {
@@ -1604,7 +1606,7 @@ void SetModPriority(const mods::ModInfo& m, int value) {
     }
   }
   if (!done) out += "priority = " + std::to_string(value) + "\n";
-  std::ofstream(ini, std::ios::binary) << out;
+  if (!ffxii::WriteFileSafely(ini, out)) std::fprintf(stderr, "[launcher] cannot write %s\n", U8(ini).c_str());
 }
 
 void Badge(ImDrawList* d, ImVec2& p, const char* text, ImU32 col) {

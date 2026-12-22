@@ -372,6 +372,7 @@ void Put32(std::vector<uint8_t>& out, uint32_t v) {
 
 void EncodeValue(lua_State* L, int index, std::vector<uint8_t>& out, int depth) {
   if (depth > kSaveDepth) luaL_error(L, "save table is nested too deeply");
+  luaL_checkstack(L, 4, "save table");  // each level keeps a key and a value on the stack
   index = lua_absindex(L, index);
   switch (lua_type(L, index)) {
     case LUA_TNIL:
@@ -455,6 +456,7 @@ uint64_t Take64(lua_State* L, std::span<const uint8_t> in, size_t& at) {
 
 void DecodeValue(lua_State* L, std::span<const uint8_t> in, size_t& at, int depth) {
   if (depth > kSaveDepth || at >= in.size()) luaL_error(L, "invalid mod save state");
+  luaL_checkstack(L, 4, "saved table");  // each level keeps a table and a key on the stack
   switch (in[at++]) {
     case 0: lua_pushnil(L); return;
     case 1: lua_pushboolean(L, 0); return;
@@ -997,6 +999,7 @@ void EmitModSettingChange(const std::string& mod_id, const std::string& key) {
   for (const auto& m : mods) {
     if (!m->api->mod_id || mod_id != m->api->mod_id || m->setting_ref < 0) continue;
     std::lock_guard<std::recursive_mutex> lock(m->mu);
+    if (m->dead || !m->H || m->setting_ref < 0) continue;  // unloaded while this waited
     lua_State* L = m->H;
     lua_getref(L, m->setting_ref);
     lua_pushstring(L, key.c_str());
@@ -1013,13 +1016,17 @@ void EmitSaveEvent(const char* event, const char* mod_id, std::uint32_t stored_v
     std::lock_guard<std::mutex> lock(g_alive_mu);
     mods = g_alive;
   }
+  const auto callback = [event](const Mod& m) {
+    return std::strcmp(event, "new_game") == 0 ? m.new_game_ref
+           : std::strcmp(event, "load") == 0 ? m.load_ref
+           : std::strcmp(event, "save") == 0 ? m.save_ref : -1;
+  };
   for (const auto& m : mods) {
     if (mod_id && std::strcmp(mod_id, m->api->mod_id) != 0) continue;
-    const int ref = std::strcmp(event, "new_game") == 0 ? m->new_game_ref
-                    : std::strcmp(event, "load") == 0 ? m->load_ref
-                    : std::strcmp(event, "save") == 0 ? m->save_ref : -1;
-    if (ref < 0) continue;
+    if (callback(*m) < 0) continue;
     std::lock_guard<std::recursive_mutex> lock(m->mu);
+    const int ref = callback(*m);
+    if (m->dead || !m->H || ref < 0) continue;  // unloaded while this waited
     lua_State* L = m->H;
     lua_getref(L, ref);
     const bool load = std::strcmp(event, "load") == 0;

@@ -123,6 +123,7 @@ namespace {
 int g_menu_rate = 0;
 // The update rate requested on the command line (60 or more), or 0.
 int EnvRate() {
+  if (::ffxii::determinism::On()) return 0;  // recording and replay run at 60 fps only
   static const int r = [] {
     int v = 0;
     if (const char* e = recomp::Env("FPS"))
@@ -1743,11 +1744,15 @@ void ResetTickPhase() {
   g_tick_now = true;
 }
 void ApplyRate(recomp::Ctx& c, int fps) {
+  const uint64_t settings = ::ffxii::guest::kSettings.Get();
+  if (!settings) {
+    int none = 0;  // too early in the boot: ask again at the next frame body
+    g_rate_request.compare_exchange_strong(none, fps);
+    return;
+  }
   const bool hi = fps >= 60;
   const int was = ::ffxii::guest::kFps60Flag.Get() == 0 ? 30 : Rate();
   if (fps == was) return;
-  const uint64_t settings = ::ffxii::guest::kSettings.Get();
-  if (!settings || !recomp::g_guest_base) return;
   const bool was_hi = was >= 60;
   g_live_rate.store(hi ? fps : 60, std::memory_order_relaxed);
   *::ffxii::guest::At<uint32_t>(settings + ::ffxii::guest::kSettingFrameLimit) = hi ? 1 : 0;
@@ -1775,6 +1780,10 @@ void ApplyRate(recomp::Ctx& c, int fps) {
 namespace {
 bool RequestRateImpl(int fps) {
   if (fps != 30 && (fps < 60 || fps > 1000)) return false;
+  if (::ffxii::determinism::On() && fps != 60) {
+    std::fprintf(stderr, "[frame_rate] %d fps not applied: recording and replay run at 60 fps only\n", fps);
+    return false;
+  }
   g_rate_request.store(fps, std::memory_order_relaxed);
   return true;
 }

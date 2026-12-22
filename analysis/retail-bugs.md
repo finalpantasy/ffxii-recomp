@@ -63,7 +63,7 @@ All on by default. Config > Bug Fixes turns all of them on or off while playing 
 - Fix (`src/config_rows.cpp`, `KeymapProblem`, always on): the same rules on the host. A refused file is logged (`[keys] keymap.ini not accepted ...`), the controls card opens on every start with the reason (which key, which two actions) and lists the keys the game really uses.
 - Checked: Enter on both [Keyboard1] and [Keyboard2] Circle: the log and card named it, and the live table 0x1F80F90 held the original keys (40 79 35 64); a normal start logs nothing (`lanes/btnart/kmap`).
 
-## Fixed in the lifter manifest (always on)
+## Fixed in the lifter manifest or by a hook (always on)
 
 ### Boot hang at the logos: a lost sound-file load result
 
@@ -72,6 +72,13 @@ All on by default. Config > Bug Fixes turns all of them on or off while playing 
 - Fix: a `patch 001D6D70` line in `analysis/maps/lifter.manifest` rewrites the callback in the same 26 bytes to clear the global before writing the result, so the next load can only start after the clear.
 - Recomp: proven by the stuck process's memory and the disassembly. Before the fix 2 of about 50 starts (6 at a time) hung; with it 72 of 72 starts (12 rounds of 6) reached the field.
 
+
+### area load: a material without its main texture
+
+- Symptom: the game ended while loading map 0x2C8, once in about ten loads (null read at 0x1E3FAE on the resource loading thread).
+- Cause: 0x1A5B30 asks 0x1E3F70 for the main texture of every mesh. That function looks up the material parameter `TextureSampler` (0x18D240) and uses the answer without a check, so a material whose class lacks it reads through a null pointer. Why the parameter was missing in that one load is not known.
+- Fix: `SamplerHook` in `src/retail_fixes.cpp`, always on. It checks the lookup first, waits up to 0.2 s per run in case another thread is still filling the class in, and otherwise answers 0, "no texture", which 0x1A5B30 already handles for a material with no parameters. Each case logs one `[retail-fixes] map ...` line with the class and its parameter names (8 at most).
+- Checked (2026-12-21): a script made the area loader's lookups fail on purpose. Three failures in a row in 0x2C8: the wait got the texture after 15 ms. 665 failures over loads of 0x1BF and 0x2C8: every load reached the field, 0 FATAL, and the next loads were normal. 14 ordinary reloads of 0x2C8 and 0x1BF before that never hit the case. Not covered: the drawing code (0x1E4283, 0x1E6334, 0x1F7990) asks for the same name for sprites and primitives and also uses the answer unchecked (0x1E35FE reads it); failing those lookups by force ends the game. It has not been seen to happen on its own.
 
 ### steal: Steal on a non-foe reads a null pointer
 

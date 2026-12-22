@@ -24,7 +24,13 @@ add_subdirectory("${SWARC_DIR}" swarc)
 
 # Host test for mod discovery and ordering (no game files needed).
 add_executable(mod_index_test tests/mod_index_test.cpp src/mod_index.cpp)
+target_compile_features(mod_index_test PRIVATE cxx_std_20)
 add_test(NAME mod_index COMMAND mod_index_test)
+# Settings files are rewritten in one step and never from an unreadable original.
+add_executable(safe_write_test tests/safe_write_test.cpp)
+target_include_directories(safe_write_test PRIVATE src)
+target_compile_features(safe_write_test PRIVATE cxx_std_20)
+add_test(NAME safe_write COMMAND safe_write_test)
 
 # Game text formats and mod text merging (zlib reads the archive originals).
 set(ZLIB_USE_STATIC_LIBS ON)

@@ -25,8 +25,13 @@
 //                read: a doubled "you" (sav_b01) and "hanger" for "hangar"
 //                (var_b01). Only the original bytes at the original place in a
 //                file of the original size are touched, so a mod's copy is kept.
+//
+// Two crashes are always fixed, whatever the switch says: stealing from a target with no
+// steal list (kEmptySteal) and an area load that meets a material without its main texture
+// (SamplerHook).
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -34,6 +39,7 @@
 #include <initializer_list>
 #include <optional>
 #include <string>
+#include <thread>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -257,6 +263,70 @@ void BarHook(recomp::Ctx& c) {
   g_orig_bar(c);
 }
 
+// --- area-load crash -----------------------------------------------------------
+// While an area loads, 0x1A5B30 asks 0x1E3F70 for every mesh's main texture, the material
+// parameter "TextureSampler". 0x1E3F70 looks the name up in the parameter class (0x18D240)
+// and uses the answer without a check, so a material that lacks the parameter ended the game
+// (seen once in map 0x2C8). A material with no parameters at all gives 0, "no texture", and
+// 0x1A5B30 handles that, so a missing one gives 0 too.
+//
+// material +0x20 -> {u32 count, then at +8 the set (one) or a pointer to the sets (more)};
+// set {-> class, -> values {u32 size, ...}}; class: two field lists {u32 count, -> fields} at
+// +0x40 and +0x50; field, 0x18 bytes: +8 -> name (bit 0 is a tag), +0x10 u16 offset, +0x12 size.
+recomp::GuestFn g_orig_sampler = nullptr;
+
+bool HasParameter(recomp::Ctx& c, uint64_t set, uint64_t name) {
+  const uint64_t cls = Rd<uint64_t>(set), values = Rd<uint64_t>(set + 8);
+  const uint64_t field = cls ? Call(c, 0x18D240, {cls, name}) : 0;
+  if (!field || !values) return false;
+  const uint32_t at = Rd<uint16_t>(field + 0x10), size = Rd<uint16_t>(field + 0x12) & 0x1FFF;
+  return at >= 4 && at + size <= Rd<uint32_t>(values);
+}
+
+std::string FieldNames(uint64_t cls) {
+  std::string out;
+  for (uint64_t list : {cls + 0x40, cls + 0x50}) {
+    const uint32_t n = Rd<uint32_t>(list) & 0x7FFFFFFF;
+    const uint64_t fields = Rd<uint64_t>(list + 8);
+    for (uint32_t i = 0; fields && i < n && i < 24; ++i) {
+      const uint64_t name = Rd<uint64_t>(fields + 0x18 * i + 8) & ~uint64_t(1);
+      if (!name) continue;
+      const char* s = reinterpret_cast<const char*>(recomp::g_guest_base + name);
+      out += (out.empty() ? "" : " ") + std::string(s, strnlen(s, 48));
+    }
+  }
+  return out;
+}
+
+void SamplerHook(recomp::Ctx& c) {
+  const uint64_t material = c.rcx, name = c.rdx;
+  const uint64_t sets = Rd<uint64_t>(material + 0x20);
+  const uint32_t count = Rd<uint32_t>(sets) & 0x7FFFFFFF;
+  const uint64_t set = count ? Rd<uint64_t>(count > 1 ? Rd<uint64_t>(sets + 8) : sets + 8) : 0;
+  if (!count || HasParameter(c, set, name)) return g_orig_sampler(c);
+
+  // Why it was missing is not known. If another thread was still filling the class in, a
+  // short wait gives the right texture; the budget keeps odd mod models from slowing loads.
+  static std::atomic<int> waits{40}, lines{8};
+  int waited = 0;
+  bool found = false;
+  while (!found && waits.fetch_sub(1) > 0) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    ++waited;
+    found = HasParameter(c, set, name);
+  }
+  if (lines.fetch_sub(1) > 0) {
+    const uint64_t cls = Rd<uint64_t>(set);
+    std::fprintf(stderr, "[retail-fixes] map %X: material %llX %s after %d ms (class %llX: %s)\n",
+                 Rd<uint32_t>(0x2164280 + 0x1244), (unsigned long long)material,
+                 found ? "got its main texture" : "has no main texture, drawn without one", waited * 5,
+                 (unsigned long long)cls, cls ? FieldNames(cls).c_str() : "none");
+  }
+  if (found) return g_orig_sampler(c);
+  c.rax = 0;
+  c.rsp += 8;  // ret
+}
+
 // The table is in the exe's read-only data.
 bool MakeWritable(uint64_t va) {
   uint8_t* p = recomp::g_guest_base + (va & ~uint64_t(0xFFF));
@@ -340,6 +410,9 @@ void Install() {
   for (Fix& f : g_fixes) f.on = !Listed(off, f.id);
 
   constexpr const char* kOwner = "retail_fixes";
+  // Always on as well. The function is XMM-clean and so is the hook.
+  if (!hooks::InstallXmmSafe(0x1E3F70, SamplerHook, &g_orig_sampler, kOwner))
+    std::fprintf(stderr, "[retail-fixes] area-load guard not installed\n");
   if (g_fixes[kEvade].on)
     g_fixes[kEvade].on = hooks::Install(0x2FEF30, StatsHook, &g_orig_stats, kOwner) &&
                          hooks::Install(0x233C10, LoadHook, &g_orig_load, kOwner);

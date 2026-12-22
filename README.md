@@ -225,7 +225,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first: it covers the build, the checks e
 | `--game-dir PATH`, `--exe PATH` | Game installation and executable |
 | `--quick`, `--map HEX[:ENT]` | Skip boot, title and Load screen into the newest save; optionally into another map |
 | `--borderless`, `--fullscreen`, `--windowed`, `--resolution WxH` | Screen mode and resolution (override the Config choice) |
-| `--fps N` | Frame rate, 60 or higher (overrides the Config choice) |
+| `--fps N` | Frame rate, a whole number from 60 to 1000 (overrides the Config choice) |
 | `--renderer d3d11\|vulkan`, `--dxvk-dir PATH` | Renderer and an external DXVK folder |
 | `--render-scale S` | 3D scene at 0.5 to 2.0 of the screen size |
 | `--fov K` | Field of view, 1 is the original |

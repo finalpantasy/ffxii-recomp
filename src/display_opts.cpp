@@ -2,6 +2,7 @@
 
 #include "config_rows.h"
 #include "hook_registry.h"
+#include "safe_write.h"
 #include "settings.h"
 
 #include <atomic>
@@ -163,9 +164,13 @@ void GameFileClosed(const std::string& host_path, bool write_intent) {
     for (const auto& [key, value] : g_saved)
       if (line.compare(0, eq, key) == 0) line = key + "=" + value;
   }
-  std::ofstream out(path, std::ios::binary | std::ios::trunc);
-  for (const std::string& line : lines) out << line << "\r\n";
-  std::fprintf(stderr, "[power] kept your saved settings in GameSetting.ini\n");
+  std::string text;
+  for (const std::string& line : lines) text += line + "\r\n";
+  // Temp file plus rename: a crash here must not leave the player's settings empty.
+  if (ffxii::WriteFileSafely(path, text))
+    std::fprintf(stderr, "[power] kept your saved settings in GameSetting.ini\n");
+  else
+    std::fprintf(stderr, "[power] could not restore GameSetting.ini\n");
 }
 
 void InstallDrawDistance() {

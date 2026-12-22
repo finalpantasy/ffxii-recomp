@@ -15,12 +15,14 @@
 // boot, 0xFFFFFFFF on the logos, 0xC on the title and its menus); movie
 // object [0x1F81218], state dword +4 (3 playing; 5 asks it to stop); scene
 // flag words 0x215F1C0..0x215F200 (all 0 in the free field).
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
+#include "frame_rate.h"
 #include "hook_registry.h"
 #include "x86/lifted.h"
 
@@ -106,9 +108,13 @@ void Frame() {
   }
   if (mv && mstate == 3) Wr<uint32_t>(mv + 4, 5);
   const bool menu = map == 0 || map == 0xFFFFFFFFu || map == 0xC;
+  // Frame counts below are for 60 fps. At higher rates they grow, or the 50 ms key
+  // presses would run into each other and the game would see one long press.
+  const uint64_t rate = uint64_t(std::max(60, ::ffxii::frame_rate::CurrentRate()));
+  const uint64_t every = 12 * rate / 60, box_every = 20 * rate / 60, box_wait = 300 * rate / 60;
   if (g_phase == 0) {
     if (menu) {
-      if (g_frame % 12 == 0) recomp::PushTestKey("Return", 0.05);
+      if (g_frame % every == 0) recomp::PushTestKey("Return", 0.05);
       return;
     }
     g_phase = 1;
@@ -122,10 +128,10 @@ void Frame() {
   if (g_phase == 1) {
     if (SceneFlags() & 0x00200000u) {
       g_box_seen = true;
-      if ((g_frame - g_phase_frame) % 20 == 10) recomp::PushTestKey("Return", 0.05);
+      if ((g_frame - g_phase_frame) % box_every == box_every / 2) recomp::PushTestKey("Return", 0.05);
       return;
     }
-    if (!g_box_seen && g_frame - g_phase_frame < 300) return;  // box not up yet
+    if (!g_box_seen && g_frame - g_phase_frame < box_wait) return;  // box not up yet
     g_phase = 3;
     std::fprintf(stderr, "[quick] load box closed at %.1f s\n", Secs());
   }

@@ -587,7 +587,7 @@ bool Handle(Reader& r, const std::string& line) {
     // fps: the running rate; fps <R>: switch live (30, or 60 and up), not saved.
     if (!*args) return Reply(s, true, std::to_string(::ffxii::frame_rate::CurrentRate()) + "\n");
     const int want = std::atoi(args);
-    if (!::ffxii::frame_rate::RequestRate(want)) return Reply(s, false, "rate must be 30, or 60 to 1000\n");
+    if (!::ffxii::frame_rate::RequestRate(want)) return Reply(s, false, "rate must be 30, or 60 to 1000 (only 60 while recording or replaying)\n");
     ::ffxii::fps_menu::ShowChoice(want);
     if (g_paused.load()) g_step.fetch_add(1);
     const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(15);

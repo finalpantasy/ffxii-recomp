@@ -25,6 +25,7 @@
 #include <fstream>
 #include <functional>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -120,7 +121,7 @@ recomp::GuestFn g_build = nullptr, g_step = nullptr, g_get = nullptr, g_set = nu
 std::string IniPath() { return recomp::platform::ExeDir() + "/ffxii_recomp.ini"; }
 
 std::string IniGet(const std::string& key) {
-  std::ifstream in(IniPath());
+  std::ifstream in(std::filesystem::u8path(IniPath()));
   std::string line;
   while (std::getline(in, line)) {
     if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -139,9 +140,15 @@ std::string IniGet(const std::string& key) {
 void IniSet(const std::string& key, const std::string& value) {
   static std::mutex mu;  // the menus, hotkeys and the dev port may save at the same moment
   std::lock_guard<std::mutex> lock(mu);
+  const std::filesystem::path path = std::filesystem::u8path(IniPath());
+  std::string old;
+  if (!ffxii::ReadForRewrite(path, old)) {
+    std::fprintf(stderr, "[config_rows] cannot read %s, so %s is not saved\n", IniPath().c_str(), key.c_str());
+    return;
+  }
   std::vector<std::string> lines;
   {
-    std::ifstream in(IniPath());
+    std::istringstream in(old);
     std::string line;
     while (std::getline(in, line)) {
       if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -154,7 +161,7 @@ void IniSet(const std::string& key, const std::string& value) {
   lines.push_back(key + " = " + value);
   std::string text;
   for (const std::string& l : lines) text += l + "\n";
-  if (!ffxii::WriteFileSafely(std::filesystem::u8path(IniPath()), text))
+  if (!ffxii::WriteFileSafely(path, text))
     std::fprintf(stderr, "[config_rows] cannot write %s\n", IniPath().c_str());
 }
 
@@ -1032,19 +1039,19 @@ bool ReadKeymap(KeySets& k, const std::string& path = KeymapPath()) {
 bool WriteKeys(const std::string& path, const KeySets& keys) {
   std::error_code ec;
   std::filesystem::create_directories(std::filesystem::u8path(path).parent_path(), ec);
-  std::ofstream out(std::filesystem::u8path(path), std::ios::binary);
+  std::string text;
   for (int s = 0; s < 3; s++) {
-    out << "[Keyboard" << s + 1 << "]\r\n";
-    for (int i = 0; i < kKeyCount; i++) out << kKeyNames[i] << '=' << keys[s][i] << "\r\n";
+    text += "[Keyboard" + std::to_string(s + 1) + "]\r\n";
+    for (int i = 0; i < kKeyCount; i++) text += std::string(kKeyNames[i]) + '=' + std::to_string(keys[s][i]) + "\r\n";
   }
-  return out.good();
+  return ffxii::WriteFileSafely(std::filesystem::u8path(path), text);
 }
 
 // ffxii_recomp.ini KeyLayout = original (the launcher's choice) also keeps the retail one.
 void WriteDefaultKeymap() {
   if (Env("FFXII_RETAIL_KEYS") || IniGet("KeyLayout") == "original") return;
   KeySets now{};
-  if (ReadKeymap(now) && now != kRetailKeys) return;
+  if (ReadKeymap(now) ? now != kRetailKeys : ffxii::Unreadable(std::filesystem::u8path(KeymapPath()))) return;
   if (WriteKeys(KeymapPath(), kRecompKeys)) std::fprintf(stderr, "[keys] keymap.ini: recomp layout (WASD move, arrows menus, Enter/Backspace)\n");
 }
 
@@ -1971,8 +1978,9 @@ std::string SaveFolder(const std::string& data_dir) {
 
 int KeyLayout(const std::string& data_dir) {
   KeySets now{};
-  if (!ReadKeymap(now, SaveFolder(data_dir) + "/keymap.ini"))
-    return IniGet("KeyLayout") == "original" ? 0 : 1;
+  const std::string path = SaveFolder(data_dir) + "/keymap.ini";
+  if (!ReadKeymap(now, path))
+    return ffxii::Unreadable(std::filesystem::u8path(path)) ? -1 : IniGet("KeyLayout") == "original" ? 0 : 1;
   return now == kRecompKeys ? 1 : now == kRetailKeys ? 0 : -1;
 }
 

@@ -115,6 +115,24 @@ int main() {
     std::fprintf(stderr, "non-finite number was not rejected: %s\n", error.c_str());
     return 1;
   }
+  // 60 levels need more stack than a call starts with, both to write and to read back.
+  if (!ffxii::luau::Eval(mod, "deep", R"(
+    local deep = {leaf = 7}
+    for i = 1, 60 do deep = {inner = deep} end
+    ffxii.save.set('deep', deep)
+    local at = ffxii.save.get('deep')
+    for i = 1, 60 do at = at.inner end
+    assert(at.leaf == 7)
+    ffxii.save.set('deep', nil)
+  )", out, error)) {
+    std::fprintf(stderr, "deep table: %s\n", error.c_str());
+    return 1;
+  }
+  if (ffxii::luau::Eval(mod, "cycle", "local t = {} t.self = t ffxii.save.set('cycle', t)", out, error) ||
+      error.find("nested too deeply") == std::string::npos) {
+    std::fprintf(stderr, "a table holding itself was not rejected: %s\n", error.c_str());
+    return 1;
+  }
   ffxii::luau::Unload(mod);
   ffxii::luau::SetSaveHandlers({}, {});
   ffxii::luau::SetSettingsHandlers({}, {});

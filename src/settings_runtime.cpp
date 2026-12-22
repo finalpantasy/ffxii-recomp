@@ -1,4 +1,5 @@
 #include "hook_registry.h"
+#include "safe_write.h"
 #include "settings.h"
 
 #include "guest_globals.h"
@@ -76,10 +77,9 @@ void DetectFirstRun() {
   // The game fills every key the file lacks with its own defaults and then
   // rewrites the whole file, so a partial file is enough.
   std::filesystem::create_directories(std::filesystem::u8path(path).parent_path(), ec);
-  std::ofstream file(std::filesystem::u8path(path), std::ios::binary);
-  file << "Resolution=" << w << '*' << h << "\r\nScreenMode=SM_BORDERLESS\r\nWindowSize=" << w << '*' << h
-       << "\r\nFrameLimit=60\r\n";
-  if (file.good())
+  const std::string size = std::to_string(w) + "*" + std::to_string(h);
+  if (ffxii::WriteFileSafely(std::filesystem::u8path(path), "Resolution=" + size + "\r\nScreenMode=SM_BORDERLESS\r\nWindowSize=" +
+                                                                 size + "\r\nFrameLimit=60\r\n"))
     std::fprintf(stderr, "[settings] first run: borderless %ux%u, 60 fps\n", w, h);
 }
 
